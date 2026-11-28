@@ -108,7 +108,7 @@ try {
   assert.equal(initialCode.code, null, "Refusing to disturb existing TV code");
   assert.equal(Number(initialCode.state_version), 0, "Refusing to disturb existing TV code history");
   assert.equal(Number((await one("SELECT is_active FROM tv_business_notice WHERE notice_id=1")).is_active), 0);
-  // Compile each route before starting the ten-second verification window.
+  // Compile each route before starting the verification window.
   await Promise.all([call("/api/qr/order-auth"), call("/api/qr/order-auth/verify", { method: "POST", body: {} }),
     call("/api/qr/table-orders"), call("/api/pos/qr-table-orders", { method: "PATCH", body: {} }),
     call("/api/hos/qr-auth-code"), call("/api/tdktv/qr-auth-code")]);

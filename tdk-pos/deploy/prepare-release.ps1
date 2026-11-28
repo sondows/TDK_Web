@@ -58,10 +58,9 @@ function Invoke-LocalCheck([string]$Name, [string[]]$NodeArguments) {
 }
 
 function Invoke-DevelopmentChecks() {
-  Invoke-LocalCheck 'TypeScript' @('node_modules/typescript/bin/tsc', '--noEmit')
-  Invoke-LocalCheck 'ESLint' @('node_modules/eslint/bin/eslint.js', 'src/app/api/admin/qr-codes', 'src/app/api/qr/table-order-link/route.ts', 'src/app/q', 'src/app/qrorder/[notice]/page.tsx', 'src/lib/admin-qr-export.test.mjs', 'src/lib/admin-qr-export.ts', 'src/lib/qr-order-auth.ts', 'scripts/verify-qr-cancellation-scope.cjs', 'scripts/verify-qr-entry-development.cjs', 'scripts/verify-qr-invite-development.cjs')
+  Invoke-LocalCheck 'ESLint' @('node_modules/eslint/bin/eslint.js', 'src/app/api/admin/qr-codes', 'src/app/api/qr/table-order-link/route.ts', 'src/app/q', 'src/app/qrorder/[notice]/page.tsx', 'src/lib/admin-qr-export.test.mjs', 'src/lib/admin-qr-export.ts', 'src/lib/qr-order-auth.ts', 'scripts/verify-qr-cancellation-scope.cjs', 'scripts/verify-qr-entry-development.cjs', 'scripts/verify-qr-invite-development.cjs', 'scripts/verify-qr-release-development.cjs')
   Invoke-LocalCheck 'QR unit tests' @('--experimental-strip-types', '--test', 'src/lib/admin-qr-export.test.mjs', 'src/lib/qr-session-expiry-policy.test.mjs', 'src/lib/qr-processing-policy.test.mjs', 'src/lib/qr-order-access-state.test.mjs', 'src/lib/qr-table-indicators-model.test.mjs', 'src/lib/hos-table-view-state.test.mjs', 'src/lib/hos-qr-order-errors.test.mjs', 'src/lib/qr-order-invite-failure.test.mjs', 'src/lib/qr-pending-order-rounds.test.mjs', 'src/lib/qr-order-approval-navigation.test.mjs')
-  Invoke-LocalCheck 'Next production build' @('node_modules/next/dist/bin/next', 'build')
+  Invoke-LocalCheck 'Next production build and TypeScript' @('node_modules/next/dist/bin/next', 'build')
   $shell = 'C:\Program Files\Git\bin\sh.exe'
   if (-not (Test-Path -LiteralPath $shell)) { throw 'Git Bash shell is required for NAS helper verification.' }
   Write-Output 'Checking NAS helper syntax and isolated behavior...'
@@ -78,21 +77,7 @@ function Invoke-DevelopmentChecks() {
   Write-Output 'Checking interactive SSH transport...'
   & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $app 'deploy/test-auto-release-transport.ps1')
   if ($LASTEXITCODE -ne 0) { throw 'Interactive SSH transport verification failed.' }
-  $priorTestBase = $env:TDK_QR_TEST_BASE_URL
-  try {
-    Push-Location -LiteralPath $app
-    try {
-      & node -e "fetch('http://127.0.0.1:3000/api/db-test',{signal:AbortSignal.timeout(2000)}).then(r=>r.json()).then(j=>{if(j.result?.[0]?.database_name!=='TDK_POS_TEST')process.exit(1)}).catch(()=>process.exit(1))" 2>$null
-      if ($LASTEXITCODE -eq 0) { $env:TDK_QR_TEST_BASE_URL = 'http://127.0.0.1:3000' }
-      else { Remove-Item Env:TDK_QR_TEST_BASE_URL -ErrorAction SilentlyContinue }
-    } finally { Pop-Location }
-    Invoke-LocalCheck 'TEST QR entry' @('scripts/verify-qr-entry-development.cjs')
-    Invoke-LocalCheck 'TEST QR invite join' @('scripts/verify-qr-invite-development.cjs')
-    Invoke-LocalCheck 'TEST cancellation scope' @('scripts/verify-qr-cancellation-scope.cjs')
-  } finally {
-    if ($null -eq $priorTestBase) { Remove-Item Env:TDK_QR_TEST_BASE_URL -ErrorAction SilentlyContinue }
-    else { $env:TDK_QR_TEST_BASE_URL = $priorTestBase }
-  }
+  Invoke-LocalCheck 'TEST QR integration checks' @('scripts/verify-qr-release-development.cjs')
 }
 
 try {

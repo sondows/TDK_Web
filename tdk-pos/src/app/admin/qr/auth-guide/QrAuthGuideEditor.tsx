@@ -3,12 +3,14 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import QrAuthGuidePanel from "@/app/qr/QrAuthGuidePanel";
 import { readJsonResponse } from "@/lib/api-response";
-import { DEFAULT_QR_AUTH_GUIDE, QR_AUTH_GUIDE_MESSAGE_MAX, QR_AUTH_GUIDE_TITLE_MAX, type QrAuthGuide } from "@/lib/qr-auth-guide-model";
+import { DEFAULT_QR_AUTH_GUIDE, parseQrAuthCodeValiditySeconds, QR_AUTH_CODE_VALIDITY_MAX_SECONDS,
+  QR_AUTH_GUIDE_MESSAGE_MAX, QR_AUTH_GUIDE_TITLE_MAX, type QrAuthGuideSettings } from "@/lib/qr-auth-guide-model";
 
-export default function QrAuthGuideEditor({ initialGuide }: { initialGuide: QrAuthGuide }) {
+export default function QrAuthGuideEditor({ initialGuide }: { initialGuide: QrAuthGuideSettings }) {
   const [guide, setGuide] = useState(initialGuide);
   const [title, setTitle] = useState(initialGuide.title);
   const [message, setMessage] = useState(initialGuide.message);
+  const [validitySeconds, setValiditySeconds] = useState(String(initialGuide.validitySeconds));
   const [photo, setPhoto] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [removePhoto, setRemovePhoto] = useState(false);
@@ -31,21 +33,27 @@ export default function QrAuthGuideEditor({ initialGuide }: { initialGuide: QrAu
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
-    setBusy(true);
     setStatus("");
     setError("");
+    if (parseQrAuthCodeValiditySeconds(validitySeconds) === null) {
+      setError(`인증번호 유효시간은 1~${QR_AUTH_CODE_VALIDITY_MAX_SECONDS}초 사이의 정수로 입력해 주세요.`);
+      return;
+    }
+    setBusy(true);
     try {
       const body = new FormData();
       body.set("title", title);
       body.set("message", message);
+      body.set("validitySeconds", validitySeconds);
       body.set("photoAction", photo ? "replace" : removePhoto ? "remove" : "keep");
       if (photo) body.set("photo", photo);
       const response = await fetch("/api/admin/qr-auth-guide", { method: "PUT", body });
-      const result = await readJsonResponse(response, response.url, "QR 인증 안내 저장") as { guide?: QrAuthGuide; message?: string };
+      const result = await readJsonResponse(response, response.url, "QR 인증 안내 저장") as { guide?: QrAuthGuideSettings; message?: string };
       if (!response.ok || !result.guide) throw new Error(result.message ?? "인증 안내를 저장하지 못했습니다.");
       setGuide(result.guide);
       setTitle(result.guide.title);
       setMessage(result.guide.message);
+      setValiditySeconds(String(result.guide.validitySeconds));
       resetFile();
       setRemovePhoto(false);
       setStatus("저장했습니다.");
@@ -66,6 +74,11 @@ export default function QrAuthGuideEditor({ initialGuide }: { initialGuide: QrAu
         </label>
         <label className="block space-y-1 text-sm font-semibold">안내 문구
           <textarea className={fieldClass} maxLength={QR_AUTH_GUIDE_MESSAGE_MAX} onChange={event => setMessage(event.target.value)} required rows={3} value={message} />
+        </label>
+        <label className="block space-y-1 text-sm font-semibold">인증번호 유효시간 (초)
+          <input className={fieldClass} inputMode="numeric"
+            onChange={event => { if (/^[0-9]*$/.test(event.target.value)) setValiditySeconds(event.target.value); }}
+            pattern="[0-9]+" required value={validitySeconds} />
         </label>
         <label className="block space-y-1 text-sm font-semibold">안내 사진
           <input accept="image/jpeg,image/png,image/webp" className={fieldClass} onChange={event => {

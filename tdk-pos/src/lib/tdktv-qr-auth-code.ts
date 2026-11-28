@@ -3,6 +3,7 @@ import "server-only";
 import { randomInt, randomUUID } from "node:crypto";
 import type { PoolConnection, RowDataPacket } from "mysql2/promise";
 import { pool } from "@/db";
+import { parseQrAuthCodeValiditySeconds, QR_AUTH_CODE_VALIDITY_DEFAULT_SECONDS, QR_AUTH_CODE_VALIDITY_KEY } from "@/lib/qr-auth-guide-model";
 import { formatTvQrAuthCode } from "@/lib/tdktv-qr-auth-code-policy";
 
 export type TvQrAuthCodeStatus = {
@@ -64,19 +65,20 @@ export async function issueTvQrAuthCodeInTransaction(connection: PoolConnection)
   if (Number(current.isActive) === 1) {
     await connection.query(`UPDATE tv_qr_auth_code_state
       SET last_requested_at = CURRENT_TIMESTAMP(3),
-        expires_at = DATE_ADD(CURRENT_TIMESTAMP(3), INTERVAL 10 SECOND),
         state_version = state_version + 1,
         updated_at = CURRENT_TIMESTAMP(3)
       WHERE state_id = 1`);
   } else {
+    const [settings] = await connection.query<RowDataPacket[]>("SELECT setting_value FROM system_settings WHERE setting_key = ?", [QR_AUTH_CODE_VALIDITY_KEY]);
+    const validitySeconds = parseQrAuthCodeValiditySeconds(settings[0]?.setting_value) ?? QR_AUTH_CODE_VALIDITY_DEFAULT_SECONDS;
     const code = formatTvQrAuthCode(randomInt(0, 100));
     await connection.query(`UPDATE tv_qr_auth_code_state
       SET issuance_id = ?, code = ?, issued_at = CURRENT_TIMESTAMP(3),
         last_requested_at = CURRENT_TIMESTAMP(3),
-        expires_at = DATE_ADD(CURRENT_TIMESTAMP(3), INTERVAL 10 SECOND),
+        expires_at = DATE_ADD(CURRENT_TIMESTAMP(3), INTERVAL ? SECOND),
         state_version = state_version + 1,
         updated_at = CURRENT_TIMESTAMP(3)
-      WHERE state_id = 1`, [randomUUID(), code]);
+      WHERE state_id = 1`, [randomUUID(), code, validitySeconds]);
   }
 
   const [updatedRows] = await connection.query<StatusRow[]>(statusSelect);

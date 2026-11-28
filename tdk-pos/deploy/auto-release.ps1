@@ -181,22 +181,10 @@ try {
   if (-not (Test-Path -LiteralPath $shell)) { throw 'A POSIX shell is required to check the NAS helper syntax.' }
   & $shell -n $helper
   Assert-Exit 'NAS helper syntax'
-  Invoke-LocalCheck 'TypeScript' 'node' @('node_modules/typescript/bin/tsc', '--noEmit')
-  Invoke-LocalCheck 'ESLint' 'node' @('node_modules/eslint/bin/eslint.js', 'src/app/q', 'src/lib/admin-qr-export.ts', 'src/lib/qr-order-auth.ts')
+  Invoke-LocalCheck 'ESLint' 'node' @('node_modules/eslint/bin/eslint.js', 'src/app/q', 'src/lib/admin-qr-export.ts', 'src/lib/qr-order-auth.ts', 'scripts/verify-qr-release-development.cjs')
   Invoke-LocalCheck 'QR unit tests' 'node' @('--experimental-strip-types', '--test', 'src/lib/admin-qr-export.test.mjs', 'src/lib/qr-session-expiry-policy.test.mjs', 'src/lib/qr-processing-policy.test.mjs', 'src/lib/qr-order-access-state.test.mjs', 'src/lib/qr-table-indicators-model.test.mjs', 'src/lib/hos-table-view-state.test.mjs', 'src/lib/hos-qr-order-errors.test.mjs', 'src/lib/qr-order-invite-failure.test.mjs', 'src/lib/qr-pending-order-rounds.test.mjs', 'src/lib/qr-order-approval-navigation.test.mjs')
-  Invoke-LocalCheck 'Next production build' 'node' @('node_modules/next/dist/bin/next', 'build')
-  $previousTestBase = $env:TDK_QR_TEST_BASE_URL
-  try {
-    $existingTest = & node -e "fetch('http://127.0.0.1:3000/api/db-test',{signal:AbortSignal.timeout(2000)}).then(r=>r.json()).then(j=>{if(j.result?.[0]?.database_name!=='TDK_POS_TEST')process.exit(1)}).catch(()=>process.exit(1))" 2>$null
-    if ($LASTEXITCODE -eq 0) { $env:TDK_QR_TEST_BASE_URL = 'http://127.0.0.1:3000' }
-    else { Remove-Item Env:TDK_QR_TEST_BASE_URL -ErrorAction SilentlyContinue }
-    Invoke-LocalCheck 'TEST QR entry' 'node' @('scripts/verify-qr-entry-development.cjs')
-    Invoke-LocalCheck 'TEST QR invite join' 'node' @('scripts/verify-qr-invite-development.cjs')
-    Invoke-LocalCheck 'TEST cancellation scope' 'node' @('scripts/verify-qr-cancellation-scope.cjs')
-  } finally {
-    if ($null -eq $previousTestBase) { Remove-Item Env:TDK_QR_TEST_BASE_URL -ErrorAction SilentlyContinue }
-    else { $env:TDK_QR_TEST_BASE_URL = $previousTestBase }
-  }
+  Invoke-LocalCheck 'Next production build and TypeScript' 'node' @('node_modules/next/dist/bin/next', 'build')
+  Invoke-LocalCheck 'TEST QR integration checks' 'node' @('scripts/verify-qr-release-development.cjs')
 
 
   Write-Output 'Creating and verifying the protected running-image backup before final deployment approval...'

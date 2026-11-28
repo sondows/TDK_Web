@@ -6,7 +6,7 @@ import path from "node:path";
 import { eq, inArray } from "drizzle-orm";
 import { db } from "@/db";
 import { systemSettings } from "@/db/schema";
-import { DEFAULT_QR_AUTH_GUIDE, qrAuthGuideAssetId, qrAuthGuideImageUrl } from "@/lib/qr-auth-guide-model";
+import { DEFAULT_QR_AUTH_GUIDE, parseQrAuthCodeValiditySeconds, QR_AUTH_CODE_VALIDITY_DEFAULT_SECONDS, QR_AUTH_CODE_VALIDITY_KEY, qrAuthGuideAssetId, qrAuthGuideImageUrl } from "@/lib/qr-auth-guide-model";
 import { encodeQrGuideImage } from "@/lib/qr-notice-image-storage";
 
 const titleKey = "qr.order-auth-guide.title";
@@ -17,13 +17,14 @@ const storageDirectory = () => path.join(/*turbopackIgnore: true*/
 const imagePath = (assetId: string) => path.join(/*turbopackIgnore: true*/ storageDirectory(), `${assetId}.webp`);
 
 export async function getQrAuthGuide() {
-  const rows = await db.select().from(systemSettings).where(inArray(systemSettings.settingKey, [titleKey, messageKey, photoKey]));
+  const rows = await db.select().from(systemSettings).where(inArray(systemSettings.settingKey, [titleKey, messageKey, photoKey, QR_AUTH_CODE_VALIDITY_KEY]));
   const values = new Map(rows.map(row => [row.settingKey, row.settingValue]));
   const assetId = values.get(photoKey);
   return {
     title: values.get(titleKey)?.trim() || DEFAULT_QR_AUTH_GUIDE.title,
     message: values.get(messageKey)?.trim() || DEFAULT_QR_AUTH_GUIDE.message,
     imageUrl: assetId && qrAuthGuideAssetId.test(assetId) ? qrAuthGuideImageUrl(assetId) : null,
+    validitySeconds: parseQrAuthCodeValiditySeconds(values.get(QR_AUTH_CODE_VALIDITY_KEY)) ?? QR_AUTH_CODE_VALIDITY_DEFAULT_SECONDS,
   };
 }
 
@@ -38,7 +39,7 @@ async function removeGuideImage(assetId: string) {
   }
 }
 
-export async function saveQrAuthGuide(text: { title: string; message: string }, photo: Buffer | "remove" | "keep") {
+export async function saveQrAuthGuide(settings: { title: string; message: string; validitySeconds: number }, photo: Buffer | "remove" | "keep") {
   const assetId = Buffer.isBuffer(photo) ? randomUUID() : "";
   if (Buffer.isBuffer(photo)) {
     const image = await encodeQrGuideImage(photo).catch(cause => {
@@ -60,7 +61,8 @@ export async function saveQrAuthGuide(text: { title: string; message: string }, 
         .where(eq(systemSettings.settingKey, photoKey)).for("update");
       previous = current?.value ?? "";
       selected = photo === "keep" ? previous : assetId;
-      for (const [settingKey, settingValue] of [[titleKey, text.title], [messageKey, text.message], [photoKey, selected]]) {
+      for (const [settingKey, settingValue] of [[titleKey, settings.title], [messageKey, settings.message], [photoKey, selected],
+        [QR_AUTH_CODE_VALIDITY_KEY, String(settings.validitySeconds)]]) {
         await tx.insert(systemSettings).values({ settingKey, settingValue }).onDuplicateKeyUpdate({ set: { settingValue } });
       }
     });
@@ -69,5 +71,5 @@ export async function saveQrAuthGuide(text: { title: string; message: string }, 
     throw error;
   }
   if (selected !== previous) await removeGuideImage(previous);
-  return { ...text, imageUrl: selected && qrAuthGuideAssetId.test(selected) ? qrAuthGuideImageUrl(selected) : null };
+  return { ...settings, imageUrl: selected && qrAuthGuideAssetId.test(selected) ? qrAuthGuideImageUrl(selected) : null };
 }

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { DEFAULT_QR_AUTH_GUIDE, normalizeQrAuthGuideText, qrAuthGuideAssetId, qrAuthGuideImageUrl } from "./qr-auth-guide-model.ts";
+import { DEFAULT_QR_AUTH_GUIDE, normalizeQrAuthGuideText, parseQrAuthCodeValiditySeconds,
+  QR_AUTH_CODE_VALIDITY_DEFAULT_SECONDS, QR_AUTH_CODE_VALIDITY_MAX_SECONDS, qrAuthGuideAssetId, qrAuthGuideImageUrl } from "./qr-auth-guide-model.ts";
 
 test("QR authentication guide has useful defaults and needs no photo", () => {
   assert.deepEqual(DEFAULT_QR_AUTH_GUIDE, {
@@ -23,4 +24,13 @@ test("authentication guide images use an isolated UUID path", () => {
   assert.ok(qrAuthGuideAssetId.test(id));
   assert.ok(!qrAuthGuideAssetId.test("../menu.webp"));
   assert.equal(qrAuthGuideImageUrl(id), `/api/qr/order-auth/guide-image/${id}`);
+});
+
+test("TV authentication validity accepts integer seconds within the server limit", () => {
+  assert.equal(QR_AUTH_CODE_VALIDITY_DEFAULT_SECONDS, 30);
+  for (const seconds of [1, 30, QR_AUTH_CODE_VALIDITY_MAX_SECONDS]) {
+    assert.equal(parseQrAuthCodeValiditySeconds(String(seconds)), seconds);
+  }
+  for (const value of [null, "", "0", "-1", "1.5", "1e2", "abc", " 30 ", "9999999999999999999999",
+    String(QR_AUTH_CODE_VALIDITY_MAX_SECONDS + 1)]) assert.equal(parseQrAuthCodeValiditySeconds(value), null);
 });

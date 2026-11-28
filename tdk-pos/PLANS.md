@@ -2768,3 +2768,26 @@ The public order page returned `qrAuthFlowEnabled=false` and `qrAuthUnavailable=
 | 4 | Confirm NAS runtime and deploy after user approval | BLOCKED |
 
 Production uses mandatory TV proof for the first customer QR order. The order page and customer write APIs share one readiness check for the configured database, connected database, authorization schema and TV state row. The legacy test path requires an explicit setting on `TDK_POS_TEST`. The default authentication and explicit TEST-only OFF flows passed against the development database, as did scan, invite, cancellation, HOS approval, POS and payment/COMPLETE regressions. A simulated missing TV state returned the unavailable page state and HTTP 503 for customer authentication and submission. TypeScript, targeted ESLint, the QR and API tests, and the production build passed. The release handoff and remaining checks are in `checkpoints/20261128-qr-first-order-auth-mandatory.md`.
+
+## DP1 and HOS QR code visibility and ADM validity setting — 2026-11-28
+
+| Step | Goal | Status |
+|---|---|---|
+| 1 | Trace live first-order authorization, shared DB state, and both display paths | PASS |
+| 2 | Publish the ADM validity setting through the existing guide flow and apply it to new issuances | PASS |
+| 3 | Verify HTTP, expiry, lifecycle, and browser visibility on TEST, then run static checks and build | PASS |
+| 4 | Attribute the NAS image and confirm both physical displays during an authorized live issue | BLOCKED |
+
+Production investigation uses read-only HTTP and SQL. All issuance, configuration-write and verification tests use `TDK_POS_TEST`. The display styles and staff permission rules are outside the implementation scope.
+
+Production authentication was active and two customer authentication attempts reached the shared issuance transaction. The latest code expired after 10 seconds before the read-only DP1 probe. NAS SSH rejected authentication, so first device reads and rendering during the live issuance remain unverified. The ADM field accepts 1–120 seconds, defaults to 30 and applies only to new issuances. DEV HTTP/DB and Chrome verified shared reads, display updates with 10- and 30-second validity, expiry, and the QR order lifecycle. See `checkpoints/20261128-qr-tv-dp1-hos-visibility.md`.
+
+## Release preflight reliability — 2026-11-29
+
+| Step | Goal | Status |
+|---|---|---|
+| 1 | Reproduce generated TypeScript failures and trace the QR test server lifecycle | PASS |
+| 2 | Build with production route types and share the TEST server for the QR checks | PASS |
+| 3 | Verify production build, preflight scripts and TEST QR suite without an existing server | PASS |
+
+Reproduced the four syntax errors from duplicate tails in `.next/dev/types/routes.d.ts` and `validator.ts`. The production Next build now uses `tsconfig.build.json` with generated production route types and validates TypeScript within the build. It passed while the malformed development declarations remained on disk. Both release paths invoke the same QR preflight runner. It validates and reuses a configured or default local TEST server, or starts a private loopback server on a free port and keeps it alive for QR entry, invite and cancellation checks. All three tests passed on the existing port 3000 server and on a real temporary TEST server with port 3000 unavailability simulated in an isolated app copy. The temporary listener was closed. The complete local checks from `prepare-release.ps1` passed, including 30 QR unit tests, ESLint, TypeScript, production build and mocked NAS transport and helper checks. Existing menu-image tracing warnings remain. No Git staging, commit, push or NAS deployment was run.

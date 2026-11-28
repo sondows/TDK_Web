@@ -1,5 +1,8 @@
 export const QR_AUTH_GUIDE_TITLE_MAX = 80;
 export const QR_AUTH_GUIDE_MESSAGE_MAX = 200;
+export const QR_AUTH_CODE_VALIDITY_KEY = "qr.order-auth-guide.validity-seconds";
+export const QR_AUTH_CODE_VALIDITY_DEFAULT_SECONDS = 30;
+export const QR_AUTH_CODE_VALIDITY_MAX_SECONDS = 120;
 
 export const DEFAULT_QR_AUTH_GUIDE = {
   title: "QR 인증하기",
@@ -8,6 +11,13 @@ export const DEFAULT_QR_AUTH_GUIDE = {
 } satisfies QrAuthGuide;
 
 export type QrAuthGuide = { title: string; message: string; imageUrl: string | null };
+export type QrAuthGuideSettings = QrAuthGuide & { validitySeconds: number };
+
+export function parseQrAuthCodeValiditySeconds(value: unknown) {
+  if (typeof value !== "string" || !/^[0-9]+$/.test(value)) return null;
+  const seconds = Number(value);
+  return seconds >= 1 && seconds <= QR_AUTH_CODE_VALIDITY_MAX_SECONDS ? seconds : null;
+}
 
 export function normalizeQrAuthGuideText(title: unknown, message: unknown) {
   if (typeof title !== "string" || typeof message !== "string") return null;
