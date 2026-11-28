@@ -2791,3 +2791,15 @@ Production authentication was active and two customer authentication attempts re
 | 3 | Verify production build, preflight scripts and TEST QR suite without an existing server | PASS |
 
 Reproduced the four syntax errors from duplicate tails in `.next/dev/types/routes.d.ts` and `validator.ts`. The production Next build now uses `tsconfig.build.json` with generated production route types and validates TypeScript within the build. It passed while the malformed development declarations remained on disk. Both release paths invoke the same QR preflight runner. It validates and reuses a configured or default local TEST server, or starts a private loopback server on a free port and keeps it alive for QR entry, invite and cancellation checks. All three tests passed on the existing port 3000 server and on a real temporary TEST server with port 3000 unavailability simulated in an isolated app copy. The temporary listener was closed. The complete local checks from `prepare-release.ps1` passed, including 30 QR unit tests, ESLint, TypeScript, production build and mocked NAS transport and helper checks. Existing menu-image tracing warnings remain. No Git staging, commit, push or NAS deployment was run.
+
+## QR submit-to-display execution trace — 2026-11-29
+
+| Step | Goal | Status |
+|---|---|---|
+| 1 | Recheck current production, the latest issuance and both display paths | PASS |
+| 2 | Reproduce the early failure and trace the order-to-display HTTP flow | PASS |
+| 3 | Apply the targeted fix and verify unit, HTTP, database and build regressions | PASS |
+| 4 | Repeat the full development browser run on the patched app | BLOCKED |
+| 5 | Correlate a live issue with actual DP1 and HOS device display | BLOCKED |
+
+The live page served the new default 30-second ADM field and mandatory QR authentication. The latest stored issue was at 05:38:47, before the 30-second commit, and had already expired during both live checks. Storage denial reproducibly stopped the actual order callback before the issuance POST. The client now retains the request in memory if storage is unavailable. Current unit, HTTP, database and build checks passed. The Chrome rerun was blocked during app startup or initial polling, and the NAS denied SSH authentication. See `checkpoints/20261129-qr-submit-to-display-trace.md` for the 13-stage trace and test evidence.

@@ -22,6 +22,7 @@ import QrMenuAddIcon from "@/components/QrMenuAddIcon";
 import { qrTitleHeroOverlap, qrTitleInitialCardTop, qrTitleInitialScroll, type QrPublicTitleSettings } from "@/lib/qr-title-model";
 import type { QrPublicNotice } from "@/lib/qr-notice-model";
 import { DEFAULT_QR_AUTH_GUIDE, type QrAuthGuide } from "@/lib/qr-auth-guide-model";
+import { createQrAuthRequestStorage } from "@/lib/qr-auth-request-storage";
 
 const copy: Record<QrLocale, Record<string, string>> = {
   ko: { title: "메뉴", cart: "장바구니", count: "개", empty: "장바구니가 비어 있습니다.", add: "장바구니에 담기", close: "닫기", qty: "수량", total: "주문금액", remove: "삭제", required: "필수", optional: "선택", none: "선택 안 함", loading: "메뉴를 불러오는 중입니다.", error: "메뉴를 불러오지 못했습니다.", networkError: "네트워크 연결을 확인해 주세요.", invalidError: "메뉴 서버 응답을 확인할 수 없습니다.", retry: "다시 시도", noMenus: "이 분류에 표시할 메뉴가 없습니다.", noImage: "메뉴 사진", optionPrice: "추가", language: "언어" },
@@ -32,7 +33,6 @@ const copy: Record<QrLocale, Record<string, string>> = {
 const QR_WAIT_ORDER_ID_KEY = "tdkon:qr-wait-order-id:v1";
 const qrAuthClockNow = () => Date.now();
 type QrAuthAttemptUi = { attemptId: string; requestId: string; state: string; requestExpiresAtMs: number; codeExpiresAtMs: number | null; serverNowMs: number; expiresAtLocalMs: number; verified: boolean };
-type StoredQrAuthAttempt = { requestId: string; cartSnapshot: string; attemptId?: string; requestExpiresAtMs?: number; codeExpiresAtMs?: number | null; serverNowMs?: number; verified?: boolean };
 type WaitOrder = { waitOrderId: number; publicReference: string; status: string; version: number; estimatedTotal: string; items: Array<{ menuId: number; itemName: string; quantity: number; options: QrCartLine["options"] }> };
 type ApiCatalog = { categories: Array<{ categoryId: number; name: string; tabColor: string | null }>; menus: Array<Omit<QrMenu, "groups">>; modifierGroups: Array<{ menuId: number; modifierGroupId: number; name: string; minSelect: number; maxSelect: number; isRequired: boolean; defaultOptionId: number | null; modifierOptionId: number; optionName: string; qrDescription?: string; priceDelta: string; groupSortOrder: number; optionSortOrder: number; source: "MENU_ADDON" | "OPTION" }> };
 type CatalogError = { kind: "http"; status: number } | { kind: "network" | "invalid" } | null;
@@ -150,6 +150,7 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
   const [qrAuthRequiresRestart, setQrAuthRequiresRestart] = useState(false);
   const [qrAuthAttemptsRemaining, setQrAuthAttemptsRemaining] = useState(3);
   const [qrAuthNow, setQrAuthNow] = useState(0);
+  const [qrAuthRequests] = useState(createQrAuthRequestStorage);
   const [representativeState, setRepresentativeState] = useState(qrAuthFlowEnabled ? "UNKNOWN" : "");
   const [waitError, setWaitError] = useState("");
   const [editingWaitOrder, setEditingWaitOrder] = useState<{ id: number; version: number } | null>(null);
@@ -1071,14 +1072,13 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
         if (currentRepresentativeState === "OWN_CONFIRMED") {
           const followupKey = `${qrAuthStorageKey}:followup`;
           const cartSnapshot = JSON.stringify(cart);
-          let saved: StoredQrAuthAttempt | null = null;
-          try { saved = JSON.parse(localStorage.getItem(followupKey) ?? "null") as StoredQrAuthAttempt | null; } catch { saved = null; }
+          let saved = qrAuthRequests.read(followupKey);
           if (!saved || saved.cartSnapshot !== cartSnapshot || !saved.requestId) {
             saved = { requestId: crypto.randomUUID(), cartSnapshot };
-            localStorage.setItem(followupKey, JSON.stringify(saved));
+            qrAuthRequests.write(followupKey, saved);
           }
           await sendRepresentativeOrder(saved.requestId);
-          localStorage.removeItem(followupKey);
+          qrAuthRequests.write(followupKey, null);
           return;
         }
         if (currentRepresentativeState !== "NO_REPRESENTATIVE") {
@@ -1093,22 +1093,20 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
         setQrAuthRequiresRestart(false);
         setQrAuthDialogOpen(true);
         const cartSnapshot = JSON.stringify(cart);
-        let stored: StoredQrAuthAttempt | null = null;
-        try { stored = JSON.parse(localStorage.getItem(qrAuthStorageKey) ?? "null") as StoredQrAuthAttempt | null; } catch { stored = null; }
+        let stored = qrAuthRequests.read(qrAuthStorageKey);
         if (!stored || stored.cartSnapshot !== cartSnapshot || !stored.requestId) {
           stored = { requestId: crypto.randomUUID(), cartSnapshot };
-          localStorage.setItem(qrAuthStorageKey, JSON.stringify(stored));
+          qrAuthRequests.write(qrAuthStorageKey, stored);
         }
         const response = await fetch("/api/qr/order-auth", { method: "POST", headers: { "Content-Type": "application/json" },
           credentials: "same-origin", cache: "no-store", body: JSON.stringify({ requestId: stored.requestId, cart }) });
         const result = await readJsonResponse(response, response.url, "API request") as { success?: boolean; code?: string; message?: string; attemptId?: string; state?: string; requestExpiresAtMs?: number; codeExpiresAtMs?: number | null; serverNowMs?: number; attemptsRemaining?: number };
         if (!response.ok || !result.success || !result.attemptId || !result.requestExpiresAtMs || !result.serverNowMs) {
-          if (["ATTEMPT_NOT_REUSABLE", "CODE_EXPIRED"].includes(result.code ?? "")) localStorage.removeItem(qrAuthStorageKey);
+          if (["ATTEMPT_NOT_REUSABLE", "CODE_EXPIRED"].includes(result.code ?? "")) qrAuthRequests.write(qrAuthStorageKey, null);
           throw new Error(result.message ?? "인증 요청을 시작하지 못했습니다.");
         }
-        const nextStored: StoredQrAuthAttempt = { ...stored, attemptId: result.attemptId, requestExpiresAtMs: result.requestExpiresAtMs,
-          codeExpiresAtMs: result.codeExpiresAtMs ?? null, serverNowMs: result.serverNowMs, verified: result.state === "VERIFIED" };
-        localStorage.setItem(qrAuthStorageKey, JSON.stringify(nextStored));
+        qrAuthRequests.write(qrAuthStorageKey, { ...stored, attemptId: result.attemptId, requestExpiresAtMs: result.requestExpiresAtMs,
+          codeExpiresAtMs: result.codeExpiresAtMs ?? null, serverNowMs: result.serverNowMs, verified: result.state === "VERIFIED" });
         const attempt = { attemptId: result.attemptId, requestId: stored.requestId, state: result.state ?? "PENDING",
           requestExpiresAtMs: result.requestExpiresAtMs, codeExpiresAtMs: result.codeExpiresAtMs ?? null,
           serverNowMs: result.serverNowMs, expiresAtLocalMs: qrAuthClockNow() + Math.max(0, Math.min(result.requestExpiresAtMs, result.codeExpiresAtMs ?? result.requestExpiresAtMs) - result.serverNowMs),
@@ -1152,7 +1150,7 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
       await refreshRepresentativeState();
       throw new Error(result.message ?? "주문을 접수하지 못했습니다.");
     }
-    if (qrAuthStorageKey) { try { localStorage.removeItem(qrAuthStorageKey); } catch { /* Retain current-page state. */ } }
+    if (qrAuthStorageKey) qrAuthRequests.write(qrAuthStorageKey, null);
     setCart([]);
     setCartSheetOpen(false);
     setQrAuthDialogOpen(false);
@@ -1190,10 +1188,8 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
       setQrAuthAttempt(verifiedAttempt);
       setQrAuthMessage("");
       if (qrAuthStorageKey) {
-        try {
-          const stored = JSON.parse(localStorage.getItem(qrAuthStorageKey) ?? "null") as StoredQrAuthAttempt | null;
-          if (stored?.requestId === attempt.requestId) localStorage.setItem(qrAuthStorageKey, JSON.stringify({ ...stored, verified: true }));
-        } catch { /* Keep this-page verification state if storage is unavailable. */ }
+        const stored = qrAuthRequests.read(qrAuthStorageKey);
+        if (stored?.requestId === attempt.requestId) qrAuthRequests.write(qrAuthStorageKey, { ...stored, verified: true });
       }
       await sendRepresentativeOrder(attempt.requestId, attempt.attemptId);
     } catch (error) {
@@ -1220,7 +1216,7 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
       try { await fetch("/api/qr/order-auth", { method: "DELETE", headers: { "Content-Type": "application/json" },
         credentials: "same-origin", cache: "no-store", body: JSON.stringify({ attemptId: qrAuthAttempt.attemptId }) }); } catch { /* The attempt expires server-side if offline. */ }
     }
-    if (invalidate && qrAuthStorageKey) { try { localStorage.removeItem(qrAuthStorageKey); } catch { /* No storage available. */ } }
+    if (invalidate && qrAuthStorageKey) qrAuthRequests.write(qrAuthStorageKey, null);
     setQrAuthDialogOpen(false);
     resetQrAuthCode();
     setQrAuthMessage("");
