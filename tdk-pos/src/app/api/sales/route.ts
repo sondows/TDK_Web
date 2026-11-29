@@ -27,6 +27,7 @@ import { buildCustomerConfirmationPrintDocument, buildSalePrintDocument } from "
 import { aggregateSalesDisplayItems, salesItemAggregationKey } from "@/lib/sales-item-aggregation";
 import { isSaleLookupCode } from "@/lib/lookup-code";
 import { salePlaceLabel } from "@/lib/sale-place-label";
+import { hasApprovedCardPayment } from "@/lib/sales-types";
 import type { SaleDetail, SaleDisplayStatus, SaleListItem } from "@/lib/sales-types";
 
 const finishedStatuses = new Set(["PAID", "CANCELLED", "REFUNDED"]);
@@ -103,7 +104,7 @@ export async function GET(request: Request) {
     const legacyDate = url.searchParams.get("date");
     const startDate = url.searchParams.get("startDate") ?? legacyDate ?? todayInKorea();
     const endDate = url.searchParams.get("endDate") ?? legacyDate ?? startDate;
-    return listResponse(startDate, endDate);
+    return listResponse(startDate, endDate, url.searchParams.get("approvedCardOnly") === "true");
   } catch (error) {
     console.error("sales history query failed", error);
     return Response.json({ success: false, message: "판매내역을 불러올 수 없습니다." }, { status: 500 });
@@ -115,7 +116,10 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   try {
     if (!(await ensurePosAccess())) return Response.json({ success: false, message: "로그인이 필요합니다." }, { status: 401 });
-    const body = await request.json() as { checkoutId?: unknown; tableId?: unknown; customerPaymentId?: unknown; isReprint?: unknown };
+    const body = await request.json() as { checkoutId?: unknown; tableId?: unknown; customerPaymentId?: unknown; isReprint?: unknown; cardReprint?: unknown };
+    const cardReprint = body.cardReprint === true;
+    if (cardReprint && (body.checkoutId === undefined || body.tableId !== undefined || body.customerPaymentId !== undefined))
+      return Response.json({ success: false, message: "재출력할 카드 승인 거래를 선택해 주세요." }, { status: 400 });
     if (body.checkoutId !== undefined && body.tableId !== undefined)
       return Response.json({ success: false, message: "거래와 테이블을 동시에 지정할 수 없습니다." }, { status: 400 });
     if (body.customerPaymentId !== undefined && (body.checkoutId !== undefined || body.tableId !== undefined))
@@ -151,6 +155,9 @@ export async function POST(request: Request) {
     if ((!customerPayment && (sale.checkoutStatus !== "PAID" || sale.displayStatus === "CANCELLED")) ||
         (customerPayment && (sale.checkoutStatus === "CANCELLED" || sale.checkoutStatus === "REFUNDED")))
       return Response.json({ success: false, message: "완료된 유효 결제 거래만 출력할 수 있습니다." }, { status: 409 });
+
+    if (cardReprint && !hasApprovedCardPayment(sale.checkoutStatus, sale.displayStatus, sale.payments))
+      return Response.json({ success: false, message: "승인번호가 저장된 완료 카드 거래만 재출력할 수 있습니다." }, { status: 409 });
 
     // checkout_items records the effective quantity when the checkout is created.
     // Some older checkouts have later bill changes without matching checkout_items;
@@ -204,7 +211,7 @@ export async function POST(request: Request) {
         receiptLogo,
         checkoutId: sale.checkoutId,
         lookupCode: sale.receiptLookupCode,
-        isReprint: !customerPayment && generalPrintHistory.length > 0,
+        isReprint: cardReprint || (!customerPayment && generalPrintHistory.length > 0),
         statusLabel: partialCancellation ? "일부취소" : null,
         tableLabel: sale.tableNos.map(salePlaceLabel).join("+"),
         orderedAt: sale.orderedAt.slice(0, 16).replace("T", " "),
@@ -226,13 +233,14 @@ export async function POST(request: Request) {
           receivedAmount: payment.amount,
           prepaidCreditAmount: payment.prepaidCreditAmount,
           approvalNo: payment.approvalNo,
+          ...(cardReprint ? { paidAt: payment.paidAt } : {}),
           cashReceived: payment.cashReceived,
           cashChange: payment.cashChange,
         })),
     };
     const document = customerConfirmation
       ? buildCustomerConfirmationPrintDocument(receipt)
-      : buildSalePrintDocument(receipt);
+      : buildSalePrintDocument(receipt, cardReprint);
     return Response.json({ success: true, checkoutId: sale.checkoutId, receipt, document });
   } catch (error) {
     console.error("receipt preparation failed", error);
@@ -266,7 +274,7 @@ async function latestCompletedCheckoutForTable(tableId: number): Promise<
   return { checkoutId: linkedCheckouts[0].checkoutId };
 }
 
-async function listResponse(startDate: string, endDate: string) {
+async function listResponse(startDate: string, endDate: string, approvedCardOnly: boolean) {
   const range = dateRange(startDate, endDate);
   if (!range) return Response.json({ success: false, message: "조회일을 확인해 주세요." }, { status: 400 });
   const occurredAt = sql`COALESCE(${checkouts.completedAt}, ${checkouts.createdAt})`;
@@ -322,6 +330,7 @@ async function listResponse(startDate: string, endDate: string) {
       quantity: paymentOtherDetails.quantity,
       customerCouponCustomerNameSnapshot: payments.customerCouponCustomerNameSnapshot,
       customerCouponQuantity: payments.customerCouponQuantity,
+      approvalNo: payments.approvalNo,
       note: payments.note,
     }).from(payments)
       .innerJoin(paymentMethods, eq(paymentMethods.paymentMethodId, payments.paymentMethodId))
@@ -338,6 +347,8 @@ async function listResponse(startDate: string, endDate: string) {
 
   const sales = checkoutRows.flatMap((checkout): SaleListItem[] => {
     const transactionPayments = (paymentsByCheckout.get(checkout.checkoutId) ?? []).filter((payment) => includedPaymentStatuses.has(payment.status));
+    const status = displayStatus(checkout.status, transactionPayments);
+    if (approvedCardOnly && !hasApprovedCardPayment(checkout.status, status, transactionPayments)) return [];
     const finished = finishedStatuses.has(checkout.status);
     if (!finished && transactionPayments.length === 0) return [];
     const checkoutTransactionRows = [...(transactionRowsByCheckout.get(checkout.checkoutId) ?? [])]
@@ -367,7 +378,7 @@ async function listResponse(startDate: string, endDate: string) {
       menuSummary: menuNames.length ? `${menuNames[0]}${menuNames.length > 1 ? ` 외 ${menuNames.length - 1}건` : ""}` : "-",
       totalAmount: won(checkout.totalAmount),
       paymentMethods: methods.length ? methods.join("+") : "-",
-      status: displayStatus(checkout.status, transactionPayments),
+      status,
     }];
   }).filter((sale) => sale.occurredAt.slice(0, 10) >= startDate && sale.occurredAt.slice(0, 10) <= endDate)
     .sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));

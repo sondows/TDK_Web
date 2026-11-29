@@ -97,7 +97,7 @@ export async function listActiveQrTitleSlides() {
   }));
 }
 
-export async function getQrBusinessHoursSettings(now = new Date()) {
+export async function getQrBusinessHoursSchedule(now = new Date()) {
   const dayKeys = Array.from({ length: 7 }, (_, day) => businessHoursSettingKey(day));
   const rows = await db.select({ settingKey: systemSettings.settingKey, settingValue: systemSettings.settingValue }).from(systemSettings)
     .where(or(inArray(systemSettings.settingKey, dayKeys), eq(systemSettings.settingKey, QR_BUSINESS_MODE_KEY), eq(systemSettings.settingKey, QR_BUSINESS_TODAY_OVERRIDE_KEY),
@@ -125,8 +125,12 @@ export async function getQrBusinessHoursSettings(now = new Date()) {
   const savedOverride = parseTodayBusinessOverride(byKey.get(QR_BUSINESS_TODAY_OVERRIDE_KEY));
   const operatingDate = getBusinessOperatingDate(weekly, specialHours, now, closedDates, holidayRules);
   const todayOverride = savedOverride?.businessDate === operatingDate ? savedOverride : null;
-  const kasiHolidays = await listKasiHolidays();
-  return { weekly, specialHours, businessHoursMode, closedDates, holidayRules, kasiHolidays, todayOverride };
+  return { weekly, specialHours, businessHoursMode, closedDates, holidayRules, todayOverride };
+}
+
+export async function getQrBusinessHoursSettings(now = new Date()) {
+  const [schedule, kasiHolidays] = await Promise.all([getQrBusinessHoursSchedule(now), listKasiHolidays()]);
+  return { ...schedule, kasiHolidays };
 }
 
 export async function getQrPublicTitleData(now = new Date()) {

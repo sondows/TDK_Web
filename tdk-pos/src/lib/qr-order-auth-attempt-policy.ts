@@ -15,12 +15,12 @@ export function expectedQrOrderAuthDatabase(nodeEnv: string | undefined) {
 export function resolveQrOrderAuthAvailability(
   nodeEnv: string | undefined, configuredDatabase: string | undefined,
   connectedDatabase: string | null | undefined, schemaReady: boolean, tvStateReady: boolean,
-  testOff: string | undefined,
+  authEnabled: boolean,
 ) {
   const expected = expectedQrOrderAuthDatabase(nodeEnv);
-  if (!expected || configuredDatabase !== expected || connectedDatabase !== expected || !schemaReady || !tvStateReady)
+  if (!expected || configuredDatabase !== expected || connectedDatabase !== expected || !schemaReady || (authEnabled && !tvStateReady))
     return "UNAVAILABLE";
-  return nodeEnv === "development" && testOff === "true" ? "TEST_OFF" : "READY";
+  return authEnabled ? "READY" : "OFF";
 }
 
 export type QrOrderAuthCartLine = {

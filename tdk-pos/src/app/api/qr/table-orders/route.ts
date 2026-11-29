@@ -1,9 +1,13 @@
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import type { RowDataPacket } from "mysql2/promise";
 import { db, pool } from "@/db";
-import { diningTables, menuCategories, menus, modifierGroups, modifierOptions, orderItemCancellations, orderItemOptions, orderItems, orders as posOrderTable, paymentSessionAllocations, payments, qrCodes, qrOrderAuthAttempts, qrOrderItemOptions, qrOrderItems, qrOrders, qrSessions, qrTableLinks, tableSessionDiscounts, tableSessions } from "@/db/schema";
+import { diningTables, menuCategories, menus, modifierGroups, modifierOptions, orderItemCancellations, orderItemOptions, orderItems, orders as posOrderTable, paymentSessionAllocations, payments, qrCodes, qrOrderAuthAttempts, qrOrderItemOptions, qrOrderItems, qrOrders, qrSessions, qrTableLinks, systemSettings, tableSessionDiscounts, tableSessions } from "@/db/schema";
 import { isSameOriginQrRequest } from "@/lib/qr-visit-session";
-import { classifyQrOrderRequestFailure, getQrOrderAuthAvailability, QR_ORDER_AUTH_UNAVAILABLE_MESSAGE, resolveQrOrderRequest } from "@/lib/qr-order-auth";
+import { classifyQrOrderRequestFailure, resolveQrOrderRequest } from "@/lib/qr-order-auth";
+import { getQrOrderingStatus, qrOrderAuthChangedResponse, qrOrderingError } from "@/lib/qr-ordering";
+import { QR_ORDER_AUTH_ENABLED_KEY } from "@/lib/qr-order-settings-model";
+import { qrOrderAuthModeMatches } from "@/lib/qr-order-settings";
+import { QR_OTHER_REPRESENTATIVE_MESSAGE } from "@/lib/qr-table-order-claim-policy";
 import { qrOrderAuthCartFingerprint } from "@/lib/qr-order-auth-attempt-policy";
 import { createQrTableOrderClaim, getQrTableOrderClaim } from "@/lib/qr-table-order-claims";
 import { enrichQrCatalog, qrWaitCartTotal, validateQrWaitCart } from "@/lib/qr-wait-order-data";
@@ -26,35 +30,27 @@ const timestampMs = (value: number | string | null | undefined) => {
 export async function POST(request: Request) {
   if (!isSameOriginQrRequest(request)) return Response.json({ success: false }, { status: 403 });
   try {
-    const availability = await getQrOrderAuthAvailability();
-    if (availability === "UNAVAILABLE") return Response.json({
-      success: false, code: "QR_AUTH_UNAVAILABLE", message: QR_ORDER_AUTH_UNAVAILABLE_MESSAGE,
-    }, { status: 503, headers: { "Cache-Control": "no-store" } });
     const member = await resolveQrOrderRequest(request);
     if (!member) return Response.json({ success: false, message: "테이블 QR 인증이 만료되었습니다. QR을 다시 스캔해 주세요." }, { status: 401 });
     const body = await request.json().catch(() => null) as { requestId?: unknown; cart?: unknown; authAttemptId?: unknown } | null;
     const requestId = body?.requestId;
     if (!body || typeof requestId !== "string" || !/^[0-9a-f-]{36}$/i.test(requestId) || !Array.isArray(body.cart)) return Response.json({ success: false, message: "주문 요청 정보가 유효하지 않습니다." }, { status: 400 });
-    const representativeMode = availability === "READY";
     const catalog = enrichQrCatalog(await loadQrMenuCatalog());
     const lines = validateQrWaitCart(body.cart, catalog);
     if (!lines?.length) return Response.json({ success: false, message: "메뉴 또는 옵션이 변경되었습니다. 장바구니를 확인해 주세요." }, { status: 409 });
     const total = qrWaitCartTotal(lines);
     if (!Number.isSafeInteger(Math.round(total * 100)) || total < 0) return Response.json({ success: false }, { status: 400 });
-    const cartFingerprint = representativeMode ? qrOrderAuthCartFingerprint(lines.map(({ line }) => ({ menuId: line.menuId, qty: line.qty,
+    const policy = await getQrOrderingStatus();
+    const policyError = qrOrderingError(policy);
+    if (policyError) return policyError;
+    const cartFingerprint = policy.authEnabled ? qrOrderAuthCartFingerprint(lines.map(({ line }) => ({ menuId: line.menuId, qty: line.qty,
       options: line.options.map(option => ({ modifierOptionId: option.modifierOptionId, qty: option.qty })) }))) : null;
     const result = await db.transaction(async tx => {
-      const [snapshot] = await tx.select({ sessionId: qrSessions.sessionId, tableId: qrSessions.tableId, status: qrSessions.status })
-        .from(qrSessions).where(eq(qrSessions.qrSessionId, member.qrSessionId)).limit(1);
-      if (!snapshot || snapshot.status !== "ACTIVE") return { kind: "CLOSED" as const };
-      const actualSession = snapshot.sessionId ? (await tx.select({ sessionId: tableSessions.sessionId, tableId: tableSessions.tableId })
-        .from(tableSessions).where(eq(tableSessions.sessionId, snapshot.sessionId)).limit(1))[0] : null;
-      const tableId = Number(actualSession?.tableId ?? snapshot.tableId ?? member.tableId);
-      const [existing] = await tx.select({ qrOrderId: qrOrders.qrOrderId, qrSessionId: qrOrders.qrSessionId })
-        .from(qrOrders).where(eq(qrOrders.clientRequestId, requestId)).limit(1);
-      if (existing) return existing.qrSessionId === member.qrSessionId
-        ? { kind: "EXISTING" as const, qrOrderId: Number(existing.qrOrderId) }
-        : { kind: "DUPLICATE" as const };
+      const [mode] = await tx.execute(sql`
+        SELECT setting_value FROM ${systemSettings} WHERE ${systemSettings.settingKey} = ${QR_ORDER_AUTH_ENABLED_KEY} LOCK IN SHARE MODE
+      `);
+      if (!qrOrderAuthModeMatches(mode, policy.authEnabled)) return { kind: "AUTH_CHANGED" as const };
+      const tableId = member.tableId;
       const [table] = await tx.select({ tableId: diningTables.tableId }).from(diningTables)
         .where(and(eq(diningTables.tableId, tableId), eq(diningTables.isActive, 1))).for("update").limit(1);
       if (!table) return { kind: "CLOSED" as const };
@@ -65,38 +61,42 @@ export async function POST(request: Request) {
       if (!customer || customer.status !== "ACTIVE") return { kind: "CLOSED" as const };
       if (Number(customer.tableId) !== tableId) return { kind: "CLOSED" as const };
       if (customer.sessionId !== null && !openSessions.some(row => Number(row.sessionId) === Number(customer.sessionId))) return { kind: "CLOSED" as const };
+      // The first consistent read follows the table lock so a concurrent retry sees the committed order.
+      const [existing] = await tx.select({ qrOrderId: qrOrders.qrOrderId, qrSessionId: qrOrders.qrSessionId })
+        .from(qrOrders).where(eq(qrOrders.clientRequestId, requestId)).limit(1);
+      if (existing) return existing.qrSessionId === member.qrSessionId
+        ? { kind: "EXISTING" as const, qrOrderId: Number(existing.qrOrderId) }
+        : { kind: "DUPLICATE" as const };
       const [activeQr] = await tx.select({ qrCodeId: qrCodes.qrCodeId }).from(qrTableLinks)
         .innerJoin(qrCodes, eq(qrCodes.qrCodeId, qrTableLinks.qrCodeId))
         .where(and(eq(qrTableLinks.tableId, tableId), eq(qrCodes.status, "IN_USE"), eq(qrCodes.targetType, "TABLE_ORDER"))).limit(1);
       if (!activeQr) return { kind: "QR_INVALID" as const };
-      let firstOrder = false;
-      if (representativeMode) {
-        if (openSessions.length > 1) return { kind: "SESSION_CONFLICT" as const };
-        const claim = await getQrTableOrderClaim(tx, tableId);
-        if (claim) {
-          if (Number(claim.representativeQrSessionId) !== member.qrSessionId) return { kind: "OTHER_REPRESENTATIVE" as const };
-          if (claim.state !== "CONFIRMED") return { kind: "APPROVAL_PENDING" as const };
-          if (!claim.tableSessionId || !openSessions.some(row => Number(row.sessionId) === Number(claim.tableSessionId)) ||
-            Number(customer.sessionId) !== Number(claim.tableSessionId)) return { kind: "CLOSED" as const };
-        } else {
-          firstOrder = true;
-          if (typeof body.authAttemptId !== "string" || !/^[0-9a-f-]{36}$/i.test(body.authAttemptId)) return { kind: "AUTH_REQUIRED" as const };
-          const [attempt] = await tx.select({ attemptId: qrOrderAuthAttempts.attemptId, state: qrOrderAuthAttempts.state,
-            tableId: qrOrderAuthAttempts.tableId, requestId: qrOrderAuthAttempts.clientRequestId,
-            cartFingerprint: qrOrderAuthAttempts.cartFingerprint,
-            tableSessionIdAtAuth: qrOrderAuthAttempts.tableSessionIdAtAuth,
-            sessionSnapshotRecorded: qrOrderAuthAttempts.sessionSnapshotRecorded,
-            expired: sql<number>`${qrOrderAuthAttempts.expiresAt} <= CURRENT_TIMESTAMP(3)`,
-          })
-            .from(qrOrderAuthAttempts).where(and(eq(qrOrderAuthAttempts.attemptId, body.authAttemptId),
-              eq(qrOrderAuthAttempts.qrSessionId, member.qrSessionId))).for("update").limit(1);
-          if (!attempt || attempt.state !== "VERIFIED" || Number(attempt.tableId) !== tableId ||
-            attempt.requestId !== requestId || attempt.cartFingerprint !== cartFingerprint || Number(attempt.expired) === 1 ||
-            Number(attempt.sessionSnapshotRecorded) !== 1 ||
-            (attempt.tableSessionIdAtAuth === null ? openSessions.length !== 0
-              : !openSessions.some(row => Number(row.sessionId) === Number(attempt.tableSessionIdAtAuth))))
-            return { kind: "AUTH_REQUIRED" as const };
-        }
+      if (openSessions.length > 1) return { kind: "SESSION_CONFLICT" as const };
+      const claim = await getQrTableOrderClaim(tx, tableId);
+      if (claim) {
+        if (Number(claim.representativeQrSessionId) !== member.qrSessionId) return { kind: "OTHER_REPRESENTATIVE" as const };
+        if (claim.state !== "CONFIRMED") return { kind: "APPROVAL_PENDING" as const };
+        if (!claim.tableSessionId || !openSessions.some(row => Number(row.sessionId) === Number(claim.tableSessionId)) ||
+          Number(customer.sessionId) !== Number(claim.tableSessionId)) return { kind: "CLOSED" as const };
+      } else if (!policy.authEnabled && body.authAttemptId != null) {
+        return { kind: "AUTH_CHANGED" as const };
+      } else if (policy.authEnabled) {
+        if (typeof body.authAttemptId !== "string" || !/^[0-9a-f-]{36}$/i.test(body.authAttemptId)) return { kind: "AUTH_REQUIRED" as const };
+        const [attempt] = await tx.select({ attemptId: qrOrderAuthAttempts.attemptId, state: qrOrderAuthAttempts.state,
+          tableId: qrOrderAuthAttempts.tableId, requestId: qrOrderAuthAttempts.clientRequestId,
+          cartFingerprint: qrOrderAuthAttempts.cartFingerprint,
+          tableSessionIdAtAuth: qrOrderAuthAttempts.tableSessionIdAtAuth,
+          sessionSnapshotRecorded: qrOrderAuthAttempts.sessionSnapshotRecorded,
+          expired: sql<number>`${qrOrderAuthAttempts.expiresAt} <= CURRENT_TIMESTAMP(3)`,
+        })
+          .from(qrOrderAuthAttempts).where(and(eq(qrOrderAuthAttempts.attemptId, body.authAttemptId),
+            eq(qrOrderAuthAttempts.qrSessionId, member.qrSessionId))).for("update").limit(1);
+        if (!attempt || attempt.state !== "VERIFIED" || Number(attempt.tableId) !== tableId ||
+          attempt.requestId !== requestId || attempt.cartFingerprint !== cartFingerprint || Number(attempt.expired) === 1 ||
+          Number(attempt.sessionSnapshotRecorded) !== 1 ||
+          (attempt.tableSessionIdAtAuth === null ? openSessions.length !== 0
+            : !openSessions.some(row => Number(row.sessionId) === Number(attempt.tableSessionIdAtAuth))))
+          return { kind: "AUTH_REQUIRED" as const };
       }
       const [created] = await tx.insert(qrOrders).values({ qrSessionId: customer.qrSessionId, clientRequestId: requestId,
         status: "PENDING", subtotalAmount: total.toFixed(2), discountAmount: "0.00", totalAmount: total.toFixed(2) });
@@ -114,14 +114,16 @@ export async function POST(request: Request) {
             totalAmount: (Number(option.unitPrice) * multiplier).toFixed(2) };
         }));
       }
-      if (representativeMode && firstOrder) {
+      if (!claim) {
         const claimResult = await createQrTableOrderClaim(tx, { tableId, representativeQrSessionId: member.qrSessionId,
           firstQrOrderId: qrOrderId }, openSessions[0] ? Number(openSessions[0].sessionId) : null);
         if (claimResult !== "CREATED") throw new Error(`QR_CLAIM_${claimResult}`);
-        const [consumed] = await tx.update(qrOrderAuthAttempts).set({ state: "CONSUMED", consumedAt: new Date(), qrOrderId })
-          .where(and(eq(qrOrderAuthAttempts.attemptId, body.authAttemptId as string),
-            eq(qrOrderAuthAttempts.qrSessionId, member.qrSessionId), eq(qrOrderAuthAttempts.state, "VERIFIED")));
-        if (consumed.affectedRows !== 1) throw new Error("QR_AUTH_ALREADY_CONSUMED");
+        if (policy.authEnabled) {
+          const [consumed] = await tx.update(qrOrderAuthAttempts).set({ state: "CONSUMED", consumedAt: new Date(), qrOrderId })
+            .where(and(eq(qrOrderAuthAttempts.attemptId, body.authAttemptId as string),
+              eq(qrOrderAuthAttempts.qrSessionId, member.qrSessionId), eq(qrOrderAuthAttempts.state, "VERIFIED")));
+          if (consumed.affectedRows !== 1) throw new Error("QR_AUTH_ALREADY_CONSUMED");
+        }
       }
       return { kind: "CREATED" as const, qrOrderId };
     });
@@ -129,13 +131,14 @@ export async function POST(request: Request) {
     if (result.kind === "QR_INVALID") return Response.json({ success: false, message: "이 QR은 폐기되었거나 테이블 연결이 변경되었습니다. QR을 다시 확인해 주세요." }, { status: 409 });
     if (result.kind === "DUPLICATE") return Response.json({ success: false, message: "중복 주문 요청이 확인되었습니다." }, { status: 409 });
     if (result.kind === "AUTH_REQUIRED") return Response.json({ success: false, code: "AUTH_REQUIRED", message: "인증번호 확인 후 주문을 접수해 주세요." }, { status: 403 });
-    if (result.kind === "OTHER_REPRESENTATIVE") return Response.json({ success: false, code: "OTHER_REPRESENTATIVE", message: "현재 이 테이블의 주문은 대표 고객이 진행하고 있습니다." }, { status: 403 });
+    if (result.kind === "AUTH_CHANGED") return qrOrderAuthChangedResponse();
+    if (result.kind === "OTHER_REPRESENTATIVE") return Response.json({ success: false, code: "OTHER_REPRESENTATIVE", message: QR_OTHER_REPRESENTATIVE_MESSAGE }, { status: 403 });
     if (result.kind === "APPROVAL_PENDING") return Response.json({ success: false, code: "APPROVAL_PENDING", message: "주문 승인 대기 중입니다." }, { status: 409 });
     if (result.kind === "SESSION_CONFLICT") return Response.json({ success: false, message: "테이블 이용 세션을 확인할 수 없습니다." }, { status: 409 });
     return Response.json({ success: true, qrOrderId: result.qrOrderId, status: "PENDING", duplicate: result.kind === "EXISTING" }, { status: result.kind === "CREATED" ? 201 : 200, headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     if (error instanceof Error && error.message === "QR_CLAIM_CONFLICT")
-      return Response.json({ success: false, code: "OTHER_REPRESENTATIVE", message: "현재 이 테이블의 주문은 대표 고객이 진행하고 있습니다." }, { status: 403 });
+      return Response.json({ success: false, code: "OTHER_REPRESENTATIVE", message: QR_OTHER_REPRESENTATIVE_MESSAGE }, { status: 403 });
     if (error instanceof Error && ["QR_CLAIM_EXISTING", "QR_CLAIM_INVALID", "QR_AUTH_ALREADY_CONSUMED"].includes(error.message))
       return Response.json({ success: false, code: "AUTH_REQUIRED", message: "인증 상태가 변경되었습니다. 다시 확인해 주세요." }, { status: 409 });
     return Response.json({ success: false, message: "주문을 전송하지 못했습니다. 잠시 후 다시 시도해 주세요." }, { status: 503 });

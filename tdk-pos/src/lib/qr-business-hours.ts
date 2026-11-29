@@ -25,7 +25,13 @@ export type TodayBusinessOverride = {
   earlyBreak: { mode: "NOW"; startedAt: string; startTime: string; endTime: string } | { mode: "AT"; startTime: string; endTime: string } | null;
 };
 export type BusinessHoursState = "OPEN" | "BREAK" | "BEFORE" | "CLOSED" | "HOLIDAY" | "NO_HOURS";
-export type BusinessHoursStatus = { state: BusinessHoursState; message: string; detail: string };
+export type BusinessHoursStatus = {
+  state: BusinessHoursState;
+  message: string;
+  detail: string;
+  timeRange?: { startTime: string; endTime: string };
+  nextChangeAt?: string;
+};
 
 export const EMPTY_BUSINESS_HOURS: BusinessHours = { closed: false, openTime: "", closeTime: "", breakStart: "", breakEnd: "", allDay: false };
 export const QR_WEEKDAY_LABELS = ["일요일", "월요일", "화요일", "수요일", "목요일", "금요일", "토요일"] as const;
@@ -171,12 +177,12 @@ export function parseBusinessHolidayRule(id: string, value: string): BusinessHol
   } catch { return null; }
 }
 
-function timeToMinutes(time: string) {
+export function timeToMinutes(time: string) {
   const [hour, minute] = time.split(":").map(Number);
   return hour * 60 + minute;
 }
 
-function zonedParts(now: Date) {
+export function getStoreLocalTime(now: Date) {
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: QR_STORE_TIME_ZONE, year: "numeric", month: "2-digit", day: "2-digit",
     weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
@@ -192,6 +198,10 @@ function zonedParts(now: Date) {
 
 function shiftDate(date: string, days: number) {
   return new Date(new Date(`${date}T00:00:00.000Z`).getTime() + days * 86_400_000).toISOString().slice(0, 10);
+}
+
+export function storeLocalDateTime(date: string, minutes: number) {
+  return new Date(Date.parse(date + "T00:00:00+09:00") + minutes * 60_000).toISOString();
 }
 
 export function businessWeekday(date: string) {
@@ -234,7 +244,7 @@ export function getBusinessScheduleForDate(weekly: readonly BusinessHours[], spe
 
 export function getBusinessOperatingDate(weekly: readonly BusinessHours[], specials: readonly SpecialBusinessHours[], now: Date,
   closedDates: readonly BusinessDateClosure[] = [], holidayRules: readonly BusinessHolidayRule[] = []) {
-  const current = zonedParts(now);
+  const current = getStoreLocalTime(now);
   const today = getBusinessScheduleForDate(weekly, specials, current.date, current.weekday, closedDates, holidayRules);
   const previousDate = shiftDate(current.date, -1);
   const previous = closedDates.some(item => previousDate >= item.startDate && previousDate <= item.endDate)
@@ -272,7 +282,7 @@ function eventDateTimeLabel(minutes: number, currentDate: string) {
 
 export function getNextBusinessOpening(weekly: readonly BusinessHours[], specials: readonly SpecialBusinessHours[], now: Date,
   closedDates: readonly BusinessDateClosure[] = [], holidayRules: readonly BusinessHolidayRule[] = [], todayOverride: TodayBusinessOverride | null = null): NextBusinessOpening | null {
-  const current = zonedParts(now);
+  const current = getStoreLocalTime(now);
   const operatingDate = getBusinessOperatingDate(weekly, specials, now, closedDates, holidayRules);
   for (let offset = 0; offset <= 366; offset++) {
     const date = shiftDate(current.date, offset);
@@ -323,17 +333,20 @@ function applyTodayOverride(hours: BusinessHours, date: string, override: TodayB
 
 export function getBusinessHoursStatus(weekly: readonly BusinessHours[], specials: readonly SpecialBusinessHours[], now: Date,
   closedDates: readonly BusinessDateClosure[] = [], holidayRules: readonly BusinessHolidayRule[] = [], todayOverride: TodayBusinessOverride | null = null): BusinessHoursStatus {
-  const current = zonedParts(now);
+  const current = getStoreLocalTime(now);
   const closureFor = (date: string) => closedDates.find(item => date >= item.startDate && date <= item.endDate);
   const todayClosure = closureFor(current.date);
   const todaySpecial = specials.find(item => item.date === current.date);
   const todayHoliday = holidayRules.find(item => current.date >= item.startDate && current.date <= item.endDate);
   const operatingDate = getBusinessOperatingDate(weekly, specials, now, closedDates, holidayRules);
   const activeOverride = todayOverride?.businessDate === operatingDate ? todayOverride : null;
+  const nextBusinessChange = (next: NextBusinessOpening | null) => next
+    ? { nextChangeAt: storeLocalDateTime(next.date, timeToMinutes(next.time)) }
+    : {};
   if (activeOverride?.earlyClose?.mode === "NOW" && now.getTime() >= Date.parse(activeOverride.earlyClose.closedAt)) {
     const next = getNextBusinessOpening(weekly, specials, now, closedDates, holidayRules, todayOverride);
     const message = next ? "영업 종료 · " + next.message : "영업 종료";
-    return { state: "CLOSED", message, detail: message };
+    return { state: "CLOSED", message, detail: message, ...nextBusinessChange(next) };
   }
   const baseTodaySchedule = getBusinessScheduleForDate(weekly, specials, current.date, current.weekday, closedDates, holidayRules);
   const todaySchedule = applyTodayOverride(baseTodaySchedule, current.date, activeOverride, now);
@@ -346,13 +359,20 @@ export function getBusinessHoursStatus(weekly: readonly BusinessHours[], special
   const interval = intervals.find(candidate => current.minute >= candidate.start && current.minute < candidate.end);
 
   if (interval) {
+    const timeRange = { startTime: timeText(interval.start), endTime: timeText(interval.end) };
+    // Today's opening takes precedence over a still active overnight interval.
+    const todayInterval = intervals.find(candidate => candidate.sourceDayOffset === 0);
+    const earlierOpening = interval.sourceDayOffset === -1 && todayInterval && todayInterval.start > current.minute
+      ? todayInterval.start : Infinity;
+    const nextChange = (minutes: number) => storeLocalDateTime(current.date, Math.min(minutes, earlierOpening));
     const effectiveBreakEnd = interval.breakEnd === null ? null : Math.min(interval.breakEnd, interval.end);
     if (interval.breakStart !== null && effectiveBreakEnd !== null && current.minute >= interval.breakStart && current.minute < effectiveBreakEnd) {
       const closesBeforeBreakEnds = interval.breakEnd !== null && interval.breakEnd > interval.end;
       const transitionAt = closesBeforeBreakEnds ? interval.end : effectiveBreakEnd;
       const action = closesBeforeBreakEnds ? "영업 종료" : "영업 시작";
       const message = "브레이크타임 · " + eventDateTimeLabel(transitionAt, current.date) + " " + action;
-      return { state: "BREAK", message, detail: timeText(interval.breakStart) + "–" + timeText(effectiveBreakEnd) + " 브레이크타임" };
+      return { state: "BREAK", message, detail: timeText(interval.breakStart) + "–" + timeText(effectiveBreakEnd) + " 브레이크타임",
+        timeRange, nextChangeAt: nextChange(transitionAt) };
     }
     const schedule = interval.sourceDayOffset === 0 ? todaySchedule : adjustedPreviousSchedule;
     const transition = nextOpenTransition(weekly, specials, closedDates, holidayRules, current.date, current.minute, schedule, interval);
@@ -360,25 +380,29 @@ export function getBusinessHoursStatus(weekly: readonly BusinessHours[], special
       ? "영업 중 · " + eventDateTimeLabel(transition.at, current.date) + " " + transition.label
       : "영업 중 · 24시간 영업";
     const detail = timeText(interval.start) + "–" + timeText(interval.end) + " 영업 중";
-    return { state: "OPEN", message, detail };
+    return { state: "OPEN", message, detail, timeRange,
+      ...(transition ? { nextChangeAt: nextChange(transition.at) } : {}) };
   }
 
   // A prior business date may still be operating after midnight. Resolve that
   // interval before applying closures for the new calendar date.
-  if (todayClosure) return { state: "HOLIDAY", message: "오늘 휴무", detail: todayClosure.reason ? "임시 휴무 · " + todayClosure.reason : "오늘은 날짜 지정 휴무입니다." };
-  if (todaySpecial?.hours.closed) return { state: "HOLIDAY", message: "오늘 휴무", detail: "오늘은 임시 휴무입니다." };
-  if (todayHoliday?.mode === "CLOSED") return { state: "HOLIDAY", message: "오늘 휴무", detail: "오늘은 공휴일 휴무입니다." };
-  if (todaySchedule.closed) return { state: "CLOSED", message: "오늘 휴무", detail: "정기 휴무일입니다." };
-  if (!todaySchedule.openTime && !todaySchedule.closeTime && !todaySchedule.allDay) {
-    return { state: "NO_HOURS", message: "영업시간 정보 없음", detail: "등록된 영업시간 정보가 없습니다." };
-  }
   const next = getNextBusinessOpening(weekly, specials, now, closedDates, holidayRules, todayOverride);
+  const nextChange = nextBusinessChange(next);
+  if (todayClosure) return { state: "HOLIDAY", message: "오늘 휴무", detail: todayClosure.reason ? "임시 휴무 · " + todayClosure.reason : "오늘은 날짜 지정 휴무입니다.", ...nextChange };
+  if (todaySpecial?.hours.closed) return { state: "HOLIDAY", message: "오늘 휴무", detail: "오늘은 임시 휴무입니다.", ...nextChange };
+  if (todayHoliday?.mode === "CLOSED") return { state: "HOLIDAY", message: "오늘 휴무", detail: "오늘은 공휴일 휴무입니다.", ...nextChange };
+  if (todaySchedule.closed) return { state: "CLOSED", message: "오늘 휴무", detail: "정기 휴무일입니다.", ...nextChange };
+  if (!todaySchedule.openTime && !todaySchedule.closeTime && !todaySchedule.allDay) {
+    return { state: "NO_HOURS", message: "영업시간 정보 없음", detail: "등록된 영업시간 정보가 없습니다.", ...nextChange };
+  }
+  const timeRange = { startTime: todaySchedule.allDay ? "00:00" : todaySchedule.openTime,
+    endTime: todaySchedule.allDay ? "00:00" : todaySchedule.closeTime };
   if (!todaySchedule.allDay && current.minute < timeToMinutes(todaySchedule.openTime)) {
     const message = next ? "영업 전 · " + next.message : "영업 전 · 영업시간 확인 필요";
-    return { state: "BEFORE", message, detail: todaySchedule.openTime + "–" + todaySchedule.closeTime };
+    return { state: "BEFORE", message, detail: todaySchedule.openTime + "–" + todaySchedule.closeTime, timeRange, ...nextChange };
   }
   const message = next ? "영업 종료 · " + next.message : "영업 종료";
-  return { state: "CLOSED", message, detail: message };
+  return { state: "CLOSED", message, detail: message, timeRange, ...nextChange };
 }
 
 export function isBusinessHoursConfigured(weekly: readonly BusinessHours[]) {

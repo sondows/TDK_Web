@@ -3,6 +3,14 @@ export const QR_AUTH_GUIDE_MESSAGE_MAX = 200;
 export const QR_AUTH_CODE_VALIDITY_KEY = "qr.order-auth-guide.validity-seconds";
 export const QR_AUTH_CODE_VALIDITY_DEFAULT_SECONDS = 30;
 export const QR_AUTH_CODE_VALIDITY_MAX_SECONDS = 120;
+export const QR_TV_AUTH_CODE_TEXT_COLOR_KEY = "qr.tv-auth-code.text-color";
+export const QR_TV_AUTH_CODE_OUTLINE_COLOR_KEY = "qr.tv-auth-code.outline-color";
+export const QR_TV_AUTH_CODE_OUTLINE_WIDTH_KEY = "qr.tv-auth-code.outline-width";
+export const QR_TV_AUTH_CODE_TEXT_COLOR_DEFAULT = "#FFFFFF";
+export const QR_TV_AUTH_CODE_OUTLINE_COLOR_DEFAULT = "#000000";
+// The existing DP1 stroke was 0.55vh, which is approximately 6px on a 1080p display.
+export const QR_TV_AUTH_CODE_OUTLINE_WIDTH_DEFAULT = 6;
+export const QR_TV_AUTH_CODE_OUTLINE_WIDTH_MAX = 16;
 
 export const DEFAULT_QR_AUTH_GUIDE = {
   title: "QR 인증하기",
@@ -11,7 +19,35 @@ export const DEFAULT_QR_AUTH_GUIDE = {
 } satisfies QrAuthGuide;
 
 export type QrAuthGuide = { title: string; message: string; imageUrl: string | null };
+export type TvQrAuthCodeDisplaySettings = { textColor: string; outlineColor: string; outlineWidth: number };
 export type QrAuthGuideSettings = QrAuthGuide & { validitySeconds: number };
+
+export const DEFAULT_TV_QR_AUTH_CODE_DISPLAY: TvQrAuthCodeDisplaySettings = {
+  textColor: QR_TV_AUTH_CODE_TEXT_COLOR_DEFAULT,
+  outlineColor: QR_TV_AUTH_CODE_OUTLINE_COLOR_DEFAULT,
+  outlineWidth: QR_TV_AUTH_CODE_OUTLINE_WIDTH_DEFAULT,
+};
+
+export function parseQrTvAuthCodeColor(value: unknown) {
+  if (typeof value !== "string" || !/^#[0-9a-fA-F]{6}$/.test(value)) return null;
+  return value.toUpperCase();
+}
+
+export function parseQrTvAuthCodeOutlineWidth(value: unknown) {
+  if (typeof value !== "string" || !/^(0|[1-9][0-9]*)$/.test(value)) return null;
+  const width = Number(value);
+  return width <= QR_TV_AUTH_CODE_OUTLINE_WIDTH_MAX ? width : null;
+}
+
+export function resolveTvQrAuthCodeDisplaySettings(textColor: unknown, outlineColor: unknown, outlineWidth: unknown): TvQrAuthCodeDisplaySettings {
+  return {
+    textColor: parseQrTvAuthCodeColor(textColor) ?? DEFAULT_TV_QR_AUTH_CODE_DISPLAY.textColor,
+    outlineColor: parseQrTvAuthCodeColor(outlineColor) ?? DEFAULT_TV_QR_AUTH_CODE_DISPLAY.outlineColor,
+    outlineWidth: (typeof outlineWidth === "number" && Number.isInteger(outlineWidth) && outlineWidth >= 0 && outlineWidth <= QR_TV_AUTH_CODE_OUTLINE_WIDTH_MAX
+      ? outlineWidth : typeof outlineWidth === "string" ? parseQrTvAuthCodeOutlineWidth(outlineWidth) : null)
+      ?? DEFAULT_TV_QR_AUTH_CODE_DISPLAY.outlineWidth,
+  };
+}
 
 export function parseQrAuthCodeValiditySeconds(value: unknown) {
   if (typeof value !== "string" || !/^[0-9]+$/.test(value)) return null;

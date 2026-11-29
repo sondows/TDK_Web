@@ -1,4 +1,5 @@
 import { aggregateSalesDisplayItems } from "./sales-item-aggregation";
+import type { pendingCartReceiptRows } from "./pos-pending-cart";
 
 // Printer-independent layout. The Device Agent only interprets these primitives.
 export type PrintLogo = { width: number; height: number; pixelsBase64: string };
@@ -12,6 +13,7 @@ export type PrintCommand =
   | { type: "barcode"; value: string; showHri?: boolean }
   | { type: "cut" };
 export type PrintDocument = { commands: PrintCommand[] };
+export const POS_STATEMENT_LABEL = "거래명세서 · 결제증빙 아님";
 
 export type SalePrintInput = {
   storeInfo: { storeName: string; businessNumber: string; representative: string; phone: string; address: string };
@@ -24,6 +26,8 @@ export type SalePrintInput = {
   transactionAt: string;
   tableNos: string[];
   items: { menuId: number; itemName: string; itemType?: string; unitPrice: number; qty: number; amount: number }[];
+  subtotalAmount?: number;
+  discountAmount?: number;
   totalAmount: number;
   payments: {
     paymentId: number;
@@ -31,6 +35,8 @@ export type SalePrintInput = {
     methodCode?: string;
     amount: number;
     receivedAmount?: number;
+    approvalNo?: string | null;
+    paidAt?: string;
     cashReceived?: number | null;
     cashChange?: number | null;
     prepaidCreditAmount?: number;
@@ -66,6 +72,52 @@ function logoOrName(logo: PrintLogo | null, storeName: string): PrintCommand[] {
   return logo ? [{ type: "logo", logo }] : [text(storeName, "center", 40, true)];
 }
 
+export function buildPosStatementPrintDocument(input: {
+  storeInfo: SalePrintInput["storeInfo"];
+  receiptLogo: PrintLogo | null;
+  createdAt: string;
+  paymentMethod: "CASH" | "CARD";
+  items: ReturnType<typeof pendingCartReceiptRows>;
+  totalAmount: number;
+}): PrintDocument {
+  const printableText = (value: string) => value.replace(/\p{Cc}+/gu, " ").trim();
+  const wrapped = (value: string, size = 24) => Array.from(printableText(value)).reduce<string[]>((chunks, char) => {
+    const last = chunks.length - 1;
+    if (last < 0 || chunks[last].length + char.length > 255) chunks.push(char);
+    else chunks[last] += char;
+    return chunks;
+  }, []).map(chunk => text(chunk, "left", size));
+  const columns = (unitPrice: string, qty: string, amount: string): PrintCommand => ({
+    type: "row", size: 24, cells: [
+      { value: unitPrice, width: 36, align: "right" },
+      { value: qty, width: 23, align: "right" },
+      { value: amount, width: 41, align: "right" },
+    ],
+  });
+  const store = input.storeInfo;
+  const commands: PrintCommand[] = [
+    ...logoOrName(input.receiptLogo, printableText(store.storeName).slice(0, 255) || "TDK POS"),
+    ...(input.receiptLogo ? wrapped(store.storeName) : []),
+    text(POS_STATEMENT_LABEL, "center", 26, true),
+    text(`결제수단 선택: ${input.paymentMethod === "CASH" ? "현금" : "카드"}`, "center", 24),
+    ...wrapped(store.businessNumber && `사업자번호 ${store.businessNumber}`),
+    ...wrapped(store.representative && `대표자 ${store.representative}`),
+    ...wrapped(store.phone && `전화 ${store.phone}`),
+    ...wrapped(store.address),
+    row("작성 일시", input.createdAt),
+    { type: "line" },
+    columns("단가", "수량", "금액"),
+    { type: "line" },
+  ];
+  for (const item of input.items) {
+    commands.push(...wrapped(printableText(item.name) || "품목"), ...wrapped(item.detail, 20),
+      columns(money(item.unitPrice), String(item.qty), money(item.amount)));
+  }
+  commands.push({ type: "line" }, row("합계금액", money(input.totalAmount), 26, true), feed(3), { type: "cut" });
+  if (commands.length > 250) throw new Error("한 장에 출력할 수 있는 품목 수를 초과했습니다. 품목을 줄여 주세요.");
+  return { commands };
+}
+
 function saleIdentityRows(input: SalePrintInput): PrintCommand[] {
   const store = input.storeInfo;
   return [
@@ -98,12 +150,13 @@ export function buildCustomerLedgerFooter(currentBalance: number): PrintCommand[
   ];
 }
 
-function saleHeader(input: SalePrintInput): PrintCommand[] {
+function saleHeader(input: SalePrintInput, cardReprint: boolean): PrintCommand[] {
   const store = input.storeInfo;
   return [
     ...logoOrName(input.receiptLogo, store.storeName),
     feed(1),
-    ...(input.isReprint ? [text("[재출력]"), feed(1)] : []),
+    ...(cardReprint ? [text("카드 승인 영수증 재출력", "center", 28, true), feed(1)]
+      : input.isReprint ? [text("[재출력]"), feed(1)] : []),
     ...saleIdentityRows(input),
   ];
 }
@@ -126,8 +179,8 @@ function salePaymentRows(payment: SalePrintInput["payments"][number], label = pa
   return commands;
 }
 
-export function buildSalePrintDocument(input: SalePrintInput): PrintDocument {
-  const commands: PrintCommand[] = saleHeader(input);
+export function buildSalePrintDocument(input: SalePrintInput, cardReprint = false): PrintDocument {
+  const commands: PrintCommand[] = saleHeader(input, cardReprint);
   commands.push({ type: "row", cells: [
     { value: "상품명", width: 43, align: "left" },
     { value: "단가", width: 19, align: "right" },
@@ -140,8 +193,19 @@ export function buildSalePrintDocument(input: SalePrintInput): PrintDocument {
     { value: String(item.qty), width: 14, align: "right" },
     { value: money(item.amount), width: 24, align: "right" },
   ], size: 24 });
-  commands.push({ type: "line" }, row("총받을금액", money(input.totalAmount), 24, true));
-  for (const payment of input.payments) commands.push(...salePaymentRows(payment));
+  commands.push({ type: "line" });
+  if (cardReprint && input.subtotalAmount !== undefined && input.discountAmount) {
+    commands.push(row("품목 합계", money(input.subtotalAmount)), row("할인금액", money(input.discountAmount)));
+  }
+  commands.push(row("총받을금액", money(input.totalAmount), 24, true));
+  for (const payment of input.payments) {
+    commands.push(...salePaymentRows(payment));
+    if (cardReprint && payment.methodCode === "CARD" && payment.approvalNo?.trim()) {
+      commands.push(row("카드 승인번호", payment.approvalNo.trim()));
+      if (payment.paidAt) commands.push(row("승인일시", payment.paidAt.slice(0, 19).replace("T", " ")));
+      commands.push(row("승인금액", money(payment.receivedAmount ?? payment.amount)));
+    }
+  }
   receiptFooter(commands, input.lookupCode);
   return { commands };
 }

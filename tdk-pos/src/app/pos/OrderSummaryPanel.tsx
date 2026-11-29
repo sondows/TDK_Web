@@ -19,6 +19,8 @@ import OrderSummaryRows from "./OrderSummaryRows";
 import OrderSummaryColumnHeader from "./OrderSummaryColumnHeader";
 import PosKitchenAlertPanel from "./PosKitchenAlertPanel";
 import MeasuredMenuLabel from "./MeasuredMenuLabel";
+import type { PendingCartComponent, PendingCartItem } from "@/lib/pos-pending-cart";
+import PendingCartRows from "./PendingCartRows";
 import { ORDER_INFO_STYLES } from "./order-info-styles";
 type SessionDiscount = {
   sessionId: number;
@@ -93,34 +95,6 @@ type CancelState = {
   busy: boolean;
   error: string;
   pinError: boolean;
-};
-export type PendingCartComponent = {
-  menuComponentId: number;
-  componentMenuId: number;
-  itemName: string;
-  perMenuQty: number;
-  qty: number;
-  touched: boolean;
-  unitPrice: number;
-};
-export type PendingCartItem = {
-  menuId: number;
-  menuName: string;
-  unitPrice: number;
-  qty: number;
-  isComplimentary?: boolean;
-  components?: PendingCartComponent[];
-  options?: Array<{
-    modifierGroupId: number;
-    modifierOptionId: number;
-    optionName: string;
-    priceDelta: number;
-    qty: number;
-  }>;
-};
-export const pendingCartItemKey = (item: PendingCartItem) => {
-  const componentSignature = (item.components ?? []).map(component => `${component.menuComponentId}:${component.touched ? `manual-${component.qty}` : "default"}`).join(",");
-  return `${item.menuId}:${item.unitPrice}:${item.isComplimentary ? "complimentary" : "paid"}:${JSON.stringify(item.options ?? [])}:${componentSignature}`;
 };
 const styles: Record<Tab, { bg: string; color: string; tint: string }> = {
   pending: { bg: "bg-[#7C3AED]", color: "#7C3AED", tint: "#F5F3FF" },
@@ -207,6 +181,10 @@ export default function OrderSummaryPanel({
   potMenuIds,
   onCustomerSelectionChanged,
   onOptionSaved,
+  receiptDraftMode = false,
+  onReceiptDraftPrint,
+  receiptDraftPaymentMethod,
+  onReceiptDraftPaymentMethodChange,
 }: {
   selected: Table | null;
   customerSelectOpen: boolean;
@@ -246,6 +224,10 @@ export default function OrderSummaryPanel({
   potMenuIds: number[];
   onCustomerSelectionChanged: (sessionIds: number[], customerName: string | null, customerId: number | null) => void;
   onOptionSaved: (sessionId: number, optionName: string, orderItemId: number) => void;
+  receiptDraftMode?: boolean;
+  onReceiptDraftPrint?: () => void;
+  receiptDraftPaymentMethod?: "CASH" | "CARD";
+  onReceiptDraftPaymentMethodChange?: (method: "CASH" | "CARD") => void;
 }) {
   type SpicyOverride = { optionId: number; optionName: string; groupId: number; previousOptionId: number | null };
   const [spicyOverrides, setSpicyOverrides] = useState<Record<number, SpicyOverride>>({});
@@ -671,26 +653,6 @@ export default function OrderSummaryPanel({
     </section>
   ));
   const rows = renderDetailRows(false);
-  const pendingRows = cart.map((i) => (
-    <div className="pos-display-copy space-y-1" key={pendingCartItemKey(i)}>
-      <div className="grid grid-cols-[1fr_52px_76px_58px] items-center gap-1 text-sm">
-        <MeasuredMenuLabel
-          className="block min-w-0 overflow-hidden whitespace-nowrap font-medium"
-          name={i.menuName}
-          optionLabel={i.options?.map(option => `${option.optionName}${option.qty > 1 ? ` ×${option.qty}` : ""}`).join(", ") || undefined}
-          tail={i.isComplimentary ? "무료제공" : undefined}
-        />
-        <span className="text-right text-slate-500">{new Intl.NumberFormat("ko-KR").format(i.isComplimentary ? 0 : i.unitPrice)}</span>
-        <span className="grid grid-cols-3 text-center"><button disabled={submitting} onClick={() => adjustCartItem(i, -1)} type="button">−</button><b>{i.qty}</b><button disabled={submitting} onClick={() => adjustCartItem(i, 1)} type="button">+</button></span>
-        <b className="text-right">{money(i.isComplimentary ? 0 : i.unitPrice * i.qty)}</b>
-      </div>
-      {(i.components ?? []).map(component => <div className="grid grid-cols-[1fr_52px_76px_58px] items-center gap-1 pl-3 text-sm text-slate-600" key={component.menuComponentId}>
-        <span className="truncate"><span aria-hidden="true" className="mr-1 text-slate-400">└</span>{component.itemName}</span><span className="text-right">{new Intl.NumberFormat("ko-KR").format(component.unitPrice)}</span>
-        <span className="grid grid-cols-3 items-center text-center"><button aria-label={`${component.itemName} 수량 감소`} className="min-h-8" disabled={submitting || component.qty <= 0} onClick={() => adjustCartComponent(i, component, -1)} type="button">−</button><b>{component.qty}</b><button aria-label={`${component.itemName} 수량 증가`} className="min-h-8" disabled={submitting} onClick={() => adjustCartComponent(i, component, 1)} type="button">+</button></span>
-        <b className="text-right">{money(component.unitPrice * component.qty)}</b>
-      </div>)}
-    </div>
-  ));
   const partyRows = party
     ? buildPartyOrderRows(
         orderDetails
@@ -869,8 +831,8 @@ export default function OrderSummaryPanel({
                 {cart.length > 0 && <button aria-label="장바구니 비우기" className="min-h-10 shrink-0 rounded-md px-2 text-[13px] font-semibold text-red-600 hover:text-red-700 active:text-red-800 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-red-600 disabled:opacity-50" disabled={submitting} onClick={requestClearCart} type="button">장바구니 비우기</button>}
               </div>
               <div className="pos-order-items-scroll py-3">
-                {pendingRows.length ? (
-                  pendingRows
+                {cart.length ? (
+                  <PendingCartRows cart={cart} submitting={submitting} adjustCartItem={adjustCartItem} adjustCartComponent={adjustCartComponent} />
                 ) : (
                   <p className="py-6 text-center text-sm text-slate-400">
                     현재 주문 예정 내역이 없습니다.
@@ -934,16 +896,27 @@ export default function OrderSummaryPanel({
           ))}
         {tab === "summary" && (
           <div className="shrink-0 pb-2.5 pt-3">
+            {receiptDraftMode && (
+              <fieldset className="mb-3 grid grid-cols-2 gap-2">
+                <legend className="mb-1 text-sm font-bold text-slate-600">문서에 표시할 결제수단</legend>
+                <button aria-pressed={receiptDraftPaymentMethod === "CASH"} className={`min-h-11 rounded-xl font-bold ${receiptDraftPaymentMethod === "CASH" ? "bg-blue-600 text-white" : "bg-slate-100 text-slate-700"}`} onClick={() => onReceiptDraftPaymentMethodChange?.("CASH")} type="button">현금</button>
+                <button aria-pressed={receiptDraftPaymentMethod === "CARD"} className={`min-h-11 rounded-xl font-bold ${receiptDraftPaymentMethod === "CARD" ? "bg-blue-600 text-white" : "bg-slate-100 text-slate-700"}`} onClick={() => onReceiptDraftPaymentMethodChange?.("CARD")} type="button">카드</button>
+              </fieldset>
+            )}
             <button
               className="min-h-14 w-full rounded-xl bg-blue-600 font-bold text-white"
-              disabled={!selected?.sessionId || (total <= 0 && selected.sessionKind !== "TAKEOUT_WALK_IN" && selected.sessionKind !== "TAKEOUT_PHONE")}
+              disabled={receiptDraftMode ? !cart.length || submitting : !selected?.sessionId || (total <= 0 && selected.sessionKind !== "TAKEOUT_WALK_IN" && selected.sessionKind !== "TAKEOUT_PHONE")}
               onClick={() => {
+                if (receiptDraftMode) {
+                  onReceiptDraftPrint?.();
+                  return;
+                }
                 onBlockingUiChange(true);
                 setPaymentOpen(true);
               }}
               type="button"
             >
-              계산
+              {receiptDraftMode ? "결제" : "계산"}
             </button>
           </div>
         )}

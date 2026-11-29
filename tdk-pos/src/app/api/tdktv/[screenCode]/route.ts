@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { and, asc, eq, inArray } from "drizzle-orm";
 import { db } from "@/db";
+import { getTvQrAuthCodeDisplaySettings } from "@/lib/qr-auth-guide-settings";
+import { DEFAULT_TV_QR_AUTH_CODE_DISPLAY } from "@/lib/qr-auth-guide-model";
 import { tvBusinessNotice, tvImageEvents, tvImages, tvScreens, tvSyncGroups } from "@/db/schema";
 
 export const dynamic = "force-dynamic";
@@ -12,6 +14,9 @@ export async function GET(_request: Request, { params }: { params: Promise<{ scr
   if (!/^DP[1-5]$/.test(code)) return Response.json({ success: false }, { status: 404 });
   const [screen] = await db.select().from(tvScreens).where(eq(tvScreens.code, code)).limit(1);
   if (!screen) return Response.json({ success: false }, { status: 404 });
+  const qrAuthCodeDisplay = code === "DP1"
+    ? await getTvQrAuthCodeDisplaySettings().catch(() => DEFAULT_TV_QR_AUTH_CODE_DISPLAY)
+    : undefined;
   const [notice] = await db.select().from(tvBusinessNotice).where(eq(tvBusinessNotice.noticeId, 1)).limit(1);
   const images = await db.select().from(tvImages).where(and(eq(tvImages.screenId, screen.screenId), eq(tvImages.isActive, 1)))
     .orderBy(asc(tvImages.sortOrder), asc(tvImages.imageId));
@@ -36,6 +41,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ scr
     defaultDurationSeconds: screen.defaultDurationSeconds, loopEnabled: Boolean(screen.loopEnabled), fitMode: screen.fitMode,
     transitionEffect: ["NONE", "FADE", "SLIDE", "ZOOM"].includes(screen.transitionEffect) ? screen.transitionEffect : "FADE",
     syncGroup: screen.syncGroup,
+    ...(qrAuthCodeDisplay ? { qrAuthCodeDisplay } : {}),
     notice: notice?.isActive ? { targetCode: notice.targetCode, message: notice.message, startedAt: notice.startedAt } : null,
     timeline,
     images: images.map(image => ({ id: image.imageId, durationSeconds: image.durationSeconds || screen.defaultDurationSeconds,

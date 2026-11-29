@@ -5,6 +5,7 @@ import Image from "next/image";
 import { parseJsonResponse } from "@/lib/api-response";
 import { useTvQrAuthCode } from "@/lib/use-tv-qr-auth-code";
 import { getVisibleTvQrAuthCode, shouldDisplayTvQrAuthCode } from "@/lib/tdktv-qr-auth-code-policy";
+import { DEFAULT_TV_QR_AUTH_CODE_DISPLAY, type TvQrAuthCodeDisplaySettings } from "@/lib/qr-auth-guide-model";
 import { getTvEventAnchorStyle, getTvEventTextStyle } from "@/lib/tdktv-event-rendering";
 
 type EventAnimation = "NONE" | "FADE" | "PULSE" | "SLIDE" | "GLOW";
@@ -17,7 +18,8 @@ type Timeline = { groupName: string; intervalSeconds: number; cycleIndex: number
 type BusinessNotice = { targetCode: string | null; message: string | null; startedAt: string | null } | null;
 type Playlist = { code: string; name: string; isActive: boolean; playbackEnabled: boolean; defaultDurationSeconds: number;
   loopEnabled: boolean; fitMode: "CONTAIN" | "COVER"; transitionEffect: "NONE" | "FADE" | "SLIDE" | "ZOOM";
-  syncGroup: string | null; timeline: Timeline | null; notice: BusinessNotice; images: ImageItem[]; version: string; imageVersion: string; playbackVersion: string };
+  syncGroup: string | null; timeline: Timeline | null; notice: BusinessNotice; qrAuthCodeDisplay?: TvQrAuthCodeDisplaySettings;
+  images: ImageItem[]; version: string; imageVersion: string; playbackVersion: string };
 type Transition = { from: number; to: number; effect: Playlist["transitionEffect"]; groupCycle?: number };
 
 function ImageLayer({ item, fitMode, className = "", style }: { item: ImageItem; fitMode: "CONTAIN" | "COVER"; className?: string; style?: CSSProperties }) {
@@ -75,6 +77,7 @@ export default function TvPlayer({ screenCode }: { screenCode: string }) {
   const current = images[index];
   const noticeActive = Boolean(playlist?.notice);
   const visibleQrAuthCode = getVisibleTvQrAuthCode(screenCode, noticeActive, qrAuthCode);
+  const qrAuthCodeDisplay: TvQrAuthCodeDisplaySettings = playlist?.qrAuthCodeDisplay ?? DEFAULT_TV_QR_AUTH_CODE_DISPLAY;
   const playbackConfig = useMemo(() => playlist ? {
     isActive: playlist.isActive, playbackEnabled: playlist.playbackEnabled, loopEnabled: playlist.loopEnabled,
     defaultDurationSeconds: playlist.defaultDurationSeconds, transitionEffect: playlist.transitionEffect,
@@ -131,7 +134,7 @@ export default function TvPlayer({ screenCode }: { screenCode: string }) {
     </>}
     {!noticeActive && status && !current && <div className="absolute inset-0 grid place-items-center bg-neutral-950 text-center text-white"><p>{status}</p></div>}
     {visibleQrAuthCode !== null && <div aria-label={`인증번호 ${visibleQrAuthCode}`} className="pointer-events-none absolute inset-0 z-50 grid place-items-center" role="status">
-      <span className="font-black leading-none tabular-nums text-white" style={{ fontSize: "min(95vh, 54vw)", WebkitTextStroke: "0.55vh #000" }}>{visibleQrAuthCode}</span>
+      <span className="font-black leading-none tabular-nums" style={{ color: qrAuthCodeDisplay.textColor, fontSize: "min(95vh, 54vw)", WebkitTextStroke: `${qrAuthCodeDisplay.outlineWidth}px ${qrAuthCodeDisplay.outlineColor}` }}>{visibleQrAuthCode}</span>
     </div>}
     <style jsx global>{`
       @keyframes tdktv-fade { from { opacity: 0; } to { opacity: 1; } }

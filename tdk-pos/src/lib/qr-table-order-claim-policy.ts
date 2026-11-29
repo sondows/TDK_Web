@@ -1,3 +1,5 @@
+export const QR_OTHER_REPRESENTATIVE_MESSAGE = "현재 주문 중인 기기에서만 주문을 전송할 수 있습니다.";
+
 export type QrRepresentativePermission = "NO_REPRESENTATIVE" | "OWN_PENDING" | "OWN_CONFIRMED" | "OTHER_PENDING" | "OTHER_CONFIRMED";
 type Claim = { tableId: number; representativeQrSessionId: number; firstQrOrderId: number; state: "PENDING" | "CONFIRMED" };
 type Identity = { tableId: number; representativeQrSessionId: number; firstQrOrderId: number };

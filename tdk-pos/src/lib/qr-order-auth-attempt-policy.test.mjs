@@ -54,20 +54,15 @@ test("pending attempts expire independently of the shared display TTL", () => {
   assert.equal(classifyQrOrderAuthAttempt("UNEXPECTED", 1000, 0), "INVALID");
 });
 
-test("production always requires TV authentication on the verified production DB", () => {
-  for (const testOff of [undefined, "false", "true", "ON"]) {
-    assert.equal(resolveQrOrderAuthAvailability("production", "TDK_POS", "TDK_POS", true, true, testOff), "READY");
+test("saved authentication mode applies on both verified databases and OFF needs only the claim schema", () => {
+  for (const [environment, database] of [["production", "TDK_POS"], ["development", "TDK_POS_TEST"]]) {
+    assert.equal(resolveQrOrderAuthAvailability(environment, database, database, true, true, true), "READY");
+    assert.equal(resolveQrOrderAuthAvailability(environment, database, database, true, false, false), "OFF");
+    assert.equal(resolveQrOrderAuthAvailability(environment, database, database, false, false, false), "UNAVAILABLE");
   }
 });
 
-test("only an explicit development switch on the verified TEST DB permits legacy orders", () => {
-  for (const testOff of [undefined, "false", "ON"]) {
-    assert.equal(resolveQrOrderAuthAvailability("development", "TDK_POS_TEST", "TDK_POS_TEST", true, true, testOff), "READY");
-  }
-  assert.equal(resolveQrOrderAuthAvailability("development", "TDK_POS_TEST", "TDK_POS_TEST", true, true, "true"), "TEST_OFF");
-});
-
-test("incorrect database, runtime, schema, or TV state blocks orders even with test OFF requested", () => {
+test("incorrect database, runtime, schema, or TV state blocks orders when authentication is enabled", () => {
   const cases = [
     ["production", "TDK_POS_TEST", "TDK_POS_TEST", true, true],
     ["development", "TDK_POS", "TDK_POS", true, true],
@@ -80,5 +75,5 @@ test("incorrect database, runtime, schema, or TV state blocks orders even with t
     ["development", "TDK_POS_TEST", "TDK_POS_TEST", true, false],
     ["test", "TDK_POS_TEST", "TDK_POS_TEST", true, true],
   ];
-  for (const args of cases) assert.equal(resolveQrOrderAuthAvailability(...args, "true"), "UNAVAILABLE");
+  for (const args of cases) assert.equal(resolveQrOrderAuthAvailability(...args, true), "UNAVAILABLE");
 });

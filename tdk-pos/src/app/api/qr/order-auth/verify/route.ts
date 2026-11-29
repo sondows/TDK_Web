@@ -1,6 +1,8 @@
 import type { PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import { pool } from "@/db";
-import { getQrOrderAuthApiError, resolveQrOrderRequest } from "@/lib/qr-order-auth";
+import { resolveQrOrderRequest } from "@/lib/qr-order-auth";
+import { getQrOrderingStatus, qrOrderAuthChangedResponse, qrOrderingError } from "@/lib/qr-ordering";
+import { qrOrderAuthModeLock, qrOrderAuthModeMatches } from "@/lib/qr-order-settings";
 import { isSameOriginQrRequest } from "@/lib/qr-visit-session";
 import { nextQrOrderAuthFailure, validQrOrderAuthCode } from "@/lib/qr-order-auth-attempt-policy";
 
@@ -30,10 +32,6 @@ async function lockAndValidateCustomer(connection: PoolConnection, member: NonNu
 
 export async function POST(request: Request) {
   if (!isSameOriginQrRequest(request)) return Response.json({ success: false }, { status: 403, headers });
-  const unavailable = await getQrOrderAuthApiError();
-  if (unavailable) return unavailable;
-  const member = await resolveQrOrderRequest(request);
-  if (!member) return Response.json({ success: false, message: "테이블 QR 인증이 만료되었습니다. QR을 다시 스캔해 주세요." }, { status: 401, headers });
   const body = await request.json().catch(() => null) as { attemptId?: unknown; code?: unknown } | null;
   if (!body || typeof body.attemptId !== "string" || !uuidPattern.test(body.attemptId) || !validQrOrderAuthCode(body.code)) {
     return Response.json({ success: false, message: "인증번호 두 자리를 입력해 주세요." }, { status: 400, headers });
@@ -41,8 +39,17 @@ export async function POST(request: Request) {
 
   let connection: PoolConnection | null = null;
   try {
+    const member = await resolveQrOrderRequest(request);
+    if (!member) return Response.json({ success: false, message: "테이블 QR 인증이 만료되었습니다. QR을 다시 스캔해 주세요." }, { status: 401, headers });
+    const policyError = qrOrderingError(await getQrOrderingStatus(), true);
+    if (policyError) return policyError;
     connection = await pool.getConnection();
     await connection.beginTransaction();
+    const [mode] = await connection.query<RowDataPacket[]>(qrOrderAuthModeLock.query, qrOrderAuthModeLock.params);
+    if (!qrOrderAuthModeMatches(mode, true)) {
+      await connection.rollback();
+      return qrOrderAuthChangedResponse();
+    }
     if (!await lockAndValidateCustomer(connection, member)) {
       await connection.rollback();
       return Response.json({ success: false, message: "고객 세션이 만료되었거나 테이블 QR이 변경되었습니다." }, { status: 409, headers });

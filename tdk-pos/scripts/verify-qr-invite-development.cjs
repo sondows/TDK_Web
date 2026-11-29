@@ -1,13 +1,14 @@
 /* eslint-disable @typescript-eslint/no-require-imports -- Standalone TEST database runner. */
 const assert = require("node:assert/strict");
-const { createHash, randomBytes, randomUUID } = require("node:crypto");
+const { createHash, randomBytes, randomInt, randomUUID } = require("node:crypto");
 const mysql = require("mysql2/promise");
 require("dotenv").config({ path: ".env.local", quiet: true });
 
 const origin = process.env.TDK_QR_TEST_BASE_URL?.trim() ?? "http://127.0.0.1:3000";
 const token = () => randomBytes(32).toString("base64url");
 const hash = value => createHash("sha256").update(value).digest("hex");
-const identifier = () => "A" + randomBytes(12).toString("hex").slice(0, 15);
+const alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+const identifier = () => Array.from({ length: 16 }, () => alphabet[randomInt(alphabet.length)]).join("");
 const redirectPath = response => new URL(response.headers.get("location"), origin).pathname;
 
 async function request(path, options = {}) {
@@ -24,6 +25,34 @@ async function makeInvite(connection, sessionId, rootQrSessionId, expiresAtSql, 
   return { raw, id: Number(row.insertId) };
 }
 
+async function cleanupInviteFixture(connection, { tableIds, qrCodeIds, staffSessionId, programTrustTokenId }) {
+  await connection.beginTransaction();
+  try {
+    if (tableIds.length) {
+      const visits = "SELECT session_id FROM table_sessions WHERE table_id IN (?)";
+      const customers = "SELECT qr_session_id FROM qr_sessions WHERE table_id IN (?)";
+      const orders = `SELECT qr_order_id FROM qr_orders WHERE qr_session_id IN (${customers})`;
+      await connection.query("DELETE FROM qr_order_auth_attempts WHERE table_id IN (?)", [tableIds]);
+      await connection.query("DELETE FROM qr_table_order_claims WHERE table_id IN (?)", [tableIds]);
+      await connection.query(`DELETE FROM qr_order_item_options WHERE qr_order_item_id IN (SELECT qr_order_item_id FROM qr_order_items WHERE qr_order_id IN (${orders}))`, [tableIds]);
+      await connection.query(`DELETE FROM qr_order_items WHERE qr_order_id IN (${orders})`, [tableIds]);
+      await connection.query(`DELETE FROM qr_orders WHERE qr_session_id IN (${customers})`, [tableIds]);
+      await connection.query(`DELETE FROM qr_session_invites WHERE session_id IN (${visits})`, [tableIds]);
+      await connection.query("DELETE FROM qr_sessions WHERE table_id IN (?)", [tableIds]);
+      await connection.query("DELETE FROM table_sessions WHERE table_id IN (?)", [tableIds]);
+    }
+    if (staffSessionId) await connection.query("DELETE FROM staff_sessions WHERE staff_session_id = ?", [staffSessionId]);
+    if (programTrustTokenId) await connection.query("DELETE FROM program_trust_tokens WHERE token_id = ?", [programTrustTokenId]);
+    if (qrCodeIds.length) {
+      await connection.query("DELETE FROM audit_logs WHERE entity_type = 'QR_CODE' AND entity_id IN (?)", [qrCodeIds]);
+      await connection.query("DELETE FROM qr_table_links WHERE qr_code_id IN (?)", [qrCodeIds]);
+      await connection.query("DELETE FROM qr_codes WHERE qr_code_id IN (?)", [qrCodeIds]);
+    }
+    if (tableIds.length) await connection.query("DELETE FROM dining_tables WHERE table_id IN (?)", [tableIds]);
+    await connection.commit();
+  } catch (error) { await connection.rollback(); throw error; }
+}
+
 async function main() {
   assert.equal(new URL(origin).hostname, "127.0.0.1", "HTTP server must be local");
   const connection = await mysql.createConnection({
@@ -37,8 +66,6 @@ async function main() {
   const marker = `ZZQI${randomUUID().replaceAll("-", "").slice(0, 12)}`;
   const tableIds = [];
   const qrCodeIds = [];
-  const extraQrSessionIds = [];
-  const extraTableSessionIds = [];
   let staffSessionId;
   let programTrustTokenId;
   let staffCookie;
@@ -168,15 +195,18 @@ async function main() {
       return chosen.map(modifierOptionId => ({ modifierOptionId, qty: 1 }));
     });
     const authStatus = await request("/api/qr/order-auth", { headers: { cookie } });
-    assert.ok([200, 404].includes(authStatus.status), `QR authentication status check failed: HTTP ${authStatus.status}`);
-    await authStatus.arrayBuffer();
+    assert.equal(authStatus.status, 200, "QR ordering status is available in both auth modes");
+    const authPolicy = await authStatus.json();
     const order = await request("/api/qr/table-orders", {
       method: "POST", headers: { cookie, origin, "Content-Type": "application/json" },
       body: JSON.stringify({ requestId: randomUUID(), cart: [{ menuId: menu.menuId, qty: 1, options }] }),
     });
     const orderBody = await order.json();
     const [[guestOrder]] = await connection.query("SELECT status FROM qr_orders WHERE qr_session_id = ?", [guestRows[0].qr_session_id]);
-    if (authStatus.status === 200) {
+    if (!authPolicy.availability.allowed) {
+      assert.equal(orderBody.code, "QR_ORDERING_CLOSED");
+      assert.equal(guestOrder, undefined);
+    } else if (authPolicy.authEnabled) {
       assert.equal(order.status, 403);
       assert.equal(orderBody.code, "AUTH_REQUIRED");
       assert.equal(guestOrder, undefined, "An invitation alone cannot submit an order");
@@ -184,6 +214,9 @@ async function main() {
       assert.equal(order.status, 201, orderBody.message);
       assert.equal(orderBody.success, true);
       assert.equal(guestOrder?.status, "PENDING");
+      const [[candidate]] = await connection.query("SELECT state,representative_qr_session_id FROM qr_table_order_claims WHERE table_id = ?", [tableIds[0]]);
+      assert.equal(candidate?.state, "PENDING");
+      assert.equal(Number(candidate.representative_qr_session_id), Number(guestRows[0].qr_session_id));
     }
 
     const repeatWithCookie = await request(`/tdkqrs/join/${invite.raw}`, { headers: { cookie } });
@@ -200,7 +233,6 @@ async function main() {
       [tableIds[0], hash(pendingToken)],
     );
     const pendingQrSessionId = Number(pendingSession.insertId);
-    extraQrSessionIds.push(pendingQrSessionId);
     const [pendingQrOrder] = await connection.query(
       "INSERT INTO qr_orders (qr_session_id, status) VALUES (?, 'PENDING')", [pendingQrSessionId],
     );
@@ -230,7 +262,7 @@ async function main() {
 
     const [[otherQr]] = await connection.query("SELECT identifier FROM qr_codes WHERE qr_code_id = ?", [qrCodeIds[1]]);
     const otherTable = await request(`/tdkqrs/${otherQr.identifier}`, { headers: { cookie } });
-    assert.equal(redirectPath(otherTable), "/qrorder/unavailable");
+    assert.equal(redirectPath(otherTable), "/qrorder/order", "scanning a different active table starts a new customer session");
     await connection.query("UPDATE dining_tables SET is_active = 0 WHERE table_id = ?", [tableIds[0]]);
     assert.equal(redirectPath(await request(`/tdkqrs/join/${invite.raw}`)), "/qrorder/invite-invalid");
     await connection.query("UPDATE dining_tables SET is_active = 1 WHERE table_id = ?", [tableIds[0]]);
@@ -246,18 +278,15 @@ async function main() {
 
     // A second table has an open session and an independent pending order.
     // Approval, not an invite, grants visit-history access to its customer.
-    const [otherTableSession] = await connection.query(
+    await connection.query(
       "INSERT INTO table_sessions (table_id, status, session_kind) VALUES (?, 'OPEN', 'DINE_IN')", [tableIds[1]],
     );
-    const otherTableSessionId = Number(otherTableSession.insertId);
-    extraTableSessionIds.push(otherTableSessionId);
     const uninvitedToken = token();
     const [uninvitedSession] = await connection.query(
       "INSERT INTO qr_sessions (session_id, table_id, token_hash, status) VALUES (NULL, ?, ?, 'ACTIVE')",
       [tableIds[1], hash(uninvitedToken)],
     );
     const uninvitedQrSessionId = Number(uninvitedSession.insertId);
-    extraQrSessionIds.push(uninvitedQrSessionId);
     const [uninvitedOrder] = await connection.query(
       "INSERT INTO qr_orders (qr_session_id, status) VALUES (?, 'PENDING')", [uninvitedQrSessionId],
     );
@@ -284,7 +313,6 @@ async function main() {
       [tableIds[1], hash(expiredToken)],
     );
     const expiredQrSessionId = Number(expiredSession.insertId);
-    extraQrSessionIds.push(expiredQrSessionId);
     const [expiredOrder] = await connection.query(
       "INSERT INTO qr_orders (qr_session_id, status) VALUES (?, 'PENDING')", [expiredQrSessionId],
     );
@@ -302,37 +330,13 @@ async function main() {
     assert.equal(expiredStillPending.status, "PENDING", "expired order remains pending");
     console.log("PASS: invite join/token preservation, approval-based access isolation, six-hour expiry blocks acceptance, invite and session guards");
   } finally {
-    await new Promise(resolve => setTimeout(resolve, 500));
-    if (tableIds.length || qrCodeIds.length || staffSessionId || programTrustTokenId) {
-      await connection.beginTransaction();
-      try {
-        if (qrCodeIds.length) await connection.query("DELETE FROM audit_logs WHERE entity_type = 'QR_CODE' AND entity_id IN (?)", [qrCodeIds]);
-        if (sessionId !== undefined) {
-          await connection.query("DELETE FROM qr_order_item_options WHERE qr_order_item_id IN (SELECT i.qr_order_item_id FROM qr_order_items i JOIN qr_orders o ON o.qr_order_id = i.qr_order_id JOIN qr_sessions s ON s.qr_session_id = o.qr_session_id WHERE s.session_id = ?)", [sessionId]);
-          await connection.query("DELETE FROM qr_order_items WHERE qr_order_id IN (SELECT o.qr_order_id FROM qr_orders o JOIN qr_sessions s ON s.qr_session_id = o.qr_session_id WHERE s.session_id = ?)", [sessionId]);
-          await connection.query("DELETE FROM qr_orders WHERE qr_session_id IN (SELECT qr_session_id FROM qr_sessions WHERE session_id = ?)", [sessionId]);
-          await connection.query("DELETE FROM qr_session_invites WHERE session_id = ?", [sessionId]);
-          await connection.query("DELETE FROM qr_sessions WHERE session_id = ?", [sessionId]);
-          await connection.query("DELETE FROM table_sessions WHERE session_id = ?", [sessionId]);
-        }
-        if (extraQrSessionIds.length) {
-          await connection.query("DELETE FROM qr_order_item_options WHERE qr_order_item_id IN (SELECT qr_order_item_id FROM qr_order_items WHERE qr_order_id IN (SELECT qr_order_id FROM qr_orders WHERE qr_session_id IN (?)))", [extraQrSessionIds]);
-          await connection.query("DELETE FROM qr_order_items WHERE qr_order_id IN (SELECT qr_order_id FROM qr_orders WHERE qr_session_id IN (?))", [extraQrSessionIds]);
-          await connection.query("DELETE FROM qr_orders WHERE qr_session_id IN (?)", [extraQrSessionIds]);
-          await connection.query("DELETE FROM qr_sessions WHERE qr_session_id IN (?)", [extraQrSessionIds]);
-        }
-        if (extraTableSessionIds.length) await connection.query("DELETE FROM table_sessions WHERE session_id IN (?)", [extraTableSessionIds]);
-        if (staffSessionId) await connection.query("DELETE FROM staff_sessions WHERE staff_session_id = ?", [staffSessionId]);
-        if (programTrustTokenId) await connection.query("DELETE FROM program_trust_tokens WHERE token_id = ?", [programTrustTokenId]);
-        if (qrCodeIds.length) await connection.query("DELETE FROM qr_table_links WHERE qr_code_id IN (?)", [qrCodeIds]);
-        if (qrCodeIds.length) await connection.query("DELETE FROM qr_codes WHERE qr_code_id IN (?)", [qrCodeIds]);
-        if (tableIds.length) await connection.query("DELETE FROM dining_tables WHERE table_id IN (?)", [tableIds]);
-        await connection.commit();
-      } catch (error) { await connection.rollback(); throw error; }
-    }
-    const [[remaining]] = await connection.query("SELECT COUNT(*) AS count FROM dining_tables WHERE table_no LIKE ?", [`${marker}%`]);
-    assert.equal(Number(remaining.count), 0, "TEST fixture removed");
-    await connection.end();
+    try {
+      if (tableIds.length || qrCodeIds.length || staffSessionId || programTrustTokenId) {
+        await cleanupInviteFixture(connection, { tableIds, qrCodeIds, staffSessionId, programTrustTokenId });
+      }
+      const [[remaining]] = await connection.query("SELECT COUNT(*) AS count FROM dining_tables WHERE table_no LIKE ?", [`${marker}%`]);
+      assert.equal(Number(remaining.count), 0, "TEST fixture removed");
+    } finally { await connection.end(); }
   }
 }
 

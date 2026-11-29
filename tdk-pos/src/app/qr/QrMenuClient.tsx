@@ -23,6 +23,8 @@ import { qrTitleHeroOverlap, qrTitleInitialCardTop, qrTitleInitialScroll, type Q
 import type { QrPublicNotice } from "@/lib/qr-notice-model";
 import { DEFAULT_QR_AUTH_GUIDE, type QrAuthGuide } from "@/lib/qr-auth-guide-model";
 import { createQrAuthRequestStorage } from "@/lib/qr-auth-request-storage";
+import { QR_OTHER_REPRESENTATIVE_MESSAGE } from "@/lib/qr-table-order-claim-policy";
+import { QR_ORDERING_UNAVAILABLE, type QrOrderingStatus } from "@/lib/qr-ordering-policy";
 
 const copy: Record<QrLocale, Record<string, string>> = {
   ko: { title: "메뉴", cart: "장바구니", count: "개", empty: "장바구니가 비어 있습니다.", add: "장바구니에 담기", close: "닫기", qty: "수량", total: "주문금액", remove: "삭제", required: "필수", optional: "선택", none: "선택 안 함", loading: "메뉴를 불러오는 중입니다.", error: "메뉴를 불러오지 못했습니다.", networkError: "네트워크 연결을 확인해 주세요.", invalidError: "메뉴 서버 응답을 확인할 수 없습니다.", retry: "다시 시도", noMenus: "이 분류에 표시할 메뉴가 없습니다.", noImage: "메뉴 사진", optionPrice: "추가", language: "언어" },
@@ -64,9 +66,9 @@ function hosDefaultSelections(groups: QrMenu["groups"]) {
   return selections;
 }
 
-export default function QrMenuClient({ waitingMode = false, tableOrderMode = false, qrAuthFlowEnabled = false,
-  qrAuthUnavailable = false, qrAuthGuide = DEFAULT_QR_AUTH_GUIDE, cartTableId = null, initialTitleData, notices = [] }: {
-  waitingMode?: boolean; tableOrderMode?: boolean; qrAuthFlowEnabled?: boolean; qrAuthUnavailable?: boolean;
+export default function QrMenuClient({ waitingMode = false, tableOrderMode = false, initialOrderingStatus,
+  qrAuthGuide = DEFAULT_QR_AUTH_GUIDE, cartTableId = null, initialTitleData, notices = [] }: {
+  waitingMode?: boolean; tableOrderMode?: boolean; initialOrderingStatus?: QrOrderingStatus;
   qrAuthGuide?: QrAuthGuide; cartTableId?: number | null; initialTitleData: QrPublicTitleSettings; notices?: QrPublicNotice[];
 }) {
   const router = useRouter();
@@ -151,7 +153,12 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
   const [qrAuthAttemptsRemaining, setQrAuthAttemptsRemaining] = useState(3);
   const [qrAuthNow, setQrAuthNow] = useState(0);
   const [qrAuthRequests] = useState(createQrAuthRequestStorage);
-  const [representativeState, setRepresentativeState] = useState(qrAuthFlowEnabled ? "UNKNOWN" : "");
+  const [orderingStatus, setOrderingStatus] = useState(initialOrderingStatus);
+  const [representativeState, setRepresentativeState] = useState("UNKNOWN");
+  const statusRefreshVersion = useRef(0);
+  const orderingMessage = orderingStatus?.authUnavailable
+    ? "QR 주문 인증을 사용할 수 없습니다. 직원에게 문의해 주세요."
+    : orderingStatus?.availability.message;
   const [waitError, setWaitError] = useState("");
   const [editingWaitOrder, setEditingWaitOrder] = useState<{ id: number; version: number } | null>(null);
   const [titleData] = useState(initialTitleData);
@@ -1044,100 +1051,100 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
     } finally { setWaitBusy(false); }
   };
 
-  const refreshRepresentativeState = useCallback(async (signal?: AbortSignal) => {
-    if (!qrAuthFlowEnabled) return null;
+  const refreshOrderingStatus = useCallback(async (signal?: AbortSignal) => {
+    const version = ++statusRefreshVersion.current;
     try {
       const response = await fetch("/api/qr/order-auth", { cache: "no-store", credentials: "same-origin", signal });
-      const result = await readJsonResponse(response, response.url, "API request") as { success?: boolean; representativeState?: string };
-      if (!response.ok || !result.success || !result.representativeState) throw new Error("대표 주문 상태를 확인하지 못했습니다.");
+      const result = await readJsonResponse(response, response.url, "API request") as
+        QrOrderingStatus & { success?: boolean; representativeState?: string };
+      if (!response.ok || !result.success || !result.availability || !result.representativeState) throw new Error("QR 주문 상태를 확인하지 못했습니다.");
       if (signal?.aborted) return null;
-      setRepresentativeState(result.representativeState);
-      return result.representativeState;
+      if (version === statusRefreshVersion.current) {
+        setOrderingStatus(result);
+        setRepresentativeState(result.representativeState);
+        if (!result.authEnabled) {
+          setQrAuthDialogOpen(false);
+          setQrAuthAttempt(null);
+          qrAuthCodeRef.current = "";
+          setQrAuthCode("");
+          setQrAuthRequiresRestart(false);
+          if (qrAuthStorageKey && qrAuthRequests.read(qrAuthStorageKey)) qrAuthRequests.write(qrAuthStorageKey, null);
+        }
+      }
+      return { ...result, representativeState: result.representativeState };
     } catch {
-      if (!signal?.aborted) setRepresentativeState("UNKNOWN");
+      if (!signal?.aborted && version === statusRefreshVersion.current) {
+        setOrderingStatus({ availability: QR_ORDERING_UNAVAILABLE, authEnabled: true, authUnavailable: false });
+        setRepresentativeState("UNKNOWN");
+      }
       return null;
     }
-  }, [qrAuthFlowEnabled]);
+  }, [qrAuthRequests, qrAuthStorageKey]);
 
   const submitTableOrder = async () => {
-    if (!tableOrderMode || tableOrderBusy || qrAuthUnavailable || !cart.length) return;
-    if (qrAuthFlowEnabled) {
-      if (!qrAuthStorageKey) { setWaitError("QR 테이블 세션을 확인할 수 없습니다."); return; }
-      setTableOrderBusy(true);
-      setWaitError("");
-      let openingAuth = false;
-      try {
-        const currentRepresentativeState = await refreshRepresentativeState();
-        if (!currentRepresentativeState) throw new Error("대표 주문 상태를 확인하지 못했습니다.");
-        if (currentRepresentativeState === "OWN_CONFIRMED") {
-          const followupKey = `${qrAuthStorageKey}:followup`;
-          const cartSnapshot = JSON.stringify(cart);
-          let saved = qrAuthRequests.read(followupKey);
-          if (!saved || saved.cartSnapshot !== cartSnapshot || !saved.requestId) {
-            saved = { requestId: crypto.randomUUID(), cartSnapshot };
-            qrAuthRequests.write(followupKey, saved);
-          }
-          await sendRepresentativeOrder(saved.requestId);
-          qrAuthRequests.write(followupKey, null);
-          return;
-        }
-        if (currentRepresentativeState !== "NO_REPRESENTATIVE") {
-          throw new Error(currentRepresentativeState === "OWN_PENDING" ? "주문 승인 대기 중입니다."
-            : currentRepresentativeState === "OTHER_PENDING" ? "다른 고객의 주문이 승인 대기 중입니다."
-              : "현재 이 테이블의 주문은 대표 고객이 진행하고 있습니다.");
-        }
-        openingAuth = true;
-        setQrAuthAttempt(null);
-        resetQrAuthCode();
-        setQrAuthMessage("");
-        setQrAuthRequiresRestart(false);
-        setQrAuthDialogOpen(true);
-        const cartSnapshot = JSON.stringify(cart);
-        let stored = qrAuthRequests.read(qrAuthStorageKey);
-        if (!stored || stored.cartSnapshot !== cartSnapshot || !stored.requestId) {
-          stored = { requestId: crypto.randomUUID(), cartSnapshot };
-          qrAuthRequests.write(qrAuthStorageKey, stored);
-        }
-        const response = await fetch("/api/qr/order-auth", { method: "POST", headers: { "Content-Type": "application/json" },
-          credentials: "same-origin", cache: "no-store", body: JSON.stringify({ requestId: stored.requestId, cart }) });
-        const result = await readJsonResponse(response, response.url, "API request") as { success?: boolean; code?: string; message?: string; attemptId?: string; state?: string; requestExpiresAtMs?: number; codeExpiresAtMs?: number | null; serverNowMs?: number; attemptsRemaining?: number };
-        if (!response.ok || !result.success || !result.attemptId || !result.requestExpiresAtMs || !result.serverNowMs) {
-          if (["ATTEMPT_NOT_REUSABLE", "CODE_EXPIRED"].includes(result.code ?? "")) qrAuthRequests.write(qrAuthStorageKey, null);
-          throw new Error(result.message ?? "인증 요청을 시작하지 못했습니다.");
-        }
-        qrAuthRequests.write(qrAuthStorageKey, { ...stored, attemptId: result.attemptId, requestExpiresAtMs: result.requestExpiresAtMs,
-          codeExpiresAtMs: result.codeExpiresAtMs ?? null, serverNowMs: result.serverNowMs, verified: result.state === "VERIFIED" });
-        const attempt = { attemptId: result.attemptId, requestId: stored.requestId, state: result.state ?? "PENDING",
-          requestExpiresAtMs: result.requestExpiresAtMs, codeExpiresAtMs: result.codeExpiresAtMs ?? null,
-          serverNowMs: result.serverNowMs, expiresAtLocalMs: qrAuthClockNow() + Math.max(0, Math.min(result.requestExpiresAtMs, result.codeExpiresAtMs ?? result.requestExpiresAtMs) - result.serverNowMs),
-          verified: result.state === "VERIFIED" };
-        setQrAuthAttempt(attempt);
-        setQrAuthAttemptsRemaining(result.attemptsRemaining ?? 3);
-        setQrAuthNow(qrAuthClockNow());
-        if (attempt.verified) await submitVerifiedQrOrder(attempt);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : "인증 요청을 시작하지 못했습니다.";
-        if (openingAuth) {
-          setQrAuthMessage(message);
-          setQrAuthRequiresRestart(true);
-        } else setWaitError(message);
-        if (representativeState !== "UNKNOWN") await refreshRepresentativeState();
-      }
-      finally { setTableOrderBusy(false); }
-      return;
-    }
+    if (!tableOrderMode || tableOrderBusy || !cart.length) return;
+    if (!qrAuthStorageKey) { setWaitError("QR 테이블 세션을 확인할 수 없습니다."); return; }
     setTableOrderBusy(true);
     setWaitError("");
+    let openingAuth = false;
     try {
-      const requestId = crypto.randomUUID();
-      const response = await fetch("/api/qr/table-orders", { method: "POST", headers: { "Content-Type": "application/json" },
-        credentials: "same-origin", body: JSON.stringify({ requestId, cart }) });
-      const result = await readJsonResponse(response, response.url, "API request") as { success?: boolean; message?: string };
-      if (!response.ok || !result.success) throw new Error(result.message ?? "주문을 전송하지 못했습니다.");
-      setCart([]);
-      setCartSheetOpen(false);
-      router.push("/qrorder");
-    } catch (error) { setWaitError(error instanceof Error ? error.message : "주문을 전송하지 못했습니다."); }
+      const current = await refreshOrderingStatus();
+      if (!current) throw new Error("QR 주문 상태를 확인하지 못했습니다.");
+      if (!current.availability.allowed) throw new Error(current.availability.message ?? "현재 QR 주문을 이용할 수 없습니다.");
+      if (current.authUnavailable) throw new Error("QR 주문 인증을 사용할 수 없습니다. 직원에게 문의해 주세요.");
+      const currentRepresentativeState = current.representativeState;
+      if (currentRepresentativeState !== "NO_REPRESENTATIVE" && currentRepresentativeState !== "OWN_CONFIRMED") {
+        throw new Error(currentRepresentativeState === "OWN_PENDING" ? "주문 승인 대기 중입니다." : QR_OTHER_REPRESENTATIVE_MESSAGE);
+      }
+      if (currentRepresentativeState === "OWN_CONFIRMED" || !current.authEnabled) {
+        const directOrderKey = `${qrAuthStorageKey}:followup`;
+        const cartSnapshot = JSON.stringify(cart);
+        let saved = qrAuthRequests.read(directOrderKey);
+        if (!saved || saved.cartSnapshot !== cartSnapshot || !saved.requestId) {
+          saved = { requestId: crypto.randomUUID(), cartSnapshot };
+          qrAuthRequests.write(directOrderKey, saved);
+        }
+        await sendRepresentativeOrder(saved.requestId);
+        qrAuthRequests.write(directOrderKey, null);
+        return;
+      }
+      openingAuth = true;
+      setQrAuthAttempt(null);
+      resetQrAuthCode();
+      setQrAuthMessage("");
+      setQrAuthRequiresRestart(false);
+      setQrAuthDialogOpen(true);
+      const cartSnapshot = JSON.stringify(cart);
+      let stored = qrAuthRequests.read(qrAuthStorageKey);
+      if (!stored || stored.cartSnapshot !== cartSnapshot || !stored.requestId) {
+        stored = { requestId: crypto.randomUUID(), cartSnapshot };
+        qrAuthRequests.write(qrAuthStorageKey, stored);
+      }
+      const response = await fetch("/api/qr/order-auth", { method: "POST", headers: { "Content-Type": "application/json" },
+        credentials: "same-origin", cache: "no-store", body: JSON.stringify({ requestId: stored.requestId, cart }) });
+      const result = await readJsonResponse(response, response.url, "API request") as { success?: boolean; code?: string; message?: string; attemptId?: string; state?: string; requestExpiresAtMs?: number; codeExpiresAtMs?: number | null; serverNowMs?: number; attemptsRemaining?: number };
+      if (!response.ok || !result.success || !result.attemptId || !result.requestExpiresAtMs || !result.serverNowMs) {
+        if (["ATTEMPT_NOT_REUSABLE", "CODE_EXPIRED"].includes(result.code ?? "")) qrAuthRequests.write(qrAuthStorageKey, null);
+        throw new Error(result.message ?? "인증 요청을 시작하지 못했습니다.");
+      }
+      qrAuthRequests.write(qrAuthStorageKey, { ...stored, attemptId: result.attemptId, requestExpiresAtMs: result.requestExpiresAtMs,
+        codeExpiresAtMs: result.codeExpiresAtMs ?? null, serverNowMs: result.serverNowMs, verified: result.state === "VERIFIED" });
+      const attempt = { attemptId: result.attemptId, requestId: stored.requestId, state: result.state ?? "PENDING",
+        requestExpiresAtMs: result.requestExpiresAtMs, codeExpiresAtMs: result.codeExpiresAtMs ?? null,
+        serverNowMs: result.serverNowMs, expiresAtLocalMs: qrAuthClockNow() + Math.max(0, Math.min(result.requestExpiresAtMs, result.codeExpiresAtMs ?? result.requestExpiresAtMs) - result.serverNowMs),
+        verified: result.state === "VERIFIED" };
+      setQrAuthAttempt(attempt);
+      setQrAuthAttemptsRemaining(result.attemptsRemaining ?? 3);
+      setQrAuthNow(qrAuthClockNow());
+      if (attempt.verified) await submitVerifiedQrOrder(attempt);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "인증 요청을 시작하지 못했습니다.";
+      if (openingAuth) {
+        setQrAuthMessage(message);
+        setQrAuthRequiresRestart(true);
+      } else setWaitError(message);
+      if (openingAuth && (await refreshOrderingStatus())?.authEnabled === false) setWaitError(message);
+    }
     finally { setTableOrderBusy(false); }
   };
 
@@ -1146,15 +1153,14 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
       credentials: "same-origin", body: JSON.stringify({ requestId, cart, ...(authAttemptId ? { authAttemptId } : {}) }) });
     const result = await readJsonResponse(response, response.url, "API request") as { success?: boolean; message?: string; code?: string };
     if (!response.ok || !result.success) {
-      if (authAttemptId && result.code === "AUTH_REQUIRED") setQrAuthRequiresRestart(true);
-      await refreshRepresentativeState();
+      if (authAttemptId && ["AUTH_REQUIRED", "QR_AUTH_CHANGED"].includes(result.code ?? "")) setQrAuthRequiresRestart(true);
+      if ((await refreshOrderingStatus())?.authEnabled === false && authAttemptId) setWaitError(result.message ?? "주문을 다시 전송해 주세요.");
       throw new Error(result.message ?? "주문을 접수하지 못했습니다.");
     }
     if (qrAuthStorageKey) qrAuthRequests.write(qrAuthStorageKey, null);
     setCart([]);
     setCartSheetOpen(false);
     setQrAuthDialogOpen(false);
-    setRepresentativeState(authAttemptId ? "OWN_PENDING" : "OWN_CONFIRMED");
     router.push("/qrorder");
   };
 
@@ -1169,7 +1175,7 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
     setQrAuthBusy(true);
     setQrAuthMessage("");
     try { await sendRepresentativeOrder(attempt.requestId, attempt.attemptId); }
-    catch (error) { await refreshRepresentativeState(); setQrAuthMessage(error instanceof Error ? error.message : "주문을 접수하지 못했습니다."); }
+    catch (error) { setQrAuthMessage(error instanceof Error ? error.message : "주문을 접수하지 못했습니다."); }
     finally { qrAuthActionRef.current = false; setQrAuthBusy(false); }
   };
 
@@ -1183,6 +1189,10 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
       const result = await readJsonResponse(response, response.url, "API request") as { success?: boolean; verified?: boolean; code?: string; message?: string; attemptsRemaining?: number; requestExpiresAtMs?: number; codeExpiresAtMs?: number | null; serverNowMs?: number };
       if (result.attemptsRemaining !== undefined) setQrAuthAttemptsRemaining(result.attemptsRemaining);
       if (["CODE_EXPIRED", "ATTEMPT_EXPIRED", "ATTEMPTS_BLOCKED", "BLOCKED", "EXPIRED", "ATTEMPT_NOT_REUSABLE"].includes(result.code ?? "")) setQrAuthRequiresRestart(true);
+      if (["QR_AUTH_DISABLED", "QR_AUTH_CHANGED", "QR_ORDERING_CLOSED", "QR_ORDERING_UNAVAILABLE"].includes(result.code ?? "")) {
+        setQrAuthRequiresRestart(true);
+        if ((await refreshOrderingStatus())?.authEnabled === false) setWaitError(result.message ?? "주문을 다시 전송해 주세요.");
+      }
       if (!response.ok || !result.success || !result.verified) throw new Error(result.message ?? "인증번호를 확인하지 못했습니다.");
       const verifiedAttempt = { ...attempt, state: "VERIFIED", verified: true };
       setQrAuthAttempt(verifiedAttempt);
@@ -1232,14 +1242,14 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
   }, [qrAuthDialogOpen, qrAuthAttempt?.verified]);
 
   useEffect(() => {
-    if (!qrAuthFlowEnabled) return;
+    if (!tableOrderMode || cartTableId === null) return;
     let pending: AbortController | null = null;
     const refresh = () => {
       if (document.visibilityState === "hidden") return;
       pending?.abort();
       const controller = new AbortController();
       pending = controller;
-      void refreshRepresentativeState(controller.signal).finally(() => {
+      void refreshOrderingStatus(controller.signal).finally(() => {
         if (pending === controller) pending = null;
       });
     };
@@ -1247,12 +1257,26 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
     const timer = window.setInterval(refresh, 5000);
     document.addEventListener("visibilitychange", refresh);
     window.addEventListener("focus", refresh);
+    window.addEventListener("pageshow", refresh);
     return () => {
       pending?.abort(); window.clearInterval(timer);
       document.removeEventListener("visibilitychange", refresh);
       window.removeEventListener("focus", refresh);
+      window.removeEventListener("pageshow", refresh);
     };
-  }, [qrAuthFlowEnabled, refreshRepresentativeState]);
+  }, [tableOrderMode, cartTableId, refreshOrderingStatus]);
+
+  const nextOrderingChange = orderingStatus?.availability.nextChangeAt;
+  useEffect(() => {
+    if (!tableOrderMode || cartTableId === null || !nextOrderingChange) return;
+    const delay = Date.parse(nextOrderingChange) - Date.now();
+    if (delay < 0 || delay > 2_147_483_647) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      if (document.visibilityState !== "hidden") void refreshOrderingStatus(controller.signal);
+    }, delay);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [tableOrderMode, cartTableId, nextOrderingChange, refreshOrderingStatus]);
 
   const qrAuthRemainingSeconds = qrAuthAttempt ? Math.max(0, Math.ceil((qrAuthAttempt.expiresAtLocalMs - qrAuthNow) / 1000)) : 0;
   const qrAuthExpired = Boolean(qrAuthAttempt && !qrAuthAttempt.verified && qrAuthRemainingSeconds === 0);
@@ -1415,6 +1439,7 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
     {titleData.photos.length > 0 && <span aria-hidden="true" className="absolute left-0 top-0 h-px w-px" data-qr-content-start />}
     <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 z-0 bg-white top-[var(--qr-menu-backdrop-top,0px)]" data-qr-menu-backdrop />
     <QrStoreTitle fixedHero={titleData.photos.length > 0} menuOrderHeader notices={notices} onShareTableQr={tableOrderMode ? () => void openTableQrShare() : undefined} screenSettings={tableOrderMode ? titleData.screenSettings : undefined} settings={titleData} snapEnabled={titleData.photos.length > 0} tableOrderMode={tableOrderMode} />
+    {tableOrderMode && orderingMessage && <p className="mx-auto max-w-2xl px-4 py-2 text-center text-sm font-semibold text-red-700" role="status">{orderingMessage}</p>}
     <header data-qr-header className="sticky top-0 z-20 border-b border-slate-200 bg-transparent px-3 py-2 data-[qr-stuck=true]:bg-white">
       <nav aria-label="메뉴 분류" className="mx-auto flex max-w-2xl gap-1 overflow-x-auto overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" ref={categoryTabNavRef}>
         {catalog?.categories.map(category => { const active = selectedCategoryId === category.categoryId; return <button aria-current={active ? "location" : undefined} aria-pressed={active} className={`min-h-10 shrink-0 rounded-lg px-3 text-center text-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-800 ${active ? "bg-[#777777] text-white" : "bg-transparent text-[#777777]"}`} key={category.categoryId} onClick={() => selectCategory(category.categoryId)} ref={element => {
@@ -1520,14 +1545,14 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
         <div className="shrink-0 border-t border-slate-200 bg-white px-4 pb-2 pt-3"><div className="mx-auto max-w-xl">
           {waitingMode && <>{waitError && <p className="mt-3 text-sm font-semibold text-red-600" role="alert">{waitError}</p>}<button className="mt-3 min-h-12 w-full rounded-xl bg-blue-600 font-extrabold text-white disabled:opacity-50" disabled={!cart.length || waitBusy || Boolean(waitOrder && ["PENDING", "ASSIGNED"].includes(waitOrder.status) && !editingWaitOrder)} onClick={() => void submitWaitOrder()} type="button">{waitBusy ? "\uCC98\uB9AC \uC911..." : editingWaitOrder ? "\uB300\uAE30 \uC8FC\uBB38 \uC218\uC815 \uC800\uC7A5" : "\uB300\uAE30 \uC8FC\uBB38 \uB4F1\uB85D"}</button></>}
           {tableOrderMode && <>
-            {qrAuthUnavailable && <p className="mt-3 text-sm font-semibold text-red-600" role="alert">QR 주문 인증을 사용할 수 없습니다. 직원에게 문의해 주세요.</p>}
-            {qrAuthFlowEnabled && representativeState === "OWN_PENDING" && <p className="mt-3 text-sm font-semibold text-slate-700" role="status">주문 승인 대기 중</p>}
+            {orderingMessage && <p className="mt-3 text-sm font-semibold text-red-600" role="alert">{orderingMessage}</p>}
+            {representativeState === "OWN_PENDING" && <p className="mt-3 text-sm font-semibold text-slate-700" role="status">주문 승인 대기 중</p>}
             {waitError && <p className="mt-3 text-sm font-semibold text-red-600" role="alert">{waitError}</p>}
-            {qrAuthFlowEnabled && cart.length > 0 && ["OTHER_PENDING", "OTHER_CONFIRMED"].includes(representativeState) &&
-              <p className="mt-3 text-sm font-medium leading-5 text-slate-600" role="status">현재 주문 중인 기기에서만 주문을 전송할 수 있습니다.</p>}
+            {cart.length > 0 && ["OTHER_PENDING", "OTHER_CONFIRMED"].includes(representativeState) &&
+              <p className="mt-3 text-sm font-medium leading-5 text-slate-600" role="status">{QR_OTHER_REPRESENTATIVE_MESSAGE}</p>}
             <button className="mt-3 min-h-12 w-full rounded-xl bg-blue-600 font-extrabold text-white disabled:opacity-50"
-              disabled={!cart.length || tableOrderBusy || qrAuthUnavailable ||
-                (qrAuthFlowEnabled && ["OWN_PENDING", "OTHER_PENDING", "OTHER_CONFIRMED", "STALE"].includes(representativeState))}
+              disabled={!cart.length || tableOrderBusy || !orderingStatus?.availability.allowed || orderingStatus.authUnavailable ||
+                ["OWN_PENDING", "OTHER_PENDING", "OTHER_CONFIRMED", "STALE"].includes(representativeState)}
               onClick={() => void submitTableOrder()} type="button">{tableOrderBusy ? "처리 중..." : "주문 전송"}</button>
           </>}
           {!waitingMode && !tableOrderMode && <a className="mt-3 flex min-h-11 items-center justify-center rounded-xl bg-amber-50 text-sm font-bold text-amber-900" href="/qr/wait">{"\uB300\uAE30 QR\uC5D0\uC11C \uB300\uAE30 \uC8FC\uBB38 \uB4F1\uB85D"}</a>}

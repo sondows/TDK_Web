@@ -43,35 +43,25 @@ export async function isDevelopmentQrTestDatabase() {
 
 export const QR_ORDER_AUTH_UNAVAILABLE_MESSAGE = "QR 주문 인증을 사용할 수 없습니다. 직원에게 문의해 주세요.";
 
-const authSchemaColumns = [qrTableOrderClaims, qrOrderAuthAttempts, tvQrAuthCodeState].map(table =>
-  [getTableName(table), Object.values(getTableColumns(table)).map(column => column.name)] as const);
-const authSchemaConditions = authSchemaColumns.map(() => "(TABLE_NAME=? AND COLUMN_NAME IN (?))").join(" OR ");
-const expectedAuthColumnCount = authSchemaColumns.reduce((count, [, columns]) => count + columns.length, 0);
-
-export async function getQrOrderAuthAvailability(): Promise<ReturnType<typeof resolveQrOrderAuthAvailability>> {
-  const { NODE_ENV, DB_NAME, TDK_QR_ORDER_AUTH_TEST_OFF } = process.env;
+export async function getQrOrderAuthAvailability(authEnabled: boolean): Promise<ReturnType<typeof resolveQrOrderAuthAvailability>> {
+  const { NODE_ENV, DB_NAME } = process.env;
   const expected = expectedQrOrderAuthDatabase(NODE_ENV);
   if (!expected || DB_NAME !== expected) return "UNAVAILABLE";
+  const tables = authEnabled ? [qrTableOrderClaims, qrOrderAuthAttempts, tvQrAuthCodeState] : [qrTableOrderClaims];
+  const columnsByTable = tables.map(table =>
+    [getTableName(table), Object.values(getTableColumns(table)).map(column => column.name)] as const);
+  const conditions = columnsByTable.map(() => "(TABLE_NAME=? AND COLUMN_NAME IN (?))").join(" OR ");
+  const expectedColumnCount = columnsByTable.reduce((count, [, columns]) => count + columns.length, 0);
   try {
     const [rows] = await pool.query<(RowDataPacket & { databaseName: string | null; schemaColumns: number; tvStateReady: number })[]>(`
       SELECT DATABASE() AS databaseName,
         (SELECT COUNT(*) FROM information_schema.COLUMNS
-          WHERE TABLE_SCHEMA=DATABASE() AND (${authSchemaConditions})) AS schemaColumns,
-        EXISTS (SELECT 1 FROM tv_qr_auth_code_state WHERE state_id=1) AS tvStateReady`, authSchemaColumns.flatMap(([table, columns]) => [table, columns]));
+          WHERE TABLE_SCHEMA=DATABASE() AND (${conditions})) AS schemaColumns,
+        ${authEnabled ? "EXISTS (SELECT 1 FROM tv_qr_auth_code_state WHERE state_id=1)" : "0"} AS tvStateReady`,
+        columnsByTable.flatMap(([table, columns]) => [table, columns]));
     return resolveQrOrderAuthAvailability(NODE_ENV, DB_NAME, rows[0]?.databaseName,
-      Number(rows[0]?.schemaColumns) === expectedAuthColumnCount, Number(rows[0]?.tvStateReady) === 1,
-      TDK_QR_ORDER_AUTH_TEST_OFF);
+      Number(rows[0]?.schemaColumns) === expectedColumnCount, Number(rows[0]?.tvStateReady) === 1, authEnabled);
   } catch { return "UNAVAILABLE"; }
-}
-
-export async function getQrOrderAuthApiError() {
-  const availability = await getQrOrderAuthAvailability();
-  const headers = { "Cache-Control": "no-store" };
-  if (availability === "TEST_OFF") return Response.json({ success: false }, { status: 404, headers });
-  if (availability === "UNAVAILABLE") return Response.json({
-    success: false, code: "QR_AUTH_UNAVAILABLE", message: QR_ORDER_AUTH_UNAVAILABLE_MESSAGE,
-  }, { status: 503, headers });
-  return null;
 }
 
 export function hashQrToken(token: string) {

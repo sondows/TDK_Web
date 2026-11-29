@@ -6,7 +6,9 @@ import path from "node:path";
 import { eq, inArray } from "drizzle-orm";
 import { db } from "@/db";
 import { systemSettings } from "@/db/schema";
-import { DEFAULT_QR_AUTH_GUIDE, parseQrAuthCodeValiditySeconds, QR_AUTH_CODE_VALIDITY_DEFAULT_SECONDS, QR_AUTH_CODE_VALIDITY_KEY, qrAuthGuideAssetId, qrAuthGuideImageUrl } from "@/lib/qr-auth-guide-model";
+import { DEFAULT_QR_AUTH_GUIDE, parseQrAuthCodeValiditySeconds, QR_AUTH_CODE_VALIDITY_DEFAULT_SECONDS, QR_AUTH_CODE_VALIDITY_KEY,
+  QR_TV_AUTH_CODE_OUTLINE_COLOR_KEY, QR_TV_AUTH_CODE_OUTLINE_WIDTH_KEY, QR_TV_AUTH_CODE_TEXT_COLOR_KEY,
+  resolveTvQrAuthCodeDisplaySettings, type TvQrAuthCodeDisplaySettings, qrAuthGuideAssetId, qrAuthGuideImageUrl } from "@/lib/qr-auth-guide-model";
 import { encodeQrGuideImage } from "@/lib/qr-notice-image-storage";
 
 const titleKey = "qr.order-auth-guide.title";
@@ -28,6 +30,14 @@ export async function getQrAuthGuide() {
   };
 }
 
+export async function getTvQrAuthCodeDisplaySettings(): Promise<TvQrAuthCodeDisplaySettings> {
+  const keys = [QR_TV_AUTH_CODE_TEXT_COLOR_KEY, QR_TV_AUTH_CODE_OUTLINE_COLOR_KEY, QR_TV_AUTH_CODE_OUTLINE_WIDTH_KEY];
+  const rows = await db.select().from(systemSettings).where(inArray(systemSettings.settingKey, keys));
+  const values = new Map(rows.map(row => [row.settingKey, row.settingValue]));
+  return resolveTvQrAuthCodeDisplaySettings(values.get(QR_TV_AUTH_CODE_TEXT_COLOR_KEY),
+    values.get(QR_TV_AUTH_CODE_OUTLINE_COLOR_KEY), values.get(QR_TV_AUTH_CODE_OUTLINE_WIDTH_KEY));
+}
+
 export async function readQrAuthGuideImage(assetId: string) {
   if (!qrAuthGuideAssetId.test(assetId)) return null;
   return readFile(imagePath(assetId)).catch(() => null);
@@ -39,7 +49,8 @@ async function removeGuideImage(assetId: string) {
   }
 }
 
-export async function saveQrAuthGuide(settings: { title: string; message: string; validitySeconds: number }, photo: Buffer | "remove" | "keep") {
+export async function saveQrAuthGuide(settings: { title: string; message: string; validitySeconds: number },
+  tvAuthCodeDisplay: TvQrAuthCodeDisplaySettings, photo: Buffer | "remove" | "keep") {
   const assetId = Buffer.isBuffer(photo) ? randomUUID() : "";
   if (Buffer.isBuffer(photo)) {
     const image = await encodeQrGuideImage(photo).catch(cause => {
@@ -62,7 +73,10 @@ export async function saveQrAuthGuide(settings: { title: string; message: string
       previous = current?.value ?? "";
       selected = photo === "keep" ? previous : assetId;
       for (const [settingKey, settingValue] of [[titleKey, settings.title], [messageKey, settings.message], [photoKey, selected],
-        [QR_AUTH_CODE_VALIDITY_KEY, String(settings.validitySeconds)]]) {
+        [QR_AUTH_CODE_VALIDITY_KEY, String(settings.validitySeconds)],
+        [QR_TV_AUTH_CODE_TEXT_COLOR_KEY, tvAuthCodeDisplay.textColor],
+        [QR_TV_AUTH_CODE_OUTLINE_COLOR_KEY, tvAuthCodeDisplay.outlineColor],
+        [QR_TV_AUTH_CODE_OUTLINE_WIDTH_KEY, String(tvAuthCodeDisplay.outlineWidth)]]) {
         await tx.insert(systemSettings).values({ settingKey, settingValue }).onDuplicateKeyUpdate({ set: { settingValue } });
       }
     });

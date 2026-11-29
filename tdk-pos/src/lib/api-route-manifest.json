@@ -246,6 +246,13 @@
                     ]
     },
     {
+        "path":  "/api/admin/qr-order-settings",
+        "methods":  [
+                        "GET",
+                        "PUT"
+                    ]
+    },
+    {
         "path":  "/api/admin/qr-title",
         "methods":  [
                         "GET",

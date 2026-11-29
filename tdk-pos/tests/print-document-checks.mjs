@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { buildAccountTransferPrintDocument, buildCustomerConfirmationPrintDocument, buildSalePrintDocument } from "../src/lib/print-document.ts";
+import { buildAccountTransferPrintDocument, buildCustomerConfirmationPrintDocument, buildPosStatementPrintDocument, buildSalePrintDocument } from "../src/lib/print-document.ts";
 import { createLookupCode, isSaleLookupCode } from "../src/lib/lookup-code.ts";
 import { sendPrintDocument } from "../src/lib/device-printer.ts";
+import { pendingCartReceiptRows, pendingCartTotal } from "../src/lib/pos-pending-cart.ts";
+import { hasApprovedCardPayment } from "../src/lib/sales-types.ts";
 
 const out = process.argv[2] ?? ".print-document-checks";
 await mkdir(out, { recursive: true });
@@ -14,6 +16,51 @@ const base = {
   transactionAt: "2026-10-12 12:35", tableNos: ["2"],
   items: [{ itemName: "흑돼지김치찌개", unitPrice: 10000, qty: 2, amount: 20000 }], totalAmount: 20000,
 };
+const draftCart = [{
+  menuId: 1, menuName: "흑돼지김치찌개\n세트", qty: 2, unitPrice: 12000,
+  options: [{ optionName: "고기 추가", qty: 2, priceDelta: 1000 }],
+  components: [{ itemName: "공기밥", qty: 2, unitPrice: 0 }, { itemName: "반찬", qty: 0, unitPrice: 0 }],
+}, { menuId: 2, menuName: "서비스 음료", qty: 1, unitPrice: 1000, isComplimentary: true }];
+const draftRows = pendingCartReceiptRows(draftCart);
+assert.deepEqual(draftRows.map(({ qty, unitPrice, amount }) => [qty, unitPrice, amount]), [[2, 12000, 24000], [2, 0, 0], [1, 0, 0]]);
+assert.equal(draftRows.reduce((sum, item) => sum + item.amount, 0), pendingCartTotal(draftCart));
+const statementInput = { storeInfo: base.storeInfo, receiptLogo: null, createdAt: "2026-11-29 12:34", paymentMethod: "CASH", items: draftRows, totalAmount: pendingCartTotal(draftCart) };
+const statement = buildPosStatementPrintDocument(statementInput);
+assert(statement.commands.some(command => command.value === "거래명세서 · 결제증빙 아님"));
+assert(statement.commands.some(command => command.value === "결제수단 선택: 현금"));
+assert(statement.commands.some(command => command.value === "흑돼지김치찌개 세트"));
+assert(statement.commands.some(command => command.value === "고기 추가 ×2"));
+assert(statement.commands.some(command => command.left === "합계금액" && command.right === "24,000"));
+assert.equal(statement.commands.at(-1).type, "cut");
+assert(!JSON.stringify(statement).includes("승인"));
+assert(statement.commands.filter(command => command.cells).every(command =>
+  command.cells.reduce((sum, cell) => sum + cell.width, 0) === 100 && command.cells.every(cell => cell.align === "right")));
+const longItem = { ...draftRows[0], name: "오래 끓인 김치찌개 ".repeat(30) };
+const longStatement = buildPosStatementPrintDocument({ ...statementInput, items: [longItem] });
+assert(longStatement.commands.filter(command => command.type === "text").every(command => command.value.length <= 255));
+assert.throws(() => buildPosStatementPrintDocument({ ...statementInput, items: Array(150).fill(draftRows[0]) }), /품목 수를 초과/);
+assert(buildPosStatementPrintDocument({ ...statementInput, paymentMethod: "CARD" }).commands.some(command => command.value === "결제수단 선택: 카드"));
+await writeFile(join(out, "posStatement.json"), JSON.stringify(statement));
+
+const approvedCard = { paymentId: 11, method: "카드", methodCode: "CARD", status: "APPROVED", approvalNo: "18273645", paidAt: "2026-11-29T12:33:04+09:00", amount: 18000 };
+assert(hasApprovedCardPayment("PAID", "COMPLETED", [approvedCard]));
+assert(!hasApprovedCardPayment("PAID", "COMPLETED", [{ ...approvedCard, approvalNo: null }]));
+assert(!hasApprovedCardPayment("PAID", "COMPLETED", [{ ...approvedCard, approvalNo: "   " }]));
+assert(!hasApprovedCardPayment("PAID", "COMPLETED", [{ ...approvedCard, methodCode: "CASH" }]));
+assert(!hasApprovedCardPayment("PAID", "COMPLETED", [{ ...approvedCard, status: "CANCELLED" }]));
+assert(!hasApprovedCardPayment("PAID", "COMPLETED", [approvedCard, { ...approvedCard, approvalNo: null }]));
+assert(!hasApprovedCardPayment("PAID", "PARTIALLY_CANCELLED", [approvedCard]));
+assert(!hasApprovedCardPayment("OPEN", "IN_PROGRESS", [approvedCard]));
+const cardInput = { ...base, items: [{ ...base.items[0], menuId: 5 }], payments: [approvedCard], totalAmount: 18000, subtotalAmount: 20000, discountAmount: 2000 };
+const cardReprintDocument = buildSalePrintDocument(cardInput, true);
+assert(cardReprintDocument.commands.some(command => command.value === "카드 승인 영수증 재출력"));
+assert(cardReprintDocument.commands.some(command => command.cells?.[0].value === "흑돼지김치찌개" && command.cells[3].value === "20,000"));
+assert(cardReprintDocument.commands.some(command => command.left === "할인금액" && command.right === "2,000"));
+assert(cardReprintDocument.commands.some(command => command.left === "카드 승인번호" && command.right === approvedCard.approvalNo));
+assert(cardReprintDocument.commands.some(command => command.left === "승인일시" && command.right === "2026-11-29 12:33:04"));
+assert(cardReprintDocument.commands.some(command => command.left === "승인금액" && command.right === "18,000"));
+assert(!buildSalePrintDocument(cardInput).commands.some(command => command.left === "카드 승인번호"));
+await writeFile(join(out, "posApprovedCard.json"), JSON.stringify(cardReprintDocument));
 const confirmation = balanceAfterPayment => ({ paymentId: 123, customerName: "탑동해변공연장", amount: 10000, balanceAfterPayment, barcodeValue: "P3F" });
 const cases = {
   card: { ...base, payments: [{ paymentId: 1, method: "카드", amount: 20000 }] },
@@ -163,7 +210,7 @@ const originalConsoleError = console.error;
 try {
   console.error = () => {};
   globalThis.fetch = async () => { throw new TypeError("Failed to fetch"); };
-  await assert.rejects(sendPrintDocument(notice), /Device Agent 연결/);
+  await assert.rejects(sendPrintDocument(notice), /Device Agent connection failed/);
   const paths = [];
   globalThis.fetch = async (url) => {
     paths.push(new URL(url).pathname);
@@ -173,4 +220,4 @@ try {
   await sendPrintDocument(notice, { path: "/api/printer/account-transfer/print", payload: {} });
   assert.deepEqual(paths, ["/api/printer/document", "/api/printer/account-transfer/print"]);
 } finally { globalThis.fetch = originalFetch; console.error = originalConsoleError; }
-console.log(`${Object.keys(cases).length + 2} PrintDocument fixtures passed`);
+console.log(`${Object.keys(cases).length + 4} PrintDocument fixtures passed`);

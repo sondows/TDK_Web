@@ -2803,3 +2803,100 @@ Reproduced the four syntax errors from duplicate tails in `.next/dev/types/route
 | 5 | Correlate a live issue with actual DP1 and HOS device display | BLOCKED |
 
 The live page served the new default 30-second ADM field and mandatory QR authentication. The latest stored issue was at 05:38:47, before the 30-second commit, and had already expired during both live checks. Storage denial reproducibly stopped the actual order callback before the issuance POST. The client now retains the request in memory if storage is unavailable. Current unit, HTTP, database and build checks passed. The Chrome rerun was blocked during app startup or initial polling, and the NAS denied SSH authentication. See `checkpoints/20261129-qr-submit-to-display-trace.md` for the 13-stage trace and test evidence.
+
+## POS receipt-printing workspace — 2026-11-29
+
+| Step | Goal | Status |
+|---|---|---|
+| 1 | Trace the disabled delivery slot, POS cart, print dispatch and card approval data | PASS |
+| 2 | Reuse the POS cart UI and print a statement from an isolated draft | PASS |
+| 3 | Gate card reprints against original verified sale records | PASS |
+| 4 | Verify browser flow, TEST DB isolation, print document commands, regressions and build | PASS |
+| 5 | Verify paper output on the store printer and a real VAN-approved transaction | BLOCKED |
+
+Chrome on the local build and the TEST DB passed the draft flow, print retries and isolation checks. Card reprint tests used an isolated TEST fixture. The store printer and live VAN were unavailable. See `checkpoints/20261129-pos-receipt-printing.md`.
+
+## POS receipt draft boxes — stage 1
+
+| Step | Goal | Status |
+|---|---|---|
+| 1 | Compare existing package cards and preserve current uncommitted receipt changes | PASS |
+| 2 | Connect each selected box to the existing POS menu and order summary in memory | PASS |
+| 3 | Verify TypeScript, build, API and POS regression tests | PASS |
+| 4 | Verify multi-box menu switching and deletion in a live browser | TODO |
+
+Each box uses the existing POS menu panel, quantity modal and order summary. The active box ID routes cart edits into only that box's in-memory item list. The order panel receives no real table selection while editing, and submit callbacks are guarded. A live browser check for switching between boxes with different menus remains.
+
+## 영수증출력 3단계 — 결제수단과 개별 출력
+
+| 단계 | 목표 | 상태 |
+|---|---|---|
+| 1 | 기존 POS 주문 요약에 임시 결제·출력 동작을 추가하고 실제 결제 모달과 분리 | 완료 |
+| 2 | 현금·카드 구분을 박스별로 유지하고 거래명세서를 프린터로 출력 | 완료 |
+| 3 | 출력 확인 후 해당 박스만 제거하고 실패 시 유지 | 완료 |
+| 4 | 결제·인쇄 격리, 박스별 동작, 회귀 테스트와 빌드 검증 | 부분 검증 |
+
+임시 박스에서는 POS 주문 요약의 결제 버튼이 실제 결제 모달 대신 거래명세서 확인을 연다. 현금·카드 구분은 메모리의 선택 박스에만 저장하며 거래명세서에 표시한다. 프린터 접수 뒤 작업자가 출력 완료를 확인하면 현재 박스만 지운다. 실패하거나 확인 전 닫으면 박스와 품목을 유지한다. 카드 승인 재출력은 임시 박스에서 감췄다. 실제 POS 주문·결제 처리와 분리했다.
+
+TypeScript, 프로덕션 빌드, API 테스트 31개, POS·결제 단위 테스트 39개, 인쇄 문서 테스트 20개와 변경 파일 ESLint가 통과했다. `PosShell.tsx`의 기존 ESLint 오류 11개는 그대로다. 브라우저와 실제 매장 프린터에서의 3단계 전체 흐름은 아직 검증하지 않았다.
+
+## 영수증출력 박스 즉시 삭제
+
+- 영수증출력 박스 삭제 시 품목 유무와 관계없이 확인창 없이 해당 임시 박스를 메모리에서 즉시 제거한다.
+- 선택된 박스 삭제 시 선택·출력 확인·작성 취소 상태를 정리한다. 삭제 버튼 이벤트는 박스 선택 이벤트로 전파되지 않는다.
+- 작성 중에도 영수증출력 박스를 관리할 수 있도록 포장·예약 목록만 비활성화한다.
+- TypeScript, 프로덕션 빌드, 변경 파일 ESLint, `git diff --check`를 통과했다. 실제 브라우저 검증은 수행하지 않았다.
+
+## TV DP1 QR 인증번호 표시 스타일 설정
+
+| 단계 | 목표 | 상태 |
+|---|---|---|
+| 1 | 기존 ADM 인증버튼 설정, system_settings 저장, TV 설정 조회와 DP1 오버레이 흐름 조사 | PASS |
+| 2 | 기존 설정 화면/API에 글자색·테두리색·두께 입력, 검증, 미리보기와 저장 추가 | PASS |
+| 3 | DP1 TV 설정 응답과 번호 오버레이에 저장 스타일을 적용하고 HOS·인증 흐름 유지 | PASS |
+| 4 | 설정 검증 테스트, QR 회귀 테스트, TypeScript, ESLint, diff 검사와 프로덕션 빌드 | PASS |
+
+기본값은 흰 글자, 검정 테두리, 기존 DP1 외곽선 두께에 맞춘 6px다. 기존 `system_settings`를 재사용하고 DB 스키마·운영 데이터는 변경하지 않는다. 테스트는 로컬 코드 검증으로 제한한다. 인증번호 발급·검증, HOS 표시, TV 광고 이미지와 배치, Git 커밋·푸시 및 NAS 배포는 변경하지 않는다.
+
+ADM에서 색상 선택기와 HEX 입력을 함께 제공하고, 테두리 두께는 0~16px 범위에서 조절·직접 입력한다. 미리보기와 기본값 복원은 저장 전 화면에서만 반영한다. 저장 설정은 기존 설정 API와 `system_settings`에 함께 기록하며, DP1은 기존 10초 주기 재생 설정 조회에서 새 색상과 두께를 반영한다. DP1 이외 화면의 응답과 HOS API는 변경하지 않았다.
+
+설정·DP1 표시 정책 테스트 12개, API 접근·QR 회귀 테스트 31개, TypeScript, 변경 파일 ESLint, `git diff --check`, 프로덕션 빌드가 통과했다. 빌드에는 기존 `menu-image-storage.ts` 동적 파일 추적 경고 2건이 남아 있다. 브라우저 자동화 도구가 없어 실제 ADM 저장과 TV 화면 검증은 하지 않았다. 변경 전 파일은 `.codex-backups/20261129-tv-dp1-qr-style-before.zip`, 검증 메모와 변경 후 파일은 `checkpoints/20261129-tv-dp1-qr-auth-style.md`와 `.codex-backups/20261129-tv-dp1-qr-style-after.zip`에 보관한다.
+
+## QR 주문 설정 1단계 — TDKADM 설정 저장
+
+| 단계 | 목표 | 상태 |
+|---|---|---|
+| 1 | 관리자 QR 메뉴, 인증버튼, 영업시간 저장 구조, 권한 및 인증 환경변수 영향 조사 | PASS |
+| 2 | 설정 모델·기본값·검증과 system_settings 원자 저장/조회 API 구현 | PASS |
+| 3 | QR 하위 메뉴와 조건별 주문시간·독립 인증 ON/OFF 화면 구현 | PASS |
+| 4 | 모델/API 및 TDK_POS_TEST 저장·복원, 기존 QR 회귀, TypeScript·ESLint·빌드 확인 | PASS |
+
+이번 단계에서는 QR 주문 또는 인증의 기존 요청 경로를 변경하지 않는다. 영업시간 값은 기존 설정을 중복 저장하지 않고, 2단계에서 읽어 판정할 수 있도록 운영 모드와 공통 설정 조회 함수를 준비한다. `TDK_QR_ORDER_AUTH_ENABLED` 사용 위치와 기존 흐름은 조사만 하며, 환경변수·운영 데이터·HOS 승인 정책을 바꾸지 않는다.
+
+기본 QR 설정값은 MANUAL, 수동 허용 ON, 11:00~21:00, 주문인증 ON이다. 기존 `system_settings`에 5개 행을 하나의 트랜잭션으로 저장한다. `TDK_POS_TEST` 저장·재조회 후 테스트 전 설정 복원을 확인했다. 설정·메뉴 테스트 9개, QR 회귀 테스트 169개, API 접근 테스트 31개, TypeScript, 변경 파일 ESLint, `git diff --check`, 프로덕션 빌드가 통과했다. 빌드에서 기존 `menu-image-storage.ts` 동적 파일 추적 경고 2건이 발생했다. 실제 브라우저 검증은 하지 않았다. 상세 결과와 복구 파일은 `checkpoints/20261129-qr-order-settings-stage-01.md`에 기록한다.
+
+## QR 주문 설정 2단계 — 주문 허용 및 TV 인증 연동
+
+| 단계 | 목표 | 상태 |
+|---|---|---|
+| 1 | 기존 설정, 영업시간 판정, 대표 주문자와 인증 경로 조사 | PASS |
+| 2 | 공통 주문 정책과 서버 접수·발급·검증 연동 | PASS |
+| 3 | 고객 메뉴·장바구니 상태 갱신과 기존 인증 화면 연동 | PASS |
+| 4 | 현재 정책 기준 개발 DB·HTTP·Chrome 회귀, 품질 검사 및 빌드 | PASS |
+
+수정 전 파일은 `.codex-backups/20261129-qr-order-settings-stage-02-before.zip`에 보관했다.
+
+1단계 설정 5개와 기존 영업시간 판정을 사용한다. 고객 주문 화면과 서버는 최신 정책을 읽는다. 인증 OFF에서도 대표 기기 선점과 HOS 승인을 적용한다. 개발 DB 복원과 Chrome 검증을 마쳤으며, 기존 다중 고객 스크립트의 실패와 별도 임시 행 정리 내역을 포함한 상세 결과는 `checkpoints/20261129-qr-order-settings-stage-02.md`에 기록했다.
+
+## QR 주문 설정 3단계 — 주문인증 최종 연동과 검증
+
+| 단계 | 목표 | 상태 |
+|---|---|---|
+| 1 | 설정·환경변수·TV·HOS·대표 정책 기존 연결 조사 | PASS |
+| 2 | 인증 전환 중 요청 보호, 미사용 인증 정리와 주문 재시도 보강 | PASS |
+| 3 | ADM 저장, 고객 브라우저, 개발 DB·TV·HOS 통합 검증 | PASS |
+| 4 | 품질 검사, 빌드와 체크포인트 | PASS |
+
+수정 전 소스는 `.codex-backups/20261129-qr-order-settings-stage-03-before.zip`에 보관했다.
+
+관리센터의 주문인증 사용 설정이 바뀌면 미사용 인증과 표시 중인 번호를 정리한다. 인증 발급·검증과 주문 접수는 변경 중인 설정을 DB에서 다시 확인한다. 같은 주문 요청의 동시 재시도는 기존 접수 결과를 반환한다. 개발 DB·Chrome 결과와 운영 장비에서 확인할 항목은 `checkpoints/20261129-qr-order-settings-stage-03.md`에 기록했다.

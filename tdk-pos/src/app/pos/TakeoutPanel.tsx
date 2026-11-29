@@ -9,6 +9,8 @@ import { displayPickupTime, formatTakeoutElapsed, formatTakeoutPhone, pickupAtAf
 import CustomerSelectDialog, { type SelectedCustomer } from "./CustomerSelectDialog";
 import PosSubHeader from "./PosSubHeader";
 import { POS_HEADER_ACTION_CLASS_NAME } from "./pos-header-action";
+import type { ReceiptDraft } from "./ReceiptDraftPanel";
+import { pendingCartTotal } from "@/lib/pos-pending-cart";
 
 export type TakeoutSession = {
   sessionId: number;
@@ -28,7 +30,13 @@ export type TakeoutSession = {
 
 const packageBorder = "#16A34A";
 
-export default function TakeoutPanel({ sessions, selectedId, onSelect, onCreated, onCancelled, onBlockingUiChange, onBusinessOpeningRequired }: {
+export default function TakeoutPanel({ sessions, selectedId, onSelect, onCreated, onCancelled, onBlockingUiChange, onBusinessOpeningRequired, receiptActive, receiptBlocked, receiptDrafts, selectedReceiptId, onStartReceipt, onSelectReceipt }: {
+  receiptActive: boolean;
+  receiptBlocked: boolean;
+  receiptDrafts: ReceiptDraft[];
+  selectedReceiptId: string | null;
+  onStartReceipt: () => void;
+  onSelectReceipt: (id: string) => void;
   sessions: TakeoutSession[];
   selectedId: number | null;
   onSelect: (session: TakeoutSession) => void;
@@ -251,15 +259,15 @@ export default function TakeoutPanel({ sessions, selectedId, onSelect, onCreated
 
   return <div className="flex min-h-0 flex-col overflow-hidden px-3 py-2">
     <div className="grid grid-cols-3 gap-2">
-      <button className="relative inline-flex min-h-11 items-center justify-center gap-1 rounded-xl border-2 bg-[#EAF8EF] px-2 text-sm font-bold text-[#166534] hover:bg-[#DDF3E5] active:bg-[#D2EDDC] disabled:opacity-50" style={{ borderColor: packageBorder }} disabled={busy} onClick={() => void createTakeout()} type="button">포장<span className="rounded-full bg-white/50 px-1.5 py-0.5 text-xs tabular-nums">{groupedSessions.length}</span></button>
+      <button className="relative inline-flex min-h-11 items-center justify-center gap-1 rounded-xl border-2 bg-[#EAF8EF] px-2 text-sm font-bold text-[#166534] hover:bg-[#DDF3E5] active:bg-[#D2EDDC] disabled:opacity-50" style={{ borderColor: packageBorder }} disabled={busy || receiptActive} onClick={() => void createTakeout()} type="button">포장<span className="rounded-full bg-white/50 px-1.5 py-0.5 text-xs tabular-nums">{groupedSessions.length}</span></button>
       <button aria-disabled="true" className="relative min-h-11 cursor-not-allowed rounded-xl border-2 bg-[#F1F4F2] px-2 text-sm font-bold text-[#7A8580]" style={{ borderColor: packageBorder }} disabled type="button">예약주문 준비중</button>
-      <button aria-disabled="true" className="relative min-h-11 cursor-not-allowed rounded-xl border-2 bg-[#F1F4F2] px-2 text-sm font-bold text-[#7A8580]" style={{ borderColor: packageBorder }} disabled type="button">배달 준비중</button>
+      <button aria-pressed={receiptActive} className="relative inline-flex min-h-11 w-full items-center justify-center rounded-xl border-2 bg-[#EAF8EF] px-2 text-sm font-bold text-[#166534] hover:bg-[#DDF3E5] active:bg-[#D2EDDC] aria-pressed:bg-[#D2EDDC] disabled:opacity-50" style={{ borderColor: packageBorder }} disabled={busy || receiptBlocked} onClick={onStartReceipt} type="button">영수증출력</button>
     </div>
     {error && !phoneOrderOpen && <p className="mt-2 rounded-lg bg-red-50 p-2 text-sm text-red-700" role="alert">{error}</p>}
     <div className="mt-2 grid min-h-0 flex-1 grid-cols-3 gap-2 overflow-hidden">
-      <div aria-label="포장 목록" className="h-full min-h-0 min-w-0 space-y-2 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50 p-1">{groupedSessions.map(renderSession)}</div>
-      <div aria-label="예약주문 준비중" className="flex h-full min-h-0 min-w-0 items-center justify-center overflow-y-auto rounded-lg border border-slate-200 bg-slate-50 p-1"><span aria-hidden="true" className="pos-display-copy select-none text-xl font-extrabold tracking-wide text-blue-700">TDK-POS</span></div>
-      <div aria-label="배달 준비중 목록" className="flex h-full min-h-0 min-w-0 items-center justify-center overflow-y-auto rounded-lg border border-slate-200 bg-slate-50 p-1"><span aria-hidden="true" className="pos-display-copy select-none text-xl font-extrabold tracking-wide text-blue-700">TDK-POS</span></div>
+      <div inert={receiptActive} aria-label="포장 목록" className="h-full min-h-0 min-w-0 space-y-2 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50 p-1">{groupedSessions.map(renderSession)}</div>
+      <div inert={receiptActive} aria-label="예약주문 준비중" className="flex h-full min-h-0 min-w-0 items-center justify-center overflow-y-auto rounded-lg border border-slate-200 bg-slate-50 p-1"><span aria-hidden="true" className="pos-display-copy select-none text-xl font-extrabold tracking-wide text-blue-700">TDK-POS</span></div>
+      <div aria-label="영수증출력 작성 목록" className="h-full min-h-0 min-w-0 space-y-2 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50 p-1">{receiptDrafts.map(draft => <article aria-label={`영수증 작성 ${formatPosTime(draft.createdAt)}`} className={`touch-manipulation select-none rounded-xl border p-2 focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-green-600 ${selectedReceiptId === draft.id ? "border-green-600 bg-green-50" : "border-slate-200 bg-white"}`} key={draft.id}><button aria-pressed={selectedReceiptId === draft.id} className="block w-full text-left" onClick={() => onSelectReceipt(draft.id)} type="button"><span className="flex items-center justify-between gap-1 text-sm font-bold text-slate-800"><time dateTime={draft.createdAt.toISOString()}>{formatPosTime(draft.createdAt)}</time><span>{draft.items.length ? `품목 ${draft.items.length}개` : "품목 없음"}</span></span><span className="mt-1.5 block min-h-9 border-t border-slate-200/70 pt-1 text-sm font-extrabold text-slate-800">{pendingCartTotal(draft.items).toLocaleString("ko-KR")}원</span></button><button aria-label={`${formatPosTime(draft.createdAt)} 영수증 작성 삭제`} className="mt-1 min-h-8 rounded-md px-2 text-xs font-semibold text-slate-500 hover:bg-red-50 hover:text-red-700" onClick={() => onSelectReceipt(draft.id + ":delete")} type="button">삭제</button></article>)}</div>
     </div>
     {cancelTarget && <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/40 p-4"><section aria-describedby="takeout-cancel-description" aria-labelledby="takeout-cancel-title" aria-modal="true" className="w-full max-w-[420px] overflow-hidden rounded-2xl bg-white shadow-2xl" role="alertdialog"><PosSubHeader backLabel="포장취소 확인 닫기" disabled={busy} level={1} onBack={closeCancelDialog} title="포장취소 확인" titleId="takeout-cancel-title" /><div className="px-7 py-7"><p className="pos-modal-copy text-center text-lg font-bold text-slate-800" id="takeout-cancel-description">포장 {formatPosTime(cancelTarget.orderCreatedAt ?? cancelTarget.openedAt)}를 취소하시겠습니까?<br />주문된 메뉴도 함께 취소됩니다.</p><div className="mt-8 grid grid-cols-2 gap-3"><button className="pos-modal-action min-h-14 rounded-xl border border-slate-300 text-lg font-bold text-slate-700 disabled:opacity-40" disabled={busy} onClick={closeCancelDialog} type="button">닫기</button><button className="pos-modal-action min-h-14 rounded-xl bg-red-600 text-lg font-extrabold text-white disabled:opacity-40" disabled={busy} onClick={() => void cancel()} type="button">{busy ? "취소 중..." : "포장취소"}</button></div></div></section></div>}
     {phoneOrderOpen && phoneOrderTime && <div className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/45 p-4">

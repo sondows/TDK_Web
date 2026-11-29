@@ -4,7 +4,10 @@ import { pool } from "@/db";
 import { enrichQrCatalog, qrWaitCartTotal, validateQrWaitCart } from "@/lib/qr-wait-order-data";
 import { loadQrMenuCatalog } from "@/lib/qr-menu-catalog";
 import { isSameOriginQrRequest } from "@/lib/qr-visit-session";
-import { getQrOrderAuthApiError, resolveQrOrderRequest } from "@/lib/qr-order-auth";
+import { resolveQrOrderRequest } from "@/lib/qr-order-auth";
+import { getQrOrderingStatus, qrOrderAuthChangedResponse, qrOrderingError } from "@/lib/qr-ordering";
+import { qrOrderAuthModeLock, qrOrderAuthModeMatches } from "@/lib/qr-order-settings";
+import { QR_OTHER_REPRESENTATIVE_MESSAGE } from "@/lib/qr-table-order-claim-policy";
 import { QR_ORDER_AUTH_ATTEMPT_TTL_MS, QR_ORDER_AUTH_MAX_FAILURES, QR_ORDER_AUTH_MAX_NEW_ATTEMPTS_PER_SESSION,
   QR_ORDER_AUTH_MAX_NEW_ATTEMPTS_PER_TABLE, QR_ORDER_AUTH_RATE_WINDOW_MS,
   qrOrderAuthCartFingerprint } from "@/lib/qr-order-auth-attempt-policy";
@@ -22,23 +25,22 @@ function attemptResponse(row: RowDataPacket, duplicate: boolean) {
 }
 
 export async function GET(request: Request) {
-  const unavailable = await getQrOrderAuthApiError();
-  if (unavailable) return unavailable;
-  const member = await resolveQrOrderRequest(request);
-  if (!member) return Response.json({ success: false }, { status: 401, headers });
   try {
+    const member = await resolveQrOrderRequest(request);
+    if (!member) return Response.json({ success: false }, { status: 401, headers });
+    const policy = await getQrOrderingStatus();
+    const status = (representativeState: string) => Response.json({ success: true, ...policy, representativeState }, { headers });
+    if (!policy.availability.allowed || policy.authUnavailable) return status("UNKNOWN");
     const [claims] = await pool.query<RowDataPacket[]>(`SELECT state,representative_qr_session_id AS representativeQrSessionId,
       table_session_id AS tableSessionId FROM qr_table_order_claims WHERE table_id=?`, [member.tableId]);
     const claim = claims[0];
-    if (!claim) return Response.json({ success: true, representativeState: "NO_REPRESENTATIVE" }, { headers });
+    if (!claim) return status("NO_REPRESENTATIVE");
     const own = Number(claim.representativeQrSessionId) === member.qrSessionId;
-    if (claim.state === "PENDING") return Response.json({ success: true,
-      representativeState: own ? "OWN_PENDING" : "OTHER_PENDING" }, { headers });
+    if (claim.state === "PENDING") return status(own ? "OWN_PENDING" : "OTHER_PENDING");
     const [sessions] = await pool.query<RowDataPacket[]>(`SELECT session_id AS sessionId FROM table_sessions
       WHERE session_id=? AND table_id=? AND status='OPEN' AND session_kind='DINE_IN'`, [claim.tableSessionId, member.tableId]);
-    if (!sessions.length) return Response.json({ success: true, representativeState: "STALE" }, { headers });
-    return Response.json({ success: true, representativeState: own && Number(member.sessionId) === Number(claim.tableSessionId)
-      ? "OWN_CONFIRMED" : "OTHER_CONFIRMED" }, { headers });
+    if (!sessions.length) return status("STALE");
+    return status(own && Number(member.sessionId) === Number(claim.tableSessionId) ? "OWN_CONFIRMED" : "OTHER_CONFIRMED");
   } catch (error) {
     console.error("QR representative status failed", error);
     return Response.json({ success: false }, { status: 503, headers });
@@ -47,10 +49,6 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   if (!isSameOriginQrRequest(request)) return Response.json({ success: false }, { status: 403, headers });
-  const unavailable = await getQrOrderAuthApiError();
-  if (unavailable) return unavailable;
-  const member = await resolveQrOrderRequest(request);
-  if (!member) return Response.json({ success: false, message: "테이블 QR 인증이 만료되었습니다. QR을 다시 스캔해 주세요." }, { status: 401, headers });
   const body = await request.json().catch(() => null) as { requestId?: unknown; cart?: unknown } | null;
   if (!body || typeof body.requestId !== "string" || !uuidPattern.test(body.requestId) || !Array.isArray(body.cart)) {
     return Response.json({ success: false, message: "인증 요청 정보가 올바르지 않습니다." }, { status: 400, headers });
@@ -58,13 +56,22 @@ export async function POST(request: Request) {
 
   let connection: PoolConnection | null = null;
   try {
+    const member = await resolveQrOrderRequest(request);
+    if (!member) return Response.json({ success: false, message: "테이블 QR 인증이 만료되었습니다. QR을 다시 스캔해 주세요." }, { status: 401, headers });
     const catalog = enrichQrCatalog(await loadQrMenuCatalog());
     const lines = validateQrWaitCart(body.cart, catalog);
     if (!lines?.length || qrWaitCartTotal(lines) < 0) return Response.json({ success: false, message: "장바구니 메뉴를 확인해 주세요." }, { status: 400, headers });
     const cartFingerprint = qrOrderAuthCartFingerprint(lines.map(({ line }) => ({ menuId: line.menuId, qty: line.qty,
       options: line.options.map(option => ({ modifierOptionId: option.modifierOptionId, qty: option.qty })) })));
+    const policyError = qrOrderingError(await getQrOrderingStatus(), true);
+    if (policyError) return policyError;
     connection = await pool.getConnection();
     await connection.beginTransaction();
+    const [mode] = await connection.query<RowDataPacket[]>(qrOrderAuthModeLock.query, qrOrderAuthModeLock.params);
+    if (!qrOrderAuthModeMatches(mode, true)) {
+      await connection.rollback();
+      return qrOrderAuthChangedResponse();
+    }
     const [tableRows] = await connection.query<RowDataPacket[]>("SELECT table_id AS tableId FROM dining_tables WHERE table_id=? AND is_active=1 FOR UPDATE", [member.tableId]);
     const table = tableRows[0];
     if (!table) { await connection.rollback(); return Response.json({ success: false, message: "테이블 QR 세션을 확인할 수 없습니다." }, { status: 409, headers }); }
@@ -98,7 +105,7 @@ export async function POST(request: Request) {
       await connection.rollback();
       return Response.json({ success: false, code: "REPRESENTATIVE_EXISTS", message:
         Number(claims[0].representativeQrSessionId) === member.qrSessionId && claims[0].state === "PENDING"
-          ? "주문 승인 대기 중입니다." : "현재 이 테이블의 주문은 대표 고객이 진행하고 있습니다." }, { status: 409, headers });
+          ? "주문 승인 대기 중입니다." : QR_OTHER_REPRESENTATIVE_MESSAGE }, { status: 409, headers });
     }
     const [noticeRows] = await connection.query<RowDataPacket[]>("SELECT is_active AS isActive FROM tv_business_notice WHERE notice_id=1 FOR UPDATE");
     if (Number(noticeRows[0]?.isActive ?? 0) === 1) {
@@ -170,8 +177,6 @@ export async function POST(request: Request) {
 
 export async function DELETE(request: Request) {
   if (!isSameOriginQrRequest(request)) return Response.json({ success: false }, { status: 403, headers });
-  const unavailable = await getQrOrderAuthApiError();
-  if (unavailable) return unavailable;
   const member = await resolveQrOrderRequest(request);
   if (!member) return Response.json({ success: false }, { status: 401, headers });
   const body = await request.json().catch(() => null) as { attemptId?: unknown } | null;

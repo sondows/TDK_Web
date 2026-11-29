@@ -87,3 +87,13 @@ export type SaleDetailResponse = {
   sale?: SaleDetail;
   message?: string;
 };
+
+export function hasApprovedCardPayment(checkoutStatus: string, displayStatus: SaleDisplayStatus, payments: readonly {
+  methodCode: string;
+  status: string;
+  approvalNo: string | null;
+}[]) {
+  const approvedCards = payments.filter(payment => payment.methodCode === "CARD" && payment.status === "APPROVED");
+  return checkoutStatus === "PAID" && displayStatus === "COMPLETED" &&
+    approvedCards.length > 0 && approvedCards.every(payment => Boolean(payment.approvalNo?.trim()));
+}

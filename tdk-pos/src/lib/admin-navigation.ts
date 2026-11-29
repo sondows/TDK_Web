@@ -37,6 +37,7 @@ export const adminNavigation: NavigationItem[] = [
     children: [
       { label: "타이틀설정", href: "/tdkadm/qr/title" },
       { label: "안내문", href: "/tdkadm/qr/notices" },
+      { label: "QR 주문 설정", href: "/tdkadm/qr/order-settings" },
       { label: "QR 발행·관리", href: "/tdkadm/qr-codes" },
       fanManagementLink,
         { label: "인증버튼", href: "/tdkadm/qr/auth-guide" },
