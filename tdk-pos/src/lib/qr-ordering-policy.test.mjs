@@ -22,6 +22,24 @@ test("manual OFF is distinct from missing defaults and malformed stored values",
   assert.equal(inspectStoredQrOrderSettings(new Map([[QR_ORDER_START_TIME_KEY, "21:00"]])).invalid, true);
 });
 
+test("manual ON and OFF use the switch at every Seoul time, including break and closure", () => {
+  const weekly = Array.from({ length: 7 }, () => hours("11:00", "21:00", "14:00", "17:00"));
+  const schedule = { weekly, specialHours: [], closedDates: [{ startDate: "2026-12-01", endDate: "2026-12-01" }],
+    holidayRules: [], todayOverride: null };
+  for (const date of ["2026-11-30", "2026-12-01"]) {
+    for (const time of ["07:11", "10:59", "11:00", "14:30", "16:00", "17:30", "21:00", "23:30"]) {
+      for (const manualEnabled of [true, false]) {
+        const result = evaluate({ manualEnabled }, `${date}T${time}`, schedule);
+        assert.equal(result.allowed, manualEnabled);
+        assert.equal(result.reason, manualEnabled ? null : "MANUAL_DISABLED");
+      }
+    }
+  }
+  assert.equal(evaluate({ timeMode: "BUSINESS_HOURS" }, "2026-11-30T07:11", schedule).allowed, false);
+  assert.equal(evaluate({ timeMode: "SCHEDULED", startTime: "07:00", endTime: "09:00" },
+    "2026-11-30T07:11", schedule).allowed, true);
+});
+
 test("scheduled hours include the start, exclude the end, and return the next Seoul boundary", () => {
   const scheduled = { timeMode: "SCHEDULED", startTime: "11:00", endTime: "21:00" };
   for (const [time, allowed, next] of [
@@ -37,7 +55,8 @@ test("scheduled hours include the start, exclude the end, and return the next Se
 
 test("scheduled overnight follows the local date across month boundaries", () => {
   const scheduled = { timeMode: "SCHEDULED", startTime: "18:00", endTime: "02:00" };
-  for (const date of ["2026-11-30T18:00", "2026-12-01T01:59"]) {
+  assert.equal(evaluate(scheduled, "2026-11-30T17:59").allowed, false);
+  for (const date of ["2026-11-30T18:00", "2026-11-30T23:59", "2026-12-01T00:30", "2026-12-01T01:59"]) {
     const result = evaluate(scheduled, date);
     assert.equal(result.allowed, true);
     assert.equal(result.nextChangeAt, kst("2026-12-01T02:00").toISOString());

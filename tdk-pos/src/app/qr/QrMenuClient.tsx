@@ -33,6 +33,8 @@ const copy: Record<QrLocale, Record<string, string>> = {
   ja: { title: "メニュー", cart: "カート", count: "点", empty: "カートは空です。", add: "カートに入れる", close: "閉じる", qty: "数量", total: "注文金額", remove: "削除", required: "必須", optional: "任意", none: "選択しない", loading: "メニューを読み込み中…", error: "メニューを読み込めませんでした。", networkError: "ネットワーク接続を確認してください。", invalidError: "メニューサーバーの応答を確認できません。", retry: "再試行", noMenus: "このカテゴリにメニューはありません。", noImage: "料理写真", optionPrice: "追加", language: "言語" },
 };
 const QR_WAIT_ORDER_ID_KEY = "tdkon:qr-wait-order-id:v1";
+const QR_SESSION_INVALID_MESSAGE = "테이블 QR 세션을 확인할 수 없습니다. QR을 다시 스캔해 주세요.";
+const QR_STALE_CLAIM_MESSAGE = "테이블의 주문 기기 상태를 확인할 수 없습니다. 직원에게 문의해 주세요.";
 const qrAuthClockNow = () => Date.now();
 type QrAuthAttemptUi = { attemptId: string; requestId: string; state: string; requestExpiresAtMs: number; codeExpiresAtMs: number | null; serverNowMs: number; expiresAtLocalMs: number; verified: boolean };
 type WaitOrder = { waitOrderId: number; publicReference: string; status: string; version: number; estimatedTotal: string; items: Array<{ menuId: number; itemName: string; quantity: number; options: QrCartLine["options"] }> };
@@ -158,7 +160,7 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
   const statusRefreshVersion = useRef(0);
   const orderingMessage = orderingStatus?.authUnavailable
     ? "QR 주문 인증을 사용할 수 없습니다. 직원에게 문의해 주세요."
-    : orderingStatus?.availability.message;
+    : tableOrderMode && cartTableId === null ? QR_SESSION_INVALID_MESSAGE : orderingStatus?.availability.message;
   const [waitError, setWaitError] = useState("");
   const [editingWaitOrder, setEditingWaitOrder] = useState<{ id: number; version: number } | null>(null);
   const [titleData] = useState(initialTitleData);
@@ -1055,6 +1057,7 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
     const version = ++statusRefreshVersion.current;
     try {
       const response = await fetch("/api/qr/order-auth", { cache: "no-store", credentials: "same-origin", signal });
+      if (response.status === 401) throw new Error(QR_SESSION_INVALID_MESSAGE);
       const result = await readJsonResponse(response, response.url, "API request") as
         QrOrderingStatus & { success?: boolean; representativeState?: string };
       if (!response.ok || !result.success || !result.availability || !result.representativeState) throw new Error("QR 주문 상태를 확인하지 못했습니다.");
@@ -1072,9 +1075,11 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
         }
       }
       return { ...result, representativeState: result.representativeState };
-    } catch {
+    } catch (error) {
       if (!signal?.aborted && version === statusRefreshVersion.current) {
-        setOrderingStatus({ availability: QR_ORDERING_UNAVAILABLE, authEnabled: true, authUnavailable: false });
+        const availability = error instanceof Error && error.message === QR_SESSION_INVALID_MESSAGE
+          ? { ...QR_ORDERING_UNAVAILABLE, message: QR_SESSION_INVALID_MESSAGE } : QR_ORDERING_UNAVAILABLE;
+        setOrderingStatus({ availability, authEnabled: true, authUnavailable: false });
         setRepresentativeState("UNKNOWN");
       }
       return null;
@@ -1093,6 +1098,7 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
       if (!current.availability.allowed) throw new Error(current.availability.message ?? "현재 QR 주문을 이용할 수 없습니다.");
       if (current.authUnavailable) throw new Error("QR 주문 인증을 사용할 수 없습니다. 직원에게 문의해 주세요.");
       const currentRepresentativeState = current.representativeState;
+      if (currentRepresentativeState === "STALE") throw new Error(QR_STALE_CLAIM_MESSAGE);
       if (currentRepresentativeState !== "NO_REPRESENTATIVE" && currentRepresentativeState !== "OWN_CONFIRMED") {
         throw new Error(currentRepresentativeState === "OWN_PENDING" ? "주문 승인 대기 중입니다." : QR_OTHER_REPRESENTATIVE_MESSAGE);
       }
@@ -1547,11 +1553,12 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
           {tableOrderMode && <>
             {orderingMessage && <p className="mt-3 text-sm font-semibold text-red-600" role="alert">{orderingMessage}</p>}
             {representativeState === "OWN_PENDING" && <p className="mt-3 text-sm font-semibold text-slate-700" role="status">주문 승인 대기 중</p>}
+            {representativeState === "STALE" && <p className="mt-3 text-sm font-semibold text-red-600" role="alert">{QR_STALE_CLAIM_MESSAGE}</p>}
             {waitError && <p className="mt-3 text-sm font-semibold text-red-600" role="alert">{waitError}</p>}
             {cart.length > 0 && ["OTHER_PENDING", "OTHER_CONFIRMED"].includes(representativeState) &&
               <p className="mt-3 text-sm font-medium leading-5 text-slate-600" role="status">{QR_OTHER_REPRESENTATIVE_MESSAGE}</p>}
             <button className="mt-3 min-h-12 w-full rounded-xl bg-blue-600 font-extrabold text-white disabled:opacity-50"
-              disabled={!cart.length || tableOrderBusy || !orderingStatus?.availability.allowed || orderingStatus.authUnavailable ||
+              disabled={!cart.length || tableOrderBusy || cartTableId === null || !orderingStatus?.availability.allowed || orderingStatus.authUnavailable ||
                 ["OWN_PENDING", "OTHER_PENDING", "OTHER_CONFIRMED", "STALE"].includes(representativeState)}
               onClick={() => void submitTableOrder()} type="button">{tableOrderBusy ? "처리 중..." : "주문 전송"}</button>
           </>}

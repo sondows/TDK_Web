@@ -7,6 +7,7 @@ import { getPosLoginMode } from "@/lib/pos-login-mode";
 import { isValidEmployeePin } from "@/lib/pin";
 import { syncRiceOrderItemStock } from "@/lib/rice-stock";
 import { cancelOrphanedUnpaidCheckouts } from "@/lib/orphan-checkout-cancellation";
+import { finishQrOrderAuthorizationForClosedVisits } from "@/lib/qr-table-order-claims";
 
 const reasons = new Set(["고객 요청", "주문 실수", "조리 불량", "서비스", "에러", "기타"]);
 const cents = (value: string) => Math.round(Number(value) * 100);
@@ -136,6 +137,7 @@ export async function POST(request: Request) {
       const customerSessions = tableIds.length ? or(inArray(qrSessions.sessionId, sessionIds), inArray(qrSessions.tableId, tableIds)) : inArray(qrSessions.sessionId, sessionIds);
       await tx.update(qrSessions).set({ status: "CLOSED", closedAt: new Date() }).where(and(customerSessions, eq(qrSessions.status, "ACTIVE")));
       await tx.update(qrSessionInvites).set({ revokedAt: new Date() }).where(and(inArray(qrSessionInvites.sessionId, sessionIds), isNull(qrSessionInvites.revokedAt)));
+      await finishQrOrderAuthorizationForClosedVisits(tx, sessionIds, tableIds, qrSessionIds);
       await cancelOrphanedUnpaidCheckouts(tx, sessionIds);
 
       return { tableNos: sessions.map(session => session.tableNo).sort((a, b) => a.localeCompare(b, "ko", { numeric: true })) };

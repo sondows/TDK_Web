@@ -13,8 +13,8 @@ async function waitFor(read, description) {
   throw new Error(`Browser timed out: ${description}`);
 }
 
-export async function verifyQrOrderingInBrowser({ chrome, base, cookie, menuName, setManualEnabled,
-  setAuthEnabled, getCode, expireCode, rejectPending }) {
+export async function verifyQrOrderingInBrowser({ chrome, base, cookie, menuNames, setManualEnabled,
+  setAuthEnabled, setBusinessHours, setScheduledHours, getCode, expireCode, rejectPending }) {
   const backupDir = join(process.cwd(), ".codex-backups");
   const profile = await mkdtemp(join(backupDir, "qr-browser-"));
   const browser = spawn(chrome, ["--headless", "--remote-debugging-port=0", `--user-data-dir=${profile}`,
@@ -71,16 +71,23 @@ export async function verifyQrOrderingInBrowser({ chrome, base, cookie, menuName
         };
       })();
     ` });
-    const addButton = `Array.from(document.querySelectorAll("button")).find(b => b.getAttribute("aria-label") === ${JSON.stringify(menuName + " 장바구니에 담기")})`;
     const cart = '[data-qr-cart-sheet]';
     const openCart = async () => {
       await send("Page.navigate", { url: new URL("/qrorder/order", base).href });
-      await waitFor(() => evaluate(`(() => { const b = ${addButton}; if (!b || b.disabled) return false; b.click(); return true; })()`), "add menu item");
+      for (const [index, name] of menuNames.entries()) {
+        const label = JSON.stringify(name + " 장바구니에 담기");
+        await waitFor(() => evaluate(`(() => {
+          const b = Array.from(document.querySelectorAll("button")).find(button => button.getAttribute("aria-label") === ${label});
+          if (!b || b.disabled) return false;
+          b.click(); return true;
+        })()`), `add menu item ${index + 1}`);
+        await waitFor(() => evaluate(`!!document.querySelector('${cart} [aria-label="${index + 1}개"]')`), "cart item count");
+      }
       await waitFor(() => evaluate(`(() => {
         const b = document.querySelector('${cart} button[aria-expanded]');
-        if (!b?.querySelector('[aria-label="1개"]')) return false;
+        if (!b?.querySelector('[aria-label="2개"]')) return false;
         b.click(); return true;
-      })()`), "open cart with one item");
+      })()`), "open cart with two items");
     };
     const submit = 'Array.from(document.querySelectorAll("button")).find(b => b.textContent.trim() === "주문 전송")';
     const modal = 'document.querySelector("#qr-order-auth-title")';
@@ -90,9 +97,17 @@ export async function verifyQrOrderingInBrowser({ chrome, base, cookie, menuName
     await waitFor(() => evaluate(`(${submit})?.disabled === false`), "order available");
     await setManualEnabled(false);
     await waitFor(() => evaluate(`(${submit})?.disabled === true && document.body.innerText.includes("현재 QR 주문을 이용할 수 없습니다.")`), "order closed in the open page");
-    assert.equal(await evaluate(`!!document.querySelector('${cart} [aria-label="1개"]')`), true);
+    assert.equal(await evaluate(`!!document.querySelector('${cart} [aria-label="2개"]')`), true);
     await setManualEnabled(true);
     await waitFor(() => evaluate(`(${submit})?.disabled === false`), "order reopened without reload");
+    await setBusinessHours();
+    await waitFor(() => evaluate(`(${submit})?.disabled === true && document.body.innerText.includes("현재 QR 주문 가능 시간이 아닙니다.")`),
+      "business-hours mode observes the test closure");
+    await setScheduledHours();
+    await evaluate('document.dispatchEvent(new Event("visibilitychange"))');
+    await waitFor(() => evaluate(`(${submit})?.disabled === false`), "visibility refresh applies only the scheduled policy");
+    await setManualEnabled(true);
+    assert.equal(await evaluate(`!!document.querySelector('${cart} [aria-label="2개"]')`), true);
     await evaluate(`(${submit}).click()`);
     try {
       await waitFor(readyForDigits, "TV auth dialog and enabled keypad after simulated storage quota failure");
@@ -107,7 +122,7 @@ export async function verifyQrOrderingInBrowser({ chrome, base, cookie, menuName
     }
     await setAuthEnabled(false);
     await waitFor(() => evaluate(`!${modal} && (${submit})?.disabled === false`), "open dialog closes on auth OFF");
-    assert.equal(await evaluate(`!!document.querySelector('${cart} [aria-label="1개"]')`), true);
+    assert.equal(await evaluate(`!!document.querySelector('${cart} [aria-label="2개"]')`), true);
     const issuedBeforeDirectOrder = issueRequests;
     await evaluate(`(${submit}).click()`);
     await waitFor(() => evaluate('location.pathname === "/qrorder"'), "direct auth OFF order submitted");

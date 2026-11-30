@@ -184,12 +184,8 @@ export default function SalesReportClient() {
       if (key === "duration") return row.durationMinutes;
       return row.tableGuestAverage;
     });
-    // Today is still accumulating. Keep its partial row visible, but after the newest completed day.
-    if (view === "daily" && reportSort.key === "period" && reportSort.direction === "desc") {
-      return [...rows.filter(row => row.date !== today), ...rows.filter(row => row.date === today)];
-    }
     return rows;
-  }, [report?.rows, reportSort, view, today]);
+  }, [report?.rows, reportSort]);
   const columnWidths: Record<ReportColumn, number> = {
     ...COLUMN_WIDTHS,
     ...(view === "monthly" ? { period: 130 } : {}),

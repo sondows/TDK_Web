@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { drizzle } from "drizzle-orm/mysql2";
 import type { PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import { pool } from "@/db";
 import { enrichQrCatalog, qrWaitCartTotal, validateQrWaitCart } from "@/lib/qr-wait-order-data";
@@ -8,6 +9,7 @@ import { resolveQrOrderRequest } from "@/lib/qr-order-auth";
 import { getQrOrderingStatus, qrOrderAuthChangedResponse, qrOrderingError } from "@/lib/qr-ordering";
 import { qrOrderAuthModeLock, qrOrderAuthModeMatches } from "@/lib/qr-order-settings";
 import { QR_OTHER_REPRESENTATIVE_MESSAGE } from "@/lib/qr-table-order-claim-policy";
+import { getCurrentQrTableOrderClaim, readQrTableOrderClaimStatus } from "@/lib/qr-table-order-claims";
 import { QR_ORDER_AUTH_ATTEMPT_TTL_MS, QR_ORDER_AUTH_MAX_FAILURES, QR_ORDER_AUTH_MAX_NEW_ATTEMPTS_PER_SESSION,
   QR_ORDER_AUTH_MAX_NEW_ATTEMPTS_PER_TABLE, QR_ORDER_AUTH_RATE_WINDOW_MS,
   qrOrderAuthCartFingerprint } from "@/lib/qr-order-auth-attempt-policy";
@@ -31,15 +33,11 @@ export async function GET(request: Request) {
     const policy = await getQrOrderingStatus();
     const status = (representativeState: string) => Response.json({ success: true, ...policy, representativeState }, { headers });
     if (!policy.availability.allowed || policy.authUnavailable) return status("UNKNOWN");
-    const [claims] = await pool.query<RowDataPacket[]>(`SELECT state,representative_qr_session_id AS representativeQrSessionId,
-      table_session_id AS tableSessionId FROM qr_table_order_claims WHERE table_id=?`, [member.tableId]);
-    const claim = claims[0];
+    const claim = await readQrTableOrderClaimStatus(member.tableId);
     if (!claim) return status("NO_REPRESENTATIVE");
     const own = Number(claim.representativeQrSessionId) === member.qrSessionId;
     if (claim.state === "PENDING") return status(own ? "OWN_PENDING" : "OTHER_PENDING");
-    const [sessions] = await pool.query<RowDataPacket[]>(`SELECT session_id AS sessionId FROM table_sessions
-      WHERE session_id=? AND table_id=? AND status='OPEN' AND session_kind='DINE_IN'`, [claim.tableSessionId, member.tableId]);
-    if (!sessions.length) return status("STALE");
+    if (claim.visitStatus !== "OPEN") return status("STALE");
     return status(own && Number(member.sessionId) === Number(claim.tableSessionId) ? "OWN_CONFIRMED" : "OTHER_CONFIRMED");
   } catch (error) {
     console.error("QR representative status failed", error);
@@ -99,12 +97,11 @@ export async function POST(request: Request) {
       INNER JOIN qr_codes code ON code.qr_code_id=link.qr_code_id
       WHERE link.table_id=? AND code.status='IN_USE' AND code.target_type='TABLE_ORDER' LIMIT 1`, [member.tableId]);
     if (!qrRows.length) { await connection.rollback(); return Response.json({ success: false, message: "현재 사용할 수 있는 테이블 QR이 없습니다." }, { status: 409, headers }); }
-    const [claims] = await connection.query<RowDataPacket[]>(`SELECT state,representative_qr_session_id AS representativeQrSessionId
-      FROM qr_table_order_claims WHERE table_id=?`, [member.tableId]);
-    if (claims.length) {
+    const claim = await getCurrentQrTableOrderClaim(drizzle({ client: connection }), member.tableId);
+    if (claim) {
       await connection.rollback();
       return Response.json({ success: false, code: "REPRESENTATIVE_EXISTS", message:
-        Number(claims[0].representativeQrSessionId) === member.qrSessionId && claims[0].state === "PENDING"
+        Number(claim.representativeQrSessionId) === member.qrSessionId && claim.state === "PENDING"
           ? "주문 승인 대기 중입니다." : QR_OTHER_REPRESENTATIVE_MESSAGE }, { status: 409, headers });
     }
     const [noticeRows] = await connection.query<RowDataPacket[]>("SELECT is_active AS isActive FROM tv_business_notice WHERE notice_id=1 FOR UPDATE");

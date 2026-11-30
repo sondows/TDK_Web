@@ -9,7 +9,7 @@ import { QR_ORDER_AUTH_ENABLED_KEY } from "@/lib/qr-order-settings-model";
 import { qrOrderAuthModeMatches } from "@/lib/qr-order-settings";
 import { QR_OTHER_REPRESENTATIVE_MESSAGE } from "@/lib/qr-table-order-claim-policy";
 import { qrOrderAuthCartFingerprint } from "@/lib/qr-order-auth-attempt-policy";
-import { createQrTableOrderClaim, getQrTableOrderClaim } from "@/lib/qr-table-order-claims";
+import { createQrTableOrderClaim, getCurrentQrTableOrderClaim } from "@/lib/qr-table-order-claims";
 import { enrichQrCatalog, qrWaitCartTotal, validateQrWaitCart } from "@/lib/qr-wait-order-data";
 import { loadQrMenuCatalog } from "@/lib/qr-menu-catalog";
 import { isQrCookingProgressMenu } from "@/lib/qr-cooking-progress";
@@ -72,7 +72,7 @@ export async function POST(request: Request) {
         .where(and(eq(qrTableLinks.tableId, tableId), eq(qrCodes.status, "IN_USE"), eq(qrCodes.targetType, "TABLE_ORDER"))).limit(1);
       if (!activeQr) return { kind: "QR_INVALID" as const };
       if (openSessions.length > 1) return { kind: "SESSION_CONFLICT" as const };
-      const claim = await getQrTableOrderClaim(tx, tableId);
+      const claim = await getCurrentQrTableOrderClaim(tx, tableId);
       if (claim) {
         if (Number(claim.representativeQrSessionId) !== member.qrSessionId) return { kind: "OTHER_REPRESENTATIVE" as const };
         if (claim.state !== "CONFIRMED") return { kind: "APPROVAL_PENDING" as const };

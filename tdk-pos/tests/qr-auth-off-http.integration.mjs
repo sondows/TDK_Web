@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomInt, randomUUID, scryptSync } from "node:crypto";
 import dotenv from "dotenv";
 import mysql from "mysql2/promise";
 import { verifyQrOrderingInBrowser } from "./qr-ordering-browser.integration.mjs";
@@ -13,7 +13,8 @@ const db = await mysql.createConnection({ host: process.env.DB_HOST, port: Numbe
 const tag = randomBytes(7).toString("hex");
 const alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 const identifier = Array.from(randomBytes(16), byte => alphabet[byte % alphabet.length]).join("");
-const fixture = { table: null, code: null, visit: null, trust: null, staffSession: null, hosTrust: null, hosStaffSession: null,
+const fixture = { table: null, code: null, visit: null, priorVisit: null, cancelledVisit: null, cancellingStaff: null,
+  trust: null, staffSession: null, hosTrust: null, hosStaffSession: null,
   adminTrust: null, adminStaffSession: null };
 const one = async (sql, args = []) => (await db.execute(sql, args))[0][0] ?? null;
 const savedSettings = new Map();
@@ -82,12 +83,16 @@ async function cleanup() {
       await db.execute("DELETE FROM qr_orders WHERE qr_order_id=?", [order.qr_order_id]);
       if (order.accepted_order_id) {
         await db.execute("DELETE FROM order_item_options WHERE order_item_id IN (SELECT order_item_id FROM order_items WHERE order_id=?)", [order.accepted_order_id]);
+        await db.execute("DELETE FROM order_item_cancellations WHERE order_item_id IN (SELECT order_item_id FROM order_items WHERE order_id=?)", [order.accepted_order_id]);
         await db.execute("DELETE FROM order_items WHERE order_id=?", [order.accepted_order_id]);
         await db.execute("DELETE FROM orders WHERE order_id=?", [order.accepted_order_id]);
       }
     }
     await db.execute("DELETE FROM qr_sessions WHERE table_id=?", [fixture.table]);
-    if (fixture.visit !== null) await db.execute("DELETE FROM table_sessions WHERE session_id=? AND table_id=?", [fixture.visit, fixture.table]);
+    for (const id of [fixture.visit, fixture.priorVisit, fixture.cancelledVisit]) {
+      if (id !== null) await db.execute("DELETE FROM table_sessions WHERE session_id=? AND table_id=?", [id, fixture.table]);
+    }
+    if (fixture.cancellingStaff !== null) await db.execute("DELETE FROM staff WHERE staff_id=?", [fixture.cancellingStaff]);
     for (const id of [fixture.staffSession, fixture.hosStaffSession, fixture.adminStaffSession]) if (id !== null) await db.execute("DELETE FROM staff_sessions WHERE staff_session_id=?", [id]);
     for (const id of [fixture.trust, fixture.hosTrust, fixture.adminTrust]) if (id !== null) await db.execute("DELETE FROM program_trust_tokens WHERE token_id=?", [id]);
     if (fixture.code !== null) {
@@ -128,8 +133,9 @@ try {
   assert.equal(before.body.canViewCurrentVisitOrders, true);
   assert.equal(before.body.posOrders.length, 0);
   const catalog = (await call("/api/qr/menu-catalog")).body;
-  const menu = catalog.menus.find(item => !catalog.modifierGroups.some(group =>
-    Number(group.menuId) === Number(item.menuId) && (group.isRequired || Number(group.minSelect) > 0)));
+  const plainMenus = catalog.menus.filter(item => !item.name.replaceAll(" ", "").includes("공기밥") &&
+    !catalog.modifierGroups.some(group => Number(group.menuId) === Number(item.menuId) && (group.isRequired || Number(group.minSelect) > 0)));
+  const [menu, secondMenu] = plainMenus;
   assert.ok(menu);
   const cart = [{ menuId: Number(menu.menuId), qty: 1, options: [] }];
   const status = (cookie = customers[0]) => call("/api/qr/order-auth", { cookie });
@@ -137,6 +143,23 @@ try {
     call("/api/qr/table-orders", { method: "POST", cookie, body: { requestId, cart, authAttemptId } });
   const issue = (cookie, requestId = randomUUID()) =>
     call("/api/qr/order-auth", { method: "POST", cookie, body: { requestId, cart } });
+  fixture.priorVisit = Number((await db.execute(`INSERT INTO table_sessions
+    (table_id,status,session_kind,opened_by_staff_id,closed_at) VALUES (?,'CANCELLED','DINE_IN',?,NOW())`,
+  [fixture.table, staff.staff_id]))[0].insertId);
+  const oldCustomer = Number((await db.execute(`INSERT INTO qr_sessions (session_id,table_id,token_hash,status,closed_at)
+    VALUES (?,?,?,'CLOSED',NOW())`, [fixture.priorVisit, fixture.table, randomBytes(32).toString("hex")]))[0].insertId);
+  const oldOrder = Number((await db.execute("INSERT INTO qr_orders (qr_session_id,status) VALUES (?,'ACCEPTED')",
+    [oldCustomer]))[0].insertId);
+  const seedCancelledClaim = () => db.execute(`INSERT INTO qr_table_order_claims
+    (table_id,representative_qr_session_id,first_qr_order_id,table_session_id,state,confirmed_at)
+    VALUES (?,?,?,?,'CONFIRMED',NOW())`, [fixture.table, oldCustomer, oldOrder, fixture.priorVisit]);
+  const readClaim = () => one("SELECT first_qr_order_id FROM qr_table_order_claims WHERE table_id=?", [fixture.table]);
+  await seedCancelledClaim();
+  const afterCancellation = (await status()).body;
+  assert.equal(afterCancellation.availability.allowed, true);
+  assert.equal(afterCancellation.authUnavailable, false);
+  assert.equal(Number((await readClaim()).first_qr_order_id), oldOrder, "Status GET must stay read only");
+  assert.equal(afterCancellation.representativeState, "NO_REPRESENTATIVE", "Cancelled visit must not block the new cart");
   // Exercise the same time policy in both modes before creating any authentication proof.
   const assertTimePolicy = async (allowed, reason) => {
     for (const authEnabled of [false, true]) {
@@ -150,13 +173,12 @@ try {
   };
   assert.equal((await status()).body.authEnabled, true);
   const requestId = randomUUID();
-  assert.equal((await postOrder(customers[0], requestId)).body.code, "AUTH_REQUIRED");
   await set("manual_enabled", "false");
   await assertTimePolicy(false, "MANUAL_DISABLED");
   assert.equal((await postOrder(customers[0], requestId)).body.code, "QR_ORDERING_CLOSED");
   assert.equal((await issue(customers[0])).body.code, "QR_ORDERING_CLOSED");
   assert.equal(await one("SELECT qr_order_id FROM qr_orders WHERE client_request_id=?", [requestId]), null);
-  assert.equal(await one("SELECT state FROM qr_table_order_claims WHERE table_id=?", [fixture.table]), null);
+  assert.equal(Number((await readClaim()).first_qr_order_id), oldOrder, "Closed policy must not change the old claim");
   assert.equal((await call("/api/qr/menu-catalog", { cookie: customers[0] })).status, 200);
   assert.equal((await call("/api/qr/table-orders", { cookie: customers[1] })).body.canViewCurrentVisitOrders, true);
   const closedPage = await call("/qrorder/order", { cookie: customers[0] });
@@ -164,8 +186,10 @@ try {
   assert.match(await closedPage.response.text(), /현재 QR 주문을 이용할 수 없습니다/);
   await set("manual_enabled", "true");
   await assertTimePolicy(true, null);
+  assert.equal((await postOrder(customers[0], requestId)).body.code, "AUTH_REQUIRED");
 
-  const localNow = new Date(Date.now() + 9 * 60 * 60 * 1000).toISOString();
+  const policyNow = process.env.QR_TEST_POLICY_TIME ? Date.parse(process.env.QR_TEST_POLICY_TIME) : Date.now();
+  const localNow = new Date(policyNow + 9 * 60 * 60 * 1000).toISOString();
   const today = localNow.slice(0, 10);
   const nowMinute = Number(localNow.slice(11, 13)) * 60 + Number(localNow.slice(14, 16));
   const clock = minutes => new Date(((minutes + 1440) % 1440) * 60_000).toISOString().slice(11, 16);
@@ -196,6 +220,7 @@ try {
   await setSetting(closeKey, JSON.stringify({ startDate: today, endDate: today, reason: "Test closure" }), staff.staff_id);
   await assertTimePolicy(false, "BUSINESS_HOLIDAY");
   await set("time_mode", "MANUAL");
+  await assertTimePolicy(true, null);
   const trustToken = randomBytes(32).toString("base64url");
   const posToken = randomBytes(32).toString("base64url");
   fixture.trust = Number((await db.execute("INSERT INTO program_trust_tokens (program,token_hash,enrolled_by_staff_id) VALUES ('POS',?,?)",
@@ -236,6 +261,7 @@ try {
   testSettings.set("qr_order_auth_enabled", null);
   assert.equal((await status()).body.authEnabled, true);
   assert.equal((await postOrder(customers[0], requestId)).body.code, "AUTH_REQUIRED");
+  if (!await readClaim()) await seedCancelledClaim();
   await save(defaults);
 
   const priorTvCode = await one("SELECT * FROM tv_qr_auth_code_state WHERE state_id=1");
@@ -247,6 +273,8 @@ try {
   const abandonedRequest = randomUUID();
   const abandoned = await issue(customers[1], abandonedRequest);
   assert.equal(abandoned.status, 201, JSON.stringify(abandoned.body));
+  assert.equal(await readClaim(), null, "Authentication issuance must clear the cancelled claim");
+  assert.equal((await one("SELECT status FROM qr_orders WHERE qr_order_id=?", [oldOrder])).status, "ACCEPTED");
   const firstCode = (await one("SELECT code FROM tv_qr_auth_code_state WHERE state_id=1")).code;
   const verify = (cookie, attemptId, code) => call("/api/qr/order-auth/verify", { method: "POST", cookie, body: { attemptId, code } });
   assert.equal((await verify(customers[1], abandoned.body.attemptId, firstCode)).body.verified, true);
@@ -267,9 +295,14 @@ try {
   assert.equal((await issue(customers[1], abandonedRequest)).body.code, "ATTEMPT_NOT_REUSABLE");
 
   if (process.env.QR_TEST_CHROME) {
-    await verifyQrOrderingInBrowser({ chrome: process.env.QR_TEST_CHROME, base, cookie: customers[0], menuName: menu.name,
+    await seedCancelledClaim();
+    await verifyQrOrderingInBrowser({ chrome: process.env.QR_TEST_CHROME, base, cookie: customers[0],
+      menuNames: [menu.name, secondMenu?.name ?? menu.name],
       setManualEnabled: manualEnabled => save({ ...defaults, manualEnabled }),
       setAuthEnabled: authEnabled => save({ ...defaults, authEnabled }),
+      setBusinessHours: () => save({ ...defaults, timeMode: "BUSINESS_HOURS" }),
+      setScheduledHours: () => save({ ...defaults, timeMode: "SCHEDULED",
+        startTime: clock(nowMinute - 15), endTime: clock(nowMinute + 15) }),
       getCode: async () => (await one("SELECT code FROM tv_qr_auth_code_state WHERE state_id=1")).code,
       expireCode: () => db.execute("UPDATE tv_qr_auth_code_state SET expires_at=CURRENT_TIMESTAMP(3) WHERE state_id=1"),
       rejectPending: async () => {
@@ -281,6 +314,7 @@ try {
     console.log("Chrome QR browser PASS: retained cart; live auth mode switches; expired and incorrect code retry; automatic verified and direct OFF submission; quota failure");
   }
   await save({ ...defaults, authEnabled: false });
+  await seedCancelledClaim();
   const attemptsBeforeRace = (await one("SELECT COUNT(*) AS n FROM qr_order_auth_attempts WHERE table_id=?", [fixture.table])).n;
   const raced = await Promise.all([postOrder(customers[0], requestId), postOrder(customers[1])]);
   const winner = raced.findIndex(result => result.status === 201);
@@ -317,9 +351,37 @@ try {
   const oldHistory = await call("/api/qr/table-orders", { cookie: customers[1] });
   assert.ok(oldHistory.status === 401 || oldHistory.body?.posOrders?.length === 0,
     "A completed visit must not expose old orders");
+  fixture.cancelledVisit = Number((await db.execute(`INSERT INTO table_sessions
+    (table_id,status,session_kind,opened_by_staff_id) VALUES (?,'OPEN','DINE_IN',?)`,
+  [fixture.table, staff.staff_id]))[0].insertId);
   const newCustomer = qrCookie((await call(`/tdkqrs/${identifier}`)).response);
-  assert.equal((await postOrder(newCustomer)).status, 201);
+  const newOrder = await postOrder(newCustomer);
+  assert.equal(newOrder.status, 201);
   assert.equal((await status(newCustomer)).body.representativeState, "OWN_PENDING");
+  const newApproval = await call("/api/pos/qr-table-orders", { method: "PATCH", cookie: hosCookie,
+    body: { qrOrderId: newOrder.body.qrOrderId, action: "ACCEPT" } });
+  const cancelledClaim = await one("SELECT table_session_id,state FROM qr_table_order_claims WHERE table_id=?", [fixture.table]);
+  assert.equal(newApproval.status, 200, JSON.stringify(newApproval.body));
+  assert.equal(cancelledClaim?.state, "CONFIRMED");
+  assert.equal(Number(cancelledClaim.table_session_id), fixture.cancelledVisit);
+
+  const loginId = `zzcancel${tag}`;
+  const pin = String(randomInt(100000, 1000000));
+  const salt = randomBytes(16).toString("hex");
+  const pinHash = `scrypt$16384$8$1$${salt}$${scryptSync(pin, salt, 64).toString("hex")}`;
+  fixture.cancellingStaff = Number((await db.execute(
+    "INSERT INTO staff (staff_code,name,admin_login_id,employee_pin_hash) VALUES (?,?,?,?)",
+    [loginId, "QR cancellation fixture", loginId, pinHash]))[0].insertId);
+  const cancel = await call("/api/table-cancellations", { method: "POST", cookie: posCookie,
+    body: { tableId: fixture.table, loginId, pin, reason: "고객 요청" } });
+  assert.equal(cancel.status, 200, JSON.stringify(cancel.body));
+  assert.equal((await one("SELECT status FROM table_sessions WHERE session_id=?", [fixture.cancelledVisit])).status, "CANCELLED");
+  assert.equal(await readClaim(), null, "POS cancellation must release the confirmed representative");
+  assert.equal((await status(newCustomer)).status, 401);
+  const afterPosCancel = qrCookie((await call(`/tdkqrs/${identifier}`)).response);
+  assert.equal((await status(afterPosCancel)).body.representativeState, "NO_REPRESENTATIVE");
+  assert.equal((await postOrder(afterPosCancel)).status, 201);
+  console.log("POS cancellation regression PASS: closed customer, released claim, and a new pending order");
   console.log("QR ordering HTTP integration PASS: live manual, scheduled and business settings; safe closure; authentication ON/OFF; concurrent claim; HOS approval while closed; representative follow-up and COMPLETE isolation");
 } finally {
   try {

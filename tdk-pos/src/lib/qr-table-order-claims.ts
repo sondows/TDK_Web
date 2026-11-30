@@ -1,4 +1,5 @@
-import { and, eq, inArray, isNull, or } from "drizzle-orm";
+import { and, eq, exists, inArray, isNull, or, sql } from "drizzle-orm";
+import { db } from "@/db";
 import { qrOrderAuthAttempts, qrOrders, qrSessions, qrTableOrderClaims, tableSessions } from "@/db/schema";
 import { classifyQrRepresentativePermission, sameQrClaimIdentity, type QrRepresentativePermission } from "@/lib/qr-table-order-claim-policy";
 
@@ -10,10 +11,38 @@ export type QrOrderClaimIdentity = {
   firstQrOrderId: number;
 };
 
+const claimVisit = and(eq(tableSessions.sessionId, qrTableOrderClaims.tableSessionId),
+  eq(tableSessions.tableId, qrTableOrderClaims.tableId), eq(tableSessions.sessionKind, "DINE_IN"));
+const finishedVisit = inArray(tableSessions.status, ["CLOSED", "CANCELLED"]);
+
+export async function readQrTableOrderClaimStatus(tableId: number) {
+  const [row] = await db.select({
+    state: qrTableOrderClaims.state,
+    representativeQrSessionId: qrTableOrderClaims.representativeQrSessionId,
+    tableSessionId: qrTableOrderClaims.tableSessionId,
+    visitStatus: tableSessions.status,
+    visitFinished: sql<number>`CASE WHEN ${finishedVisit} THEN 1 ELSE 0 END`,
+  }).from(qrTableOrderClaims).leftJoin(tableSessions, claimVisit)
+    .where(eq(qrTableOrderClaims.tableId, tableId)).limit(1);
+  return row?.state === "CONFIRMED" && Number(row.visitFinished) === 1 ? null : row ?? null;
+}
+
 /** Callers acquire the dining_tables row lock before calling these helpers. */
-export async function getQrTableOrderClaim(tx: Tx, tableId: number): Promise<QrOrderClaim | null> {
+export async function getQrTableOrderClaim(tx: Pick<Tx, "select">, tableId: number): Promise<QrOrderClaim | null> {
   const [claim] = await tx.select().from(qrTableOrderClaims).where(eq(qrTableOrderClaims.tableId, tableId)).for("update").limit(1);
   return claim ?? null;
+}
+
+/** Remove legacy leftovers only when the associated visit is proven to have ended. */
+export async function getCurrentQrTableOrderClaim(tx: Pick<Tx, "select" | "delete">, tableId: number) {
+  const claim = await getQrTableOrderClaim(tx, tableId);
+  if (claim?.state !== "CONFIRMED") return claim;
+  const [released] = await tx.delete(qrTableOrderClaims).where(and(
+    eq(qrTableOrderClaims.tableId, tableId),
+    eq(qrTableOrderClaims.state, "CONFIRMED"),
+    exists(tx.select({ one: sql`1` }).from(tableSessions).where(and(claimVisit, finishedVisit))),
+  ));
+  return released.affectedRows === 1 ? null : claim;
 }
 
 const sameIdentity = sameQrClaimIdentity;
