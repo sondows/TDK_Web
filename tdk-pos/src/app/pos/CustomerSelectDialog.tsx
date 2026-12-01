@@ -1,7 +1,7 @@
 "use client";
 import { readJsonResponse } from "@/lib/api-response";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import NumericInputKeypad from "@/components/NumericInputKeypad";
 import { formatTradeBalance } from "@/lib/customer-trade";
 import { compareCustomersByRegistrationNewestFirst } from "@/lib/customer";
@@ -30,18 +30,22 @@ const formatPhone = (value: string | null) => {
   return digits.length === 11 ? `${digits.slice(0, 3)}-${digits.slice(3, 7)}-${digits.slice(7)}` : value;
 };
 
-export default function CustomerSelectDialog({ selected, onSelect, onClose, selectionEnabled = true }: {
+export default function CustomerSelectDialog({ selected, onSelect, onClose, selectionEnabled = true, title = "고객 선택", allCustomers = false, busy = false, actionRow }: {
   selected: Pick<SelectedCustomer, "customerId" | "name"> | null;
   onSelect: (customer: SelectedCustomer | null) => void;
   onClose: () => void;
   selectionEnabled?: boolean;
+  title?: string;
+  allCustomers?: boolean;
+  busy?: boolean;
+  actionRow?: ReactNode;
 }) {
   const [rows, setRows] = useState<Customer[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [expanded, setExpanded] = useState(false);
   const [input, setInput] = useState("");
-  const [tradeManagedOnly, setTradeManagedOnly] = useState(true);
+  const [tradeManagedOnly, setTradeManagedOnly] = useState(!allCustomers);
   const [balanceEnabled, setBalanceEnabled] = useState(false);
   const [balanceCustomer, setBalanceCustomer] = useState<Customer | null>(null);
   const [sortMode, setSortMode] = useState<SortMode | null>(null);
@@ -106,12 +110,13 @@ export default function CustomerSelectDialog({ selected, onSelect, onClose, sele
 
   return <div className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/40 p-4">
     <section aria-modal="true" className={`flex ${expanded ? "h-[min(515px,calc(100dvh-77px))] w-[1027px]" : "h-[min(560px,calc(100dvh-2rem))] w-[690px]"} shrink-0 flex-col overflow-hidden rounded-2xl bg-white shadow-2xl`} role="dialog">
-      <PosSubHeader backLabel="고객 선택 닫기" onBack={onClose} title="고객 선택" trailing={<button aria-expanded={expanded} className={POS_HEADER_ACTION_CLASS_NAME} onClick={() => expanded ? closeSearch() : setExpanded(true)} type="button">{expanded ? "간단 ‹" : "전화검색 ⋮"}</button>} />
+      <PosSubHeader backLabel="고객 선택 닫기" onBack={onClose} disabled={busy} title={title} trailing={<button aria-expanded={expanded} className={POS_HEADER_ACTION_CLASS_NAME} onClick={() => expanded ? closeSearch() : setExpanded(true)} type="button">{expanded ? "간단 ‹" : "전화검색 ⋮"}</button>} />
       <div className={`grid min-h-0 flex-1 ${expanded ? "grid-cols-[420px_270px_337px]" : "grid-cols-[420px_270px]"}`}>
         <div aria-label="고객 목록" className="min-h-0 overflow-y-auto p-5" role="listbox">
           {loading ? <p>불러오는 중...</p> : error ? <p className="text-red-600" role="alert">{error}</p> : visibleRows.map(customer => <button
             aria-selected={selected?.customerId === customer.customerId}
             className={`mb-2 flex min-h-[60px] w-[80%] items-center justify-between gap-4 rounded-xl border px-4 py-3 text-left ${selected?.customerId === customer.customerId ? "border-blue-600 bg-blue-50" : "border-slate-200 bg-white"}`}
+            disabled={busy}
             key={customer.customerId}
             onClick={() => {
               if (balanceEnabled) {
@@ -158,6 +163,7 @@ export default function CustomerSelectDialog({ selected, onSelect, onClose, sele
           <NumericInputKeypad inputLabel="" keys={["1", "2", "3", "4", "5", "6", "7", "8", "9", "BS", "0", "C"]} onKey={handleKey} value={displayInput} />
         </div>}
       </div>
+      {actionRow && <div className="flex items-center justify-end gap-3 border-t border-slate-200 px-4 py-2">{actionRow}</div>}
     </section>
     {balanceCustomer && <CustomerBalanceDialog customer={balanceCustomer} onClose={() => setBalanceCustomer(null)} />}
   </div>;

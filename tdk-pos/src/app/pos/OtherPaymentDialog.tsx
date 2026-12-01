@@ -6,6 +6,7 @@ import VerticalScrollIndicators from "@/components/VerticalScrollIndicators";
 import NumericInputKeypad from "@/components/NumericInputKeypad";
 import { formatMoney } from "@/lib/format-money";
 import { meetsCashChangeThreshold, resolveQuantityOverage } from "@/lib/other-payment-cash-change";
+import { isVisitCoupon } from "@/lib/visit-coupon";
 import type { OtherPaymentMethod } from "@/lib/other-payment-types";
 import { useVerticalScroll } from "@/hooks/useVerticalScroll";
 import PosSubHeader from "./PosSubHeader";
@@ -19,7 +20,7 @@ export default function OtherPaymentDialog({ remaining, customerRemaining, selec
   onSelectCustomer: () => void;
   close: () => void;
   submit: (methodId: number, inputValue: number, tendered: number, methodName: string, cashChangeEnabled: boolean, quantityMode: boolean) => Promise<{ ok: boolean; message?: string }>;
-  submitCustomer: (customerId: number, name: string, amount: number, coupon?: { quantity: number }) => boolean;
+  submitCustomer: (customerId: number, name: string, amount: number, coupon?: { quantity: number; visitCoupon: boolean }) => boolean;
   busy: boolean;
   allowOverpayment: boolean;
 }) {
@@ -71,7 +72,10 @@ export default function OtherPaymentDialog({ remaining, customerRemaining, selec
   const customerCouponQuantity = customerCouponMode ? entered : null;
   const customerPaymentAmount = selectedCustomer ? customerCouponMode ? couponUnitAmount * entered : hasManualInput ? entered : customerRemaining : 0;
   const customerCouponApplied = Math.min(customerPaymentAmount, customerRemaining);
-  const customerCouponOverage = selectedCustomer && customerCouponMode && entered > 0 ? resolveQuantityOverage({
+  const visitCoupon = selectedCustomer && isVisitCoupon({
+    balancePolicy: selectedCustomer.fixedCouponBalancePolicy, cashChangeEnabled: selectedCustomer.fixedCouponCashChangeEnabled,
+  });
+  const customerCouponOverage = selectedCustomer && customerCouponMode && entered > 0 && !visitCoupon ? resolveQuantityOverage({
     tenderedAmount: customerPaymentAmount,
     appliedAmount: customerCouponApplied,
     balancePolicy: selectedCustomer.fixedCouponBalancePolicy,
@@ -107,7 +111,8 @@ export default function OtherPaymentDialog({ remaining, customerRemaining, selec
       submitting.current = true;
       setError("");
       try {
-        const staged = submitCustomer(selectedCustomer.customerId, selectedCustomer.name, customerPaymentAmount, customerCouponQuantity === null ? undefined : { quantity: customerCouponQuantity });
+        const staged = submitCustomer(selectedCustomer.customerId, selectedCustomer.name, customerPaymentAmount,
+          customerCouponQuantity === null ? undefined : { quantity: customerCouponQuantity, visitCoupon: Boolean(visitCoupon) });
         if (staged) close();
         else setError("고객결제를 결제내역에 추가하지 못했습니다.");
       } catch (reason) {

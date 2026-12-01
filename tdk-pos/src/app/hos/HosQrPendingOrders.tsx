@@ -3,6 +3,7 @@ import { readJsonResponse } from "@/lib/api-response";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getHosQrOrderNetworkError, getHosQrOrderResponseError } from "@/lib/hos-qr-order-errors";
+import type { previewOrderPromotions } from "@/lib/promotion-store";
 
 type PendingQrOrder = {
   qrOrderId: number;
@@ -56,6 +57,9 @@ export default function HosQrPendingOrders({ onChanged, onBlockingUiChange, onPe
   const [decisionError, setDecisionError] = useState("");
   const [processingId, setProcessingId] = useState<number | null>(null);
   const [rejectPromptId, setRejectPromptId] = useState<number | null>(null);
+  const [promotionPreview, setPromotionPreview] = useState<{
+    id: number; lines?: Awaited<ReturnType<typeof previewOrderPromotions>>; failed?: boolean;
+  } | null>(null);
   const requestSequenceRef = useRef(0);
   const loadInFlightRef = useRef(false);
   const processingIdRef = useRef<number | null>(null);
@@ -132,6 +136,18 @@ export default function HosQrPendingOrders({ onChanged, onBlockingUiChange, onPe
     }
   };
 
+  const inspectPromotion = async (id: number) => {
+    setPromotionPreview({ id });
+    try {
+      const response = await fetch(`/api/pos/qr-table-orders?promotionOrderId=${id}`, { cache: "no-store" });
+      const data = await readJsonResponse(response, response.url, "행사 미리보기") as { preview?: Awaited<ReturnType<typeof previewOrderPromotions>> };
+      if (!response.ok || !data.preview) throw new Error("행사 계산 실패");
+      setPromotionPreview(current => current?.id === id ? { id, lines: data.preview } : current);
+    } catch {
+      setPromotionPreview(current => current?.id === id ? { id, failed: true } : current);
+    }
+  };
+
   return <div className="mx-auto h-full min-h-0 w-full max-w-3xl overflow-y-auto overscroll-contain px-2 pb-5" data-hos-qr-pending-orders>
     {decisionError && rejectPromptId === null && <p className="mb-2 rounded-lg bg-red-50 px-3 py-2 text-sm font-semibold text-red-700" role="alert">{decisionError}</p>}
     {loadError && <div className="mb-2 flex items-center justify-between gap-3 rounded-lg bg-red-50 px-3 py-2 text-sm font-semibold text-red-700" role="alert">
@@ -175,6 +191,13 @@ export default function HosQrPendingOrders({ onChanged, onBlockingUiChange, onPe
               <div className="mt-2 flex items-center justify-between gap-3 pt-1 text-sm font-bold text-slate-800">
                 <span>회차합계</span><strong className="shrink-0 text-right tabular-nums">{money(order.totalAmount)}</strong>
               </div>
+              {order.canAccept && <button className="mt-2 text-xs font-semibold text-blue-700" type="button"
+                onClick={() => void inspectPromotion(order.qrOrderId)}>예상 행사 할인 확인</button>}
+              {promotionPreview?.id === order.qrOrderId && <p data-hos-promotion-preview className="mt-1 text-xs text-amber-950" role="status">
+                {promotionPreview.failed ? "행사 계산을 불러오지 못했습니다." : promotionPreview.lines
+                  ? `예상 추가 할인 ${money(promotionPreview.lines.reduce((sum, line) => sum + line.additionalDiscount, 0))} · 할인 미반영 — 결제 연동 전`
+                  : "행사 할인을 계산하고 있습니다."}
+              </p>}
             </article>
           </div>)}
         </div>}

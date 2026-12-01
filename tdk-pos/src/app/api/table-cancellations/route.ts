@@ -7,6 +7,7 @@ import { getPosLoginMode } from "@/lib/pos-login-mode";
 import { isValidEmployeePin } from "@/lib/pin";
 import { syncRiceOrderItemStock } from "@/lib/rice-stock";
 import { cancelOrphanedUnpaidCheckouts } from "@/lib/orphan-checkout-cancellation";
+import { readVisitSettlement } from "@/lib/visit-coupon-store";
 import { finishQrOrderAuthorizationForClosedVisits } from "@/lib/qr-table-order-claims";
 
 const reasons = new Set(["고객 요청", "주문 실수", "조리 불량", "서비스", "에러", "기타"]);
@@ -98,6 +99,8 @@ export async function POST(request: Request) {
       const sessions = await tx.select({ sessionId: tableSessions.sessionId, status: tableSessions.status, tableId: tableSessions.tableId, tableNo: diningTables.tableNo })
         .from(tableSessions).innerJoin(diningTables, eq(tableSessions.tableId, diningTables.tableId)).where(inArray(tableSessions.sessionId, sessionIds)).for("update");
       if (sessions.length !== sessionIds.length || sessions.some(session => session.status !== "OPEN")) throw new Error("테이블 상태가 변경되었습니다. 다시 확인해 주세요.");
+      if ((await readVisitSettlement(tx, new Map(sessionIds.map(id => [id, 0])))).coupon.face > 0)
+        throw new Error("계산 화면에서 선불쿠폰 등록을 취소한 뒤 테이블을 취소해 주세요.");
 
       const tableIds = [...new Set(sessions.flatMap(session => session.tableId === null ? [] : [Number(session.tableId)]))];
       const qrSessionScope = tableIds.length
@@ -141,7 +144,7 @@ export async function POST(request: Request) {
       await cancelOrphanedUnpaidCheckouts(tx, sessionIds);
 
       return { tableNos: sessions.map(session => session.tableNo).sort((a, b) => a.localeCompare(b, "ko", { numeric: true })) };
-    });
+    }, { isolationLevel: "read committed" });
     return Response.json({ success: true, tableNos: result.tableNos });
   } catch (error) {
     if (error instanceof DrizzleQueryError) {

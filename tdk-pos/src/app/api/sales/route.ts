@@ -28,6 +28,7 @@ import { aggregateSalesDisplayItems, salesItemAggregationKey } from "@/lib/sales
 import { isSaleLookupCode } from "@/lib/lookup-code";
 import { salePlaceLabel } from "@/lib/sale-place-label";
 import { hasApprovedCardPayment } from "@/lib/sales-types";
+import { isVisitCoupon, VISIT_COUPON_FINALIZED } from "@/lib/visit-coupon";
 import type { SaleDetail, SaleDisplayStatus, SaleListItem } from "@/lib/sales-types";
 
 const finishedStatuses = new Set(["PAID", "CANCELLED", "REFUNDED"]);
@@ -152,6 +153,8 @@ export async function POST(request: Request) {
 
     const sale = await loadSaleDetail(Number(checkoutId));
     if (!sale) return Response.json({ success: false, message: "판매 거래를 찾을 수 없습니다." }, { status: 404 });
+    if (!customerPayment && sale.couponSettlementPending)
+      return Response.json({ success: false, message: "선불쿠폰의 결제완료 후 영수증을 출력해 주세요." }, { status: 409 });
     if ((!customerPayment && (sale.checkoutStatus !== "PAID" || sale.displayStatus === "CANCELLED")) ||
         (customerPayment && (sale.checkoutStatus === "CANCELLED" || sale.checkoutStatus === "REFUNDED")))
       return Response.json({ success: false, message: "완료된 유효 결제 거래만 출력할 수 있습니다." }, { status: 409 });
@@ -231,6 +234,7 @@ export async function POST(request: Request) {
           methodCode: payment.methodCode,
           amount: payment.appliedAmount,
           receivedAmount: payment.amount,
+          couponForfeitedAmount: payment.customerCouponQuantity ? payment.customerCouponForfeitedAmount : 0,
           prepaidCreditAmount: payment.prepaidCreditAmount,
           approvalNo: payment.approvalNo,
           ...(cardReprint ? { paidAt: payment.paidAt } : {}),
@@ -398,7 +402,7 @@ async function detailResponse(checkoutId: number) {
   return Response.json({ success: true, sale });
 }
 
-async function loadSaleDetail(checkoutId: number): Promise<SaleDetail | null> {
+async function loadSaleDetail(checkoutId: number): Promise<(SaleDetail & { couponSettlementPending: boolean }) | null> {
   const [checkout] = await db.select({
     checkoutId: checkouts.checkoutId,
     receiptLookupCode: checkouts.receiptLookupCode,
@@ -417,12 +421,15 @@ async function loadSaleDetail(checkoutId: number): Promise<SaleDetail | null> {
     menuId: orderItems.menuId,
     itemName: orderItems.itemName,
     itemType: orderItems.itemType,
+    itemStatus: orderItems.status,
+    orderStatus: orders.status,
     originalUnitPrice: orderItems.unitPrice,
     printOnReceipt: orderItems.printOnReceipt,
     unitPrice: checkoutItems.unitPrice,
     qty: checkoutItems.qty,
     amount: checkoutItems.amount,
     sessionId: orders.sessionId,
+    sessionStatus: tableSessions.status,
     tableNo: sql<string>`COALESCE(${tableSessions.displayName}, ${diningTables.tableNo})`,
     orderedAt: sql<string>`CONCAT(DATE_FORMAT(${orders.orderedAt}, '%Y-%m-%dT%H:%i:%s'), '+09:00')`,
   }).from(checkoutItems)
@@ -458,6 +465,8 @@ async function loadSaleDetail(checkoutId: number): Promise<SaleDetail | null> {
       customerCouponUnitAmountSnapshot: payments.customerCouponUnitAmountSnapshot,
       customerCouponCashChange: paymentOtherDetails.cashChangeAmount,
       customerCouponForfeitedAmount: paymentOtherDetails.forfeitedAmount,
+      balancePolicy: paymentOtherDetails.balancePolicySnapshot,
+      cashChangeEnabled: paymentOtherDetails.cashChangeEnabledSnapshot,
       note: payments.note,
       customerName: customers.name,
       customerPhone: customers.phone,
@@ -490,13 +499,20 @@ async function loadSaleDetail(checkoutId: number): Promise<SaleDetail | null> {
     ledgerByPayment.set(row.paymentId, current);
   });
   const relevantPayments = paymentRows.filter((payment) => includedPaymentStatuses.has(payment.status));
+  const couponPayments = relevantPayments.filter(payment => payment.status === "APPROVED" && payment.customerCouponQuantity && isVisitCoupon(payment));
+  const finalizedCoupons = couponPayments.length ? await db.select({ id: auditLogs.entityId }).from(auditLogs)
+    .where(and(eq(auditLogs.actionType, VISIT_COUPON_FINALIZED), eq(auditLogs.entityType, "PAYMENT"),
+      inArray(auditLogs.entityId, couponPayments.map(payment => payment.paymentId)))) : [];
+  const finalizedCouponIds = new Set(finalizedCoupons.map(entry => entry.id));
+  const couponSettlementPending = couponPayments.some(payment => !finalizedCouponIds.has(payment.paymentId)) &&
+    itemRows.some(item => item.sessionStatus === "OPEN");
   const tables = [...new Set(itemRows.map((item) => item.tableNo))].sort((a, b) => a.localeCompare(b, "ko", { numeric: true }));
   const firstOrderedAt = itemRows.reduce<string | null>((earliest, item) => !earliest || item.orderedAt < earliest ? item.orderedAt : earliest, null);
   const latestPaymentAt = relevantPayments.reduce<string | null>((latest, payment) => !latest || payment.paidAt > latest ? payment.paidAt : latest, null);
   const transactionAt = [checkout.completedAt, latestPaymentAt, checkout.createdAt]
     .filter((value): value is string => value !== null)
     .reduce((latest, value) => value > latest ? value : latest);
-  const sale: SaleDetail = {
+  const sale: SaleDetail & { couponSettlementPending: boolean } = {
     checkoutId,
     receiptLookupCode: checkout.receiptLookupCode,
     occurredAt: transactionAt,
@@ -505,11 +521,14 @@ async function loadSaleDetail(checkoutId: number): Promise<SaleDetail | null> {
     tableNos: tables,
     checkoutStatus: checkout.status,
     displayStatus: displayStatus(checkout.status, relevantPayments),
+    couponSettlementPending,
     subtotalAmount: won(checkout.subtotalAmount),
     discountAmount: won(checkout.discountAmount),
     totalAmount: won(checkout.totalAmount),
     approvedAmount: relevantPayments.filter((payment) => payment.status === "APPROVED").reduce((sum, payment) => sum + won(payment.appliedAmount), 0),
-    items: itemRows.sort((a, b) => a.checkoutItemId - b.checkoutItemId).map((item) => ({ orderItemId: item.orderItemId, menuId: item.menuId, itemName: item.itemName, unitPrice: won(item.unitPrice), originalUnitPrice: won(item.originalUnitPrice), qty: item.qty, amount: won(item.amount), itemType: item.itemType, printOnReceipt: item.printOnReceipt === 1 })),
+    items: itemRows.filter(item => !finalizedCouponIds.size || Number(item.amount) !== 0 ||
+      (item.itemStatus !== "CANCELLED" && item.orderStatus !== "CANCELLED"))
+      .sort((a, b) => a.checkoutItemId - b.checkoutItemId).map((item) => ({ orderItemId: item.orderItemId, menuId: item.menuId, itemName: item.itemName, unitPrice: won(item.unitPrice), originalUnitPrice: won(item.originalUnitPrice), qty: item.qty, amount: won(item.amount), itemType: item.itemType, printOnReceipt: item.printOnReceipt === 1 })),
     discounts: discountRows
       .filter(discount => !checkout.completedAt || discount.createdAt <= checkout.completedAt)
       .map(discount => ({ label: discount.label, amount: won(discount.amount) })),
@@ -524,7 +543,10 @@ async function loadSaleDetail(checkoutId: number): Promise<SaleDetail | null> {
       customerCouponQuantity: payment.customerCouponQuantity,
       customerCouponUnitAmountSnapshot: payment.customerCouponUnitAmountSnapshot === null ? null : won(payment.customerCouponUnitAmountSnapshot),
       customerCouponCashChange: payment.methodCode === "CUSTOMER_PAYMENT" && payment.customerCouponQuantity ? won(payment.customerCouponCashChange ?? 0) : 0,
-      customerCouponForfeitedAmount: payment.methodCode === "CUSTOMER_PAYMENT" && payment.customerCouponQuantity ? won(payment.customerCouponForfeitedAmount ?? 0) : 0,
+      customerCouponForfeitedAmount: payment.methodCode === "CUSTOMER_PAYMENT" && payment.customerCouponQuantity
+        ? finalizedCouponIds.has(payment.paymentId) ? won(Number(payment.amount) - Number(payment.appliedAmount))
+          : couponSettlementPending && payment.status === "APPROVED" && isVisitCoupon(payment) ? 0 : won(payment.customerCouponForfeitedAmount ?? 0)
+        : 0,
       amount: won(payment.amount),
       appliedAmount: won(payment.appliedAmount),
       prepaidCreditAmount: ledgerByPayment.get(payment.paymentId)?.credit ?? 0,

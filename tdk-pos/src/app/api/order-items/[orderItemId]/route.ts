@@ -4,6 +4,7 @@ import { db } from "@/db";
 import { orderItems, orders, tableSessions } from "@/db/schema";
 import { getCurrentStaff } from "@/lib/auth";
 import { syncRiceOrderItemStock } from "@/lib/rice-stock";
+import { lockOrderItemSessions } from "@/lib/promotion-store";
 
 const CENTS_PER_UNIT = BigInt(100);
 
@@ -54,6 +55,7 @@ export async function PATCH(
     }
 
     await db.transaction(async (tx) => {
+      await lockOrderItemSessions(tx, [orderItemId]);
       const [orderItem] = await tx
         .select({
           orderItemId: orderItems.orderItemId,
@@ -126,7 +128,7 @@ export async function PATCH(
           status: remainingItems.length === 0 ? "CANCELLED" : orderItem.orderStatus,
         })
         .where(eq(orders.orderId, orderItem.orderId));
-    });
+    }, { isolationLevel: "read committed" });
 
     return Response.json({ success: true, message: "주문 항목을 취소했습니다." });
   } catch (error) {

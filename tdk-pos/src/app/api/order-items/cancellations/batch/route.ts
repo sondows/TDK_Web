@@ -10,6 +10,7 @@ import { canEditDisplayedOrderSession } from "@/lib/party-order-access";
 import { syncRiceOrderItemStock } from "@/lib/rice-stock";
 import { assertNoCompletedTakeoutPayment } from "@/lib/takeout-order-cancellation-guard";
 import { cancelOrphanedUnpaidCheckouts } from "@/lib/orphan-checkout-cancellation";
+import { lockOrderItemSessions } from "@/lib/promotion-store";
 
 const reasons = new Set(["고객 요청", "주문 실수", "조리 불량", "이물질", "클레임", "기타"]);
 const cents = (value: string) => Math.round(Number(value) * 100);
@@ -46,6 +47,7 @@ export async function POST(request: Request) {
     }
 
     const result = await db.transaction(async tx => {
+      await lockOrderItemSessions(tx, allIds, currentSessionId);
       const sorted = [...normalized].sort((a, b) => a.orderItemId - b.orderItemId);
       for (const orderItemId of allIds.sort((a, b) => a - b)) await tx.execute(sql`SELECT order_item_id FROM order_items WHERE order_item_id = ${orderItemId} FOR UPDATE`);
 
@@ -194,7 +196,7 @@ export async function POST(request: Request) {
       }
       await cancelOrphanedUnpaidCheckouts(tx, targetSessionIds);
       return { reauth: false as const, isFullOrderCancellation };
-    });
+    }, { isolationLevel: "read committed" });
 
     if (result.reauth) return Response.json({ success: false, reauth: true, fullOrderCancellation: result.isFullOrderCancellation, message: "취소자 확인이 필요합니다." }, { status: 401 });
     return Response.json({ success: true, fullOrderCancellation: result.isFullOrderCancellation });

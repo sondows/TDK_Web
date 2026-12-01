@@ -51,7 +51,7 @@ export async function POST(request: Request, { params }: Context) {
         updatedAt: new Date(), version: wait.version + 1 }).where(and(eq(qrWaitOrders.waitOrderId, waitOrderId),
           eq(qrWaitOrders.status, "ASSIGNED"), eq(qrWaitOrders.version, wait.version)));
       return { kind: "CONFIRMED" as const, orderId, visitorId: wait.visitorId, total: current.total };
-    });
+    }, { isolationLevel: "read committed" });
     if (result.kind === "PRICE_CHANGED") return Response.json({ success: false, priceChanged: true,
       estimatedTotal: result.oldTotal, currentTotal: result.currentTotal, version: result.version,
       message: "현재 메뉴 가격이 대기 주문 예상 금액과 달라졌습니다. 금액을 확인한 뒤 다시 확정해 주세요." }, { status: 409 });

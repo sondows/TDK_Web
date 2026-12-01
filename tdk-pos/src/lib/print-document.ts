@@ -40,6 +40,7 @@ export type SalePrintInput = {
     cashReceived?: number | null;
     cashChange?: number | null;
     prepaidCreditAmount?: number;
+    couponForfeitedAmount?: number;
   }[];
   customerConfirmation?: { paymentId: number; customerName: string; amount: number; balanceAfterPayment: number; barcodeValue: string };
 };
@@ -168,6 +169,9 @@ function receiptFooter(commands: PrintCommand[], lookupCode?: string | null, sho
 }
 
 function salePaymentRows(payment: SalePrintInput["payments"][number], label = payment.method): PrintCommand[] {
+  if (payment.couponForfeitedAmount && payment.couponForfeitedAmount > 0) {
+    return [row(label, money(payment.amount)), row("쿠폰 미사용 소멸 · 잔돈 반환 불가", money(payment.couponForfeitedAmount))];
+  }
   if (payment.methodCode !== "CASH") return [row(label, money(payment.amount))];
   // Historical cash payments without a tendered snapshot can only show the saved amount.
   const received = payment.cashReceived ?? payment.receivedAmount ?? payment.amount;

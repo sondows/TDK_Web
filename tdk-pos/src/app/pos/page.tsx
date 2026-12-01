@@ -2,13 +2,14 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import type { RowDataPacket } from "mysql2";
 import { redirect } from "next/navigation";
 import { db, pool } from "@/db";
-import { customers, diningTables, discountRules, inventoryItems, modifierGroups, modifierOptions, orderItemCancellations, orderItemOptions, orderItems, orders, paymentSessionAllocations, payments, systemSettings, tableSessionDiscounts, tableSessionMerges, tableSessions } from "@/db/schema";
+import { customers, diningTables, discountRules, inventoryItems, modifierGroups, modifierOptions, orderItemCancellations, orderItemOptions, orderItems, orders, systemSettings, tableSessionDiscounts, tableSessionMerges, tableSessions } from "@/db/schema";
 import { getCurrentStaff } from "@/lib/auth";
 import { maskEmployeeLoginId } from "@/lib/employee-login-id";
 import PosShell from "./PosShell";
 import { ensureRiceBusinessDay, RICE_ITEM_CODE } from "@/lib/rice-stock";
 import { resolveTableLayout } from "@/lib/table-layout";
 import { calculateTableFinancials, summarizeSessionFinancials } from "@/lib/table-session-financials";
+import { readVisitSettlement } from "@/lib/visit-coupon-store";
 import { toQrLanguageDisplayCode } from "@/lib/qr-language-code";
 import { loadPosMenuCatalog } from "@/lib/pos-menu-catalog";
 import { isQrMenuAddonGroupName } from "@/lib/qr-menu-addon-model";
@@ -86,7 +87,6 @@ export default async function PosPage() {
     if (!qrOrderLocaleBySessionId.has(row.sessionId)) qrOrderLocaleBySessionId.set(row.sessionId, toQrLanguageDisplayCode(row.languageCode));
   });
   const discounts = sessionIds.length ? await db.select({ sessionId: tableSessionDiscounts.sessionId, discountType: tableSessionDiscounts.discountType, label: tableSessionDiscounts.label, discountAmount: tableSessionDiscounts.discountAmount, discountRate: tableSessionDiscounts.discountRate }).from(tableSessionDiscounts).where(inArray(tableSessionDiscounts.sessionId, sessionIds)) : [];
-  const paymentAllocations = sessionIds.length ? await db.select({ sessionId: paymentSessionAllocations.sessionId, amount: paymentSessionAllocations.appliedAmount }).from(paymentSessionAllocations).innerJoin(payments, eq(paymentSessionAllocations.paymentId, payments.paymentId)).where(and(inArray(paymentSessionAllocations.sessionId, sessionIds), eq(payments.status, "APPROVED"))) : [];
   const sessionOrders = sessionIds.length ? await db.select({ sessionId: orders.sessionId, orderId: orders.orderId, orderedAtEpoch: sql<number>`UNIX_TIMESTAMP(${orders.orderedAt})`, status: orders.status }).from(orders).where(inArray(orders.sessionId, sessionIds)).orderBy(orders.orderId) : [];
   const orderIds = sessionOrders.map((order) => order.orderId);
   const items = orderIds.length ? await db.select({ orderItemId: orderItems.orderItemId, orderId: orderItems.orderId, menuId: orderItems.menuId, parentOrderItemId: orderItems.parentOrderItemId, itemType: orderItems.itemType, actualComponentQty: orderItems.actualComponentQty, itemName: orderItems.itemName, qty: orderItems.qty, unitPrice: orderItems.unitPrice, discountAmount: orderItems.discountAmount, totalAmount: orderItems.totalAmount, status: orderItems.status }).from(orderItems).where(inArray(orderItems.orderId, orderIds)).orderBy(orderItems.orderItemId) : [];
@@ -106,10 +106,11 @@ export default async function PosPage() {
     const lineTotal = item.itemType === "SERVICE" ? 0 : (Number(item.totalAmount) - addonTotal) * effectiveQty / Math.max(1, item.qty) + addonTotal;
     if (sessionId && effectiveQty > 0) amountDueBySession.set(sessionId, (amountDueBySession.get(sessionId) ?? 0) + lineTotal);
   });
-  const prepaidBySessionId = new Map<number, number>();
-  paymentAllocations.forEach(allocation => prepaidBySessionId.set(allocation.sessionId, (prepaidBySessionId.get(allocation.sessionId) ?? 0) + Number(allocation.amount)));
   const discountBySessionId = new Map<number, number>();
   discounts.forEach(discount => discountBySessionId.set(discount.sessionId, (discountBySessionId.get(discount.sessionId) ?? 0) + Number(discount.discountAmount)));
+  const balances = new Map(sessionIds.map(sessionId =>
+    [sessionId, Math.max(0, Math.floor((amountDueBySession.get(sessionId) ?? 0) - (discountBySessionId.get(sessionId) ?? 0)))]));
+  const { paidBySession: prepaidBySessionId } = await readVisitSettlement(db, balances);
   const tableFinancials = calculateTableFinancials({
     tableScopes: tables.filter(table => table.sessionId !== null).map(table => ({ tableId: table.tableId, sessionIds: [table.sessionId!, ...table.mergedSourceSessionIds] })),
     grossBySessionId: amountDueBySession,

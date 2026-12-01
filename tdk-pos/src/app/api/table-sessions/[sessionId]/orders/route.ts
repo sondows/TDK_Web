@@ -1,4 +1,5 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { createHash } from "node:crypto";
+import { and, eq, inArray, like } from "drizzle-orm";
 import { alias } from "drizzle-orm/mysql-core";
 
 import { db } from "@/db";
@@ -10,6 +11,7 @@ import { getPosLoginMode } from "@/lib/pos-login-mode";
 import { syncRiceOrderItemStock } from "@/lib/rice-stock";
 import { DailyOpeningRequiredError, ensureDailyOpeningCash } from "@/lib/daily-opening-cash";
 import { hasConsistentPotSpiciness } from "@/lib/pos-pot-spiciness";
+import { lockOrderMenus, readSessionPromotionSummary, recordOrderPromotions } from "@/lib/promotion-store";
 
 type RequestedItem = { menuId: number; qty: number; isComplimentary: boolean; components: Array<{ menuComponentId: number; qty: number }>; options: Array<{ modifierOptionId: number; qty: number }> };
 const CENTS_PER_UNIT = BigInt(100);
@@ -54,7 +56,26 @@ function parseRequestedItems(value: unknown): RequestedItem[] | null {
   return requested;
 }
 
-export async function POST(request: Request, { params }: { params: Promise<{ sessionId: string }> }) {
+type Context = { params: Promise<{ sessionId: string }> };
+
+export async function GET(_request: Request, { params }: Context) {
+  const staff = await getCurrentStaff() ?? await getCurrentHosStaff();
+  if (!staff && await getPosLoginMode() !== "SHARED") return Response.json({ success: false }, { status: 401 });
+  const sessionId = Number((await params).sessionId);
+  if (!Number.isSafeInteger(sessionId) || sessionId <= 0) return Response.json({ success: false }, { status: 400 });
+  try {
+    const promotion = await db.transaction(async tx => {
+      const [session] = await tx.select({ id: tableSessions.sessionId }).from(tableSessions)
+        .where(and(eq(tableSessions.sessionId, sessionId), eq(tableSessions.status, "OPEN"))).limit(1);
+      return session ? readSessionPromotionSummary(tx, sessionId) : null;
+    }, { isolationLevel: "repeatable read", accessMode: "read only" });
+    return Response.json({ success: true, promotion }, { headers: { "Cache-Control": "no-store" } });
+  } catch {
+    return Response.json({ success: false }, { status: 503 });
+  }
+}
+
+export async function POST(request: Request, { params }: Context) {
   try {
     const posStaff = await getCurrentStaff();
     const hosStaff = posStaff ? null : await getCurrentHosStaff();
@@ -63,16 +84,32 @@ export async function POST(request: Request, { params }: { params: Promise<{ ses
     if (!currentStaff && !sharedMode) return Response.json({ success: false, message: "로그인이 필요합니다." }, { status: 401 });
 
     const sessionId = Number((await params).sessionId);
-    const body = await request.json() as { items?: unknown };
-    const requestedItems = parseRequestedItems(body.items);
+    const body = await request.json().catch(() => null) as { items?: unknown; requestId?: unknown } | null;
+    const requestedItems = parseRequestedItems(body?.items);
     if (!Number.isSafeInteger(sessionId) || sessionId <= 0 || !requestedItems) return Response.json({ success: false, message: "주문 요청이 올바르지 않습니다." }, { status: 400 });
+    const requestId = body?.requestId;
+    if (requestId !== undefined && (typeof requestId !== "string" || !/^(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i.test(requestId)))
+      return Response.json({ success: false, message: "주문 요청 번호가 올바르지 않습니다." }, { status: 400 });
+    const marker = requestId && `tdk-order-request:${requestId.toLowerCase()}:`;
+    // POS order headers reserve note for this marker. Customer notes live in qr_orders.
+    const note = marker ? marker + createHash("sha256").update(JSON.stringify(requestedItems)).digest("hex") : undefined;
 
-    await db.transaction(async tx => {
+    const result = await db.transaction(async tx => {
       if (!hosStaff) await ensureDailyOpeningCash(tx);
-      const [session] = await tx.select({ sessionId: tableSessions.sessionId }).from(tableSessions).where(and(eq(tableSessions.sessionId, sessionId), eq(tableSessions.status, "OPEN"))).for("update").limit(1);
-      if (!session) throw new OrderValidationError("테이블 세션이 종료되었거나 존재하지 않습니다.");
+      const [session] = await tx.select({ status: tableSessions.status }).from(tableSessions)
+        .where(eq(tableSessions.sessionId, sessionId)).for("update").limit(1);
+      if (session && marker) {
+        const [existing] = await tx.select({ orderId: orders.orderId, note: orders.note }).from(orders)
+          .where(and(eq(orders.sessionId, sessionId), like(orders.note, marker + "%"))).limit(1);
+        if (existing) {
+          if (existing.note !== note) throw new OrderValidationError("같은 요청 번호에 다른 주문이 제출되었습니다.");
+          return { orderId: existing.orderId, duplicate: true };
+        }
+      }
+      if (session?.status !== "OPEN") throw new OrderValidationError("테이블 세션이 종료되었거나 존재하지 않습니다.");
 
       const menuIds = [...new Set(requestedItems.map(item => item.menuId))];
+      await lockOrderMenus(tx, menuIds);
       const availableMenus = await tx.select({ menuId: menus.menuId, posName: menus.posName, price: menus.price, prepStationId: menus.prepStationId, kdsKind: menus.kdsKind, kdsGroupKey: menus.kdsGroupKey }).from(menus).where(and(inArray(menus.menuId, menuIds), eq(menus.isActive, 1)));
       if (availableMenus.length !== menuIds.length) throw new OrderValidationError("판매할 수 없는 메뉴가 포함되어 있습니다.");
       const menuById = new Map(availableMenus.map(menu => [menu.menuId, menu]));
@@ -148,6 +185,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ ses
         createdByStaffId: currentStaff?.staffId,
         acceptedByStaffId: currentStaff?.staffId,
         acceptedAt: currentStaff ? new Date() : null,
+        note,
       });
       const orderId = Number(orderInsert.insertId);
       for (const snapshot of snapshots) {
@@ -167,9 +205,12 @@ export async function POST(request: Request, { params }: { params: Promise<{ ses
           await syncRiceOrderItemStock(tx, Number(inserted.insertId), component.componentMenuId, component.qty, currentStaff?.staffId ?? null, true);
         }
       }
-    });
+      await recordOrderPromotions(tx, sessionId, orderId,
+        snapshots.filter(snapshot => !snapshot.isComplimentary).map(snapshot => snapshot.menu.menuId));
+      return { orderId, duplicate: false };
+    }, { isolationLevel: "read committed" });
 
-    return Response.json({ success: true, message: "주문을 저장했습니다." });
+    return Response.json({ success: true, ...result, message: "주문을 저장했습니다." });
   } catch (error) {
     if (error instanceof DailyOpeningRequiredError) return Response.json({ success: false, openingRequired: true, message: error.message }, { status: 428 });
     if (error instanceof OrderValidationError) return Response.json({ success: false, message: error.message }, { status: 409 });

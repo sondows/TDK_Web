@@ -45,3 +45,15 @@ test("grouped and merged sessions count as one bill with discounts and partial p
   input.payments = [{ checkoutId: 9, appliedAmount: "10000" }];
   assert.deepEqual(calculatePendingSales(input), { amount: 45000, count: 1 });
 });
+
+test("open coupon covers extra orders on its own visit and pending sales keep the other table balance", () => {
+  const input = empty();
+  input.sessions = [1, 2].map(sessionId => ({ sessionId, groupId: 7 }));
+  input.items = [item(11, 1, 20000), item(12, 1, 4000), item(21, 2, 5000)];
+  input.checkoutLinks = [{ checkoutId: 9, orderItemId: 11, status: "PAID" }];
+  input.payments = [{ checkoutId: 9, appliedAmount: "20000" }];
+  input.visitTenders = [{ paymentId: 5, checkoutId: 9, sessionId: 1, applied: 20000, couponFace: 30000 }];
+  assert.deepEqual(calculatePendingSales(input), { amount: 5000, count: 1 });
+  input.items[1].unitPrice = "14000";
+  assert.deepEqual(calculatePendingSales(input), { amount: 9000, count: 1 });
+});

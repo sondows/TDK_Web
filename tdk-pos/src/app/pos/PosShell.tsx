@@ -1,5 +1,6 @@
 "use client";
 import { readJsonResponse } from "@/lib/api-response";
+import { orderSubmission, type OrderSubmission } from "@/lib/order-submission";
 /* eslint-disable @next/next/no-img-element */
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -440,11 +441,17 @@ const takeoutPanelSessions: TakeoutSession[] = displayTakeouts.flatMap(session =
    setTab("pending");
   }
  };
+ const pendingOrderSubmission = useRef<OrderSubmission | null>(null);
  const saveCartToSession = async (sessionId: number) => {
   try {
-   const response = await fetch(`/api/table-sessions/${sessionId}/orders`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ items: cart.map(item => ({ menuId: item.menuId, qty: item.qty, isComplimentary: item.isComplimentary === true, options: (item.options ?? []).map(option => ({ modifierOptionId: option.modifierOptionId, qty: option.qty })), components: (item.components ?? []).map(component => ({ menuComponentId: component.menuComponentId, qty: component.qty })) })) }) });
+   const items = cart.map(item => ({ menuId: item.menuId, qty: item.qty, isComplimentary: item.isComplimentary === true,
+    options: (item.options ?? []).map(option => ({ modifierOptionId: option.modifierOptionId, qty: option.qty })),
+    components: (item.components ?? []).map(component => ({ menuComponentId: component.menuComponentId, qty: component.qty })) }));
+   const response = await fetch(`/api/table-sessions/${sessionId}/orders`, { method: "POST",
+    headers: { "Content-Type": "application/json" }, body: orderSubmission(pendingOrderSubmission, sessionId, items) });
    const result = await readJsonResponse(response, response.url, "API request") as { success?: boolean; message?: string; openingRequired?: boolean };
    if (response.status === 428 && result.openingRequired) return "OPENING_REQUIRED";
+   if (response.ok && result.success) pendingOrderSubmission.current = null;
    return response.ok && result.success ? null : result.message ?? "주문 저장에 실패했습니다.";
   } catch { return "주문 저장 중 네트워크 오류가 발생했습니다."; }
  };

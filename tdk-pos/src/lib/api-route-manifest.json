@@ -181,6 +181,26 @@
                     ]
     },
     {
+        "path":  "/api/admin/promotions",
+        "methods":  [
+                        "GET",
+                        "POST"
+                    ]
+    },
+    {
+        "path":  "/api/admin/promotions/:id",
+        "methods":  [
+                        "GET",
+                        "PATCH"
+                    ]
+    },
+    {
+        "path":  "/api/admin/promotions/preview",
+        "methods":  [
+                        "POST"
+                    ]
+    },
+    {
         "path":  "/api/admin/qr-codes",
         "methods":  [
                         "GET",
@@ -1111,6 +1131,7 @@
     {
         "path":  "/api/table-sessions/:sessionId/orders",
         "methods":  [
+                        "GET",
                         "POST"
                     ]
     },
@@ -1130,7 +1151,9 @@
     {
         "path":  "/api/table-sessions/party-groups/:groupId",
         "methods":  [
-                        "DELETE"
+                        "DELETE",
+                        "GET",
+                        "PATCH"
                     ]
     },
     {

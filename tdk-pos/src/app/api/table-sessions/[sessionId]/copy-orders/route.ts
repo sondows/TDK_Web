@@ -15,6 +15,7 @@ import { getCurrentStaff } from "@/lib/auth";
 import { getPosLoginMode } from "@/lib/pos-login-mode";
 import { DailyOpeningRequiredError, ensureDailyOpeningCash } from "@/lib/daily-opening-cash";
 import { syncRiceOrderItemStock } from "@/lib/rice-stock";
+import { lockOrderMenus, recordOrderPromotions } from "@/lib/promotion-store";
 
 const CENTS = BigInt(100);
 
@@ -72,7 +73,11 @@ export async function POST(request: Request, { params }: { params: Promise<{ ses
       if (!source || source.tableId === null) throw new CopyValidationError("사용 중인 테이블을 선택해 주세요.");
       if (destinations.includes(source.tableId)) throw new CopyValidationError("원본 테이블은 복사 대상으로 선택할 수 없습니다.");
 
-      await tx.execute(sql`SELECT session_id FROM table_sessions WHERE session_id = ${sourceSessionId} FOR UPDATE`);
+      const [lockedSource] = await tx.select({ groupId: tableSessions.groupId, tableId: tableSessions.tableId, status: tableSessions.status })
+        .from(tableSessions).where(eq(tableSessions.sessionId, sourceSessionId)).for("update").limit(1);
+      if (!lockedSource || lockedSource.status !== "OPEN" || lockedSource.groupId !== source.groupId || lockedSource.tableId !== source.tableId) {
+        throw new CopyValidationError("일행 정보가 변경되었습니다. 다시 선택해 주세요.");
+      }
       const sourceMerges = await tx.select({ mergeId: tableSessionMerges.mergeId }).from(tableSessionMerges)
         .where(and(eq(tableSessionMerges.status, "ACTIVE"), sql`(${tableSessionMerges.sourceSessionId} = ${sourceSessionId} OR ${tableSessionMerges.destinationSessionId} = ${sourceSessionId})`));
       if (sourceMerges.length) throw new CopyValidationError("합석 중인 테이블은 합석 분리 후 주문을 복사해 주세요.");
@@ -117,13 +122,15 @@ export async function POST(request: Request, { params }: { params: Promise<{ ses
         await tx.update(tableSessions).set({ groupId }).where(and(eq(tableSessions.sessionId, sourceSessionId), eq(tableSessions.status, "OPEN")));
       } else {
         const [group] = await tx.select({ groupId: partyGroups.groupId }).from(partyGroups)
-          .where(and(eq(partyGroups.groupId, groupId), eq(partyGroups.status, "ACTIVE"))).limit(1);
+          .where(and(eq(partyGroups.groupId, groupId), eq(partyGroups.status, "ACTIVE"))).for("update").limit(1);
         if (!group) throw new CopyValidationError("일행 정보가 변경되었습니다. 다시 선택해 주세요.");
       }
 
       const totalCents = effectiveItems.reduce((sum, item) => sum + (item.itemType === "SERVICE" ? BigInt(0) : cents(item.unitPrice) * BigInt(item.effectiveQty)), BigInt(0));
       const totalAmount = decimal(totalCents);
       const tableNoById = new Map(destinationRows.map(table => [table.tableId, table.tableNo]));
+      await lockOrderMenus(tx, [...new Set(effectiveItems.map(item => item.menuId))]);
+      const promotionMenuIds = effectiveItems.filter(item => item.itemType === "NORMAL").map(item => item.menuId);
 
       for (const destinationTableId of destinations) {
         const [sessionInsert] = await tx.insert(tableSessions).values({
@@ -181,10 +188,11 @@ export async function POST(request: Request, { params }: { params: Promise<{ ses
             totalAmount: option.totalAmount,
           })));
         }
+        await recordOrderPromotions(tx, destinationSessionId, destinationOrderId, promotionMenuIds);
       }
 
       return { sourceTableNo: source.tableNo, destinationTableNos: destinations.map(id => tableNoById.get(id) ?? String(id)) };
-    });
+    }, { isolationLevel: "read committed" });
 
     return Response.json({ success: true, ...result });
   } catch (error) {

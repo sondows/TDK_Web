@@ -134,7 +134,7 @@ async function linkedOrderBundleAddonTaskIds(connection: PoolConnection, potTask
   return addonTaskIds;
 }
 
-async function materializeOrder(connection: PoolConnection, orderId: number) {
+export async function materializeKdsOrder(connection: PoolConnection, orderId: number) {
   const [items] = await connection.query<SourceRow[]>(`
     SELECT oi.order_item_id AS itemId, oi.parent_order_item_id AS parentItemId,
       oi.menu_id AS menuId, oi.item_type AS itemType, m.kds_kind AS kdsKind,
@@ -201,7 +201,7 @@ export async function syncKdsOrders() {
           WHERE oi.order_id=o.order_id AND oi.parent_order_item_id IS NULL AND m.kds_kind<>'NONE' AND m.kds_visible=1)
       ORDER BY o.order_id`, [cursor.initialOrderId]);
     for (const orderId of new Set([...openOldOrders, ...newOrders].map(row => Number(row.orderId)))) {
-      await materializeOrder(connection, orderId);
+      await materializeKdsOrder(connection, orderId);
     }
     // A newly materialized cross-session add-on may arrive while its unique pot
     // is already cooking. Start that SOLO task in the same persisted state so

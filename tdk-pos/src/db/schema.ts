@@ -436,13 +436,53 @@ export const discountRules = mysqlTable(
   ]
 );
 
+export const promotions = mysqlTable("promotions", {
+  promotionId: bigint("promotion_id", { mode: "number", unsigned: true }).autoincrement().primaryKey(),
+  name: varchar("name", { length: 150 }).notNull(),
+  menuId: bigint("menu_id", { mode: "number", unsigned: true }).notNull().references(() => menus.menuId),
+  kind: mysqlEnum("kind", ["N_PLUS_M", "AMOUNT", "PERCENT", "FIXED_PRICE"]).notNull(),
+  revision: int("revision", { unsigned: true }).notNull().default(1),
+  enabled: tinyint("enabled").notNull().default(0),
+  startsAt: datetime("starts_at"),
+  endsAt: datetime("ends_at"),
+  buyQuantity: int("buy_quantity", { unsigned: true }),
+  rewardQuantity: int("reward_quantity", { unsigned: true }),
+  value: int("value", { unsigned: true }),
+  createdAt: datetime("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  updatedAt: datetime("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+}, table => [index("idx_promotion_menu").on(table.menuId, table.enabled)]);
+
+export const promotionEvents = mysqlTable("promotion_events", {
+  eventId: bigint("event_id", { mode: "number", unsigned: true }).autoincrement().primaryKey(),
+  requestKey: varchar("request_key", { length: 100 }).notNull(),
+  promotionId: bigint("promotion_id", { mode: "number", unsigned: true }).notNull().references(() => promotions.promotionId),
+  sessionId: bigint("session_id", { mode: "number", unsigned: true }).notNull().references(() => tableSessions.sessionId),
+  menuId: bigint("menu_id", { mode: "number", unsigned: true }).notNull().references(() => menus.menuId),
+  orderItemId: bigint("order_item_id", { mode: "number", unsigned: true }).references(() => orderItems.orderItemId),
+  ruleSnapshot: longtext("rule_snapshot").notNull(),
+  priceSnapshot: longtext("price_snapshot").notNull(),
+  discountedQuantity: int("discounted_quantity", { unsigned: true }).notNull(),
+  discountDelta: bigint("discount_delta", { mode: "number" }).notNull(),
+  eventType: mysqlEnum("event_type", ["APPLY", "ADJUST", "CANCEL"]).notNull(),
+  createdAt: datetime("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+}, table => [uniqueIndex("uq_promotion_event_request").on(table.requestKey),
+  index("idx_promotion_event_session").on(table.sessionId, table.menuId, table.promotionId)]);
+
+export const promotionVersions = mysqlTable("promotion_versions", {
+  promotionId: bigint("promotion_id", { mode: "number", unsigned: true }).notNull().references(() => promotions.promotionId),
+  revision: int("revision", { unsigned: true }).notNull(),
+  ruleSnapshot: longtext("rule_snapshot").notNull(),
+  createdAt: datetime("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+}, table => [primaryKey({ columns: [table.promotionId, table.revision] })]);
+
 export const partyGroups = mysqlTable("party_groups", {
   groupId: bigint("group_id", { mode: "number", unsigned: true }).autoincrement().primaryKey(),
   status: mysqlEnum("status", ["ACTIVE", "RELEASED"]).notNull().default("ACTIVE"),
   createdByStaffId: bigint("created_by_staff_id", { mode: "number", unsigned: true }),
   createdAt: datetime("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
   releasedAt: datetime("released_at"),
-});
+  partyCustomerId: bigint("party_customer_id", { mode: "number", unsigned: true }).references(() => customers.customerId, { onDelete: "set null" }),
+}, table => [index("idx_party_groups_customer").on(table.partyCustomerId)]);
 
 export const tableSessions = mysqlTable("table_sessions", {
   sessionId: bigint("session_id", {

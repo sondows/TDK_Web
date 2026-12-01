@@ -1,5 +1,6 @@
 "use client";
 import { readJsonResponse } from "@/lib/api-response";
+import { orderSubmission, type OrderSubmission } from "@/lib/order-submission";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -175,6 +176,7 @@ export default function HosHome({ staffLoginId, idleResetSeconds }: { staffLogin
   const fullCancelLockRef = useRef(false);
   const successToastTimerRef = useRef<number | null>(null);
   const sendLock = useRef(false);
+  const pendingOrderSubmission = useRef<OrderSubmission | null>(null);
   const peopleSaveLockRef = useRef(false);
   const logoutInFlightRef = useRef(false);
   const detailSheetCloseTimerRef = useRef<number | null>(null);
@@ -816,11 +818,13 @@ export default function HosHome({ staffLoginId, idleResetSeconds }: { staffLogin
           setDetail(current => current ? { ...current,
             session: { sessionId: created.sessionId, relatedSessionIds: [created.sessionId], customerId: null, customerName: null, personCount: initialPersonCount, babyCount: 0 } } : current);
         }
+        const items = draft.map(item => ({ menuId: item.menuId, qty: item.qty, isComplimentary: false,
+          options: item.options, components: item.components }));
         await readJson(await fetchHos(`/api/table-sessions/${sessionId}/orders`, {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ items: draft.map(item => ({ menuId: item.menuId, qty: item.qty, isComplimentary: false,
-            options: item.options, components: item.components })) }),
+          body: orderSubmission(pendingOrderSubmission, sessionId, items),
         }));
+        pendingOrderSubmission.current = null;
       }
       if (submittingCancellations && options?.keepDetailOpenAfterCancel) {
         showSuccessToast("전체 주문을 취소했습니다.", "center");

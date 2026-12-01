@@ -3,6 +3,7 @@ import { and, eq, inArray, ne } from "drizzle-orm";
 import { db } from "@/db";
 import { checkoutItems, checkouts, orderItemCancellations, orderItems, orders, payments, tableSessionDiscounts, tableSessionMerges, tableSessions } from "@/db/schema";
 import { calculatePendingSales } from "@/lib/pending-sales-calculation";
+import { readVisitTenders } from "@/lib/visit-coupon-store";
 
 /** Current open bills only. The database does not retain enough history for past dates. */
 export async function loadCurrentPendingSales() {
@@ -32,6 +33,7 @@ export async function loadCurrentPendingSales() {
       ? await tx.select({ checkoutId: payments.checkoutId, appliedAmount: payments.appliedAmount })
         .from(payments).where(and(inArray(payments.checkoutId, checkoutIds), eq(payments.status, "APPROVED")))
       : [];
-    return calculatePendingSales({ sessions, merges, items, cancellations, discounts, checkoutLinks, payments: paymentRows });
+    const visitTenders = await readVisitTenders(tx, sessionIds);
+    return calculatePendingSales({ sessions, merges, items, cancellations, discounts, checkoutLinks, payments: paymentRows, visitTenders });
   });
 }

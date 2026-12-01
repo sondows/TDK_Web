@@ -1,46 +1,105 @@
-import { and, eq } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 
 import { db } from "@/db";
-import { diningTables, partyGroups, tableSessions } from "@/db/schema";
+import { auditLogs, customers, diningTables, partyGroups, tableSessions } from "@/db/schema";
 import { getCurrentStaff } from "@/lib/auth";
-import { getPosLoginMode } from "@/lib/pos-login-mode";
 
-export async function DELETE(_request: Request, { params }: { params: Promise<{ groupId: string }> }) {
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+type Context = { params: Promise<{ groupId: string }> };
+const headers = { "Cache-Control": "no-store" };
+const failure = (message: string, status: number) => Response.json({ success: false, message }, { status, headers });
+const changed = () => failure("일행 정보가 변경되었습니다. 새로고침 후 다시 선택해 주세요.", 409);
+const validId = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+const validCustomerId = (value: unknown): value is number | null => value === null || validId(value);
+
+async function loadParty(tx: Tx, groupId: number, lock: boolean) {
+  // Match checkout's session-before-group order. Do not lock dining tables here.
+  const sessionQuery = () => tx.select({ sessionId: tableSessions.sessionId, tableId: tableSessions.tableId })
+    .from(tableSessions).where(and(eq(tableSessions.groupId, groupId), eq(tableSessions.status, "OPEN"),
+      eq(tableSessions.sessionKind, "DINE_IN"))).orderBy(asc(tableSessions.sessionId));
+  const sessions = await (lock ? sessionQuery().for("update") : sessionQuery());
+  const groupQuery = tx.select({ customerId: partyGroups.partyCustomerId, status: partyGroups.status })
+    .from(partyGroups).where(eq(partyGroups.groupId, groupId)).limit(1);
+  const [group] = await (lock ? groupQuery.for("update") : groupQuery);
+  const currentSessions = lock ? await sessionQuery() : sessions;
+  const consistent = sessions.length === currentSessions.length && sessions.every((session, index) =>
+    session.sessionId === currentSessions[index].sessionId && session.tableId === currentSessions[index].tableId);
+  const tableIds = sessions.flatMap(session => session.tableId === null ? [] : [session.tableId]);
+  const tables = tableIds.length ? await tx.select({ tableId: diningTables.tableId, tableNo: diningTables.tableNo })
+    .from(diningTables).where(and(inArray(diningTables.tableId, tableIds), eq(diningTables.isActive, 1))) : [];
+  const activeTableIds = new Set(tables.map(table => table.tableId));
+  const sessionIds = sessions.filter(session => session.tableId !== null && activeTableIds.has(session.tableId)).map(session => session.sessionId);
+  return { group, customerId: group?.customerId ?? null, sessionIds, tables, consistent };
+}
+
+async function recordChange(tx: Tx, staffId: number, groupId: number, previousCustomerId: number | null, customerId: number | null, reason: "SELECTION" | "PARTY_RELEASE") {
+  await tx.insert(auditLogs).values({ staffId, entityType: "PARTY_GROUP", entityId: groupId,
+    actionType: "PARTY_CUSTOMER_CHANGED", description: JSON.stringify({ previousCustomerId, customerId, reason }) });
+}
+
+async function manage(request: Request, { params }: Context) {
   const currentStaff = await getCurrentStaff();
-  const sharedMode = await getPosLoginMode() === "SHARED";
-  if (!currentStaff && !sharedMode) return Response.json({ success: false, message: "로그인이 필요합니다." }, { status: 401 });
-
+  if (!currentStaff) return failure("POS 직원 로그인이 필요합니다.", 401);
   const groupId = Number((await params).groupId);
-  if (!Number.isInteger(groupId) || groupId <= 0) return Response.json({ success: false, message: "유효한 일행 정보가 필요합니다." }, { status: 400 });
+  if (!validId(groupId)) return failure("유효한 일행 정보가 필요합니다.", 400);
+
+  const action = request.method;
+  const body = action === "PATCH" ? await request.json().catch(() => null) as {
+    customerId?: unknown;
+    expectedCustomerId?: unknown;
+    sessionIds?: unknown;
+  } | null : null;
+  const sessionIds = body?.sessionIds;
+  const customerId = body?.customerId;
+  const expectedCustomerId = body?.expectedCustomerId;
+  const validSelection = Array.isArray(sessionIds) && sessionIds.length >= 2 && sessionIds.every(validId)
+    && new Set(sessionIds).size === sessionIds.length && validCustomerId(customerId) && validCustomerId(expectedCustomerId);
+  if (action === "PATCH" && !validSelection) return failure("일행과 고객 선택 정보를 확인해 주세요.", 400);
 
   try {
-    const result = await db.transaction(async (tx) => {
-      const [group] = await tx.select({ groupId: partyGroups.groupId })
-        .from(partyGroups)
-        .where(eq(partyGroups.groupId, groupId))
-        .limit(1);
-      if (!group) return { error: "일행 정보를 찾을 수 없습니다.", status: 404 as const };
+    return await db.transaction(async tx => {
+      const party = await loadParty(tx, groupId, action !== "GET");
+      if (!party.group) return failure("일행 정보를 찾을 수 없습니다.", 404);
+      if (!party.consistent || party.group.status !== "ACTIVE" || party.sessionIds.length < 2) return changed();
 
-      const sessions = await tx.select({ sessionId: tableSessions.sessionId, tableNo: diningTables.tableNo })
-        .from(tableSessions)
-        .innerJoin(diningTables, eq(tableSessions.tableId, diningTables.tableId))
-        .where(and(eq(tableSessions.groupId, groupId), eq(tableSessions.status, "OPEN"), eq(diningTables.isActive, 1)));
-      if (sessions.length < 2) return { error: "일행 정보가 변경되었습니다. 다시 선택해 주세요.", status: 409 as const };
+      if (action === "DELETE") {
+        await tx.update(tableSessions).set({ groupId: null })
+          .where(and(eq(tableSessions.groupId, groupId), eq(tableSessions.status, "OPEN")));
+        await tx.update(partyGroups).set({ status: "RELEASED", partyCustomerId: null, releasedAt: sql`CURRENT_TIMESTAMP` })
+          .where(eq(partyGroups.groupId, groupId));
+        if (party.customerId !== null) {
+          await recordChange(tx, currentStaff.staffId, groupId, party.customerId, null, "PARTY_RELEASE");
+        }
+        return Response.json({ success: true, tableNos: party.tables.map(table => table.tableNo).sort((a, b) => a.localeCompare(b, "ko", { numeric: true })) }, { headers });
+      }
 
-      const updated = await tx.update(tableSessions)
-        .set({ groupId: null })
-        .where(and(eq(tableSessions.groupId, groupId), eq(tableSessions.status, "OPEN")));
-      if (updated[0].affectedRows !== sessions.length) throw new Error("PARTY_GROUP_CHANGED");
-
-      return { tableNos: sessions.map(session => session.tableNo).sort((a, b) => a.localeCompare(b, "ko", { numeric: true })) };
-    });
-
-    if ("error" in result) return Response.json({ success: false, message: result.error }, { status: result.status });
-    return Response.json({ success: true, ...result });
+      if (action === "PATCH" && validSelection) {
+        if (sessionIds.length !== party.sessionIds.length || party.sessionIds.some(id => !sessionIds.includes(id))
+          || expectedCustomerId !== party.customerId) return changed();
+        if (customerId !== null) {
+          const [customer] = await tx.select({ id: customers.customerId }).from(customers)
+            .where(and(eq(customers.customerId, customerId), eq(customers.isActive, 1))).for("update").limit(1);
+          if (!customer) return failure("선택할 수 있는 고객을 찾지 못했습니다.", 404);
+        }
+        if (customerId !== party.customerId) {
+          await tx.update(partyGroups).set({ partyCustomerId: customerId }).where(eq(partyGroups.groupId, groupId));
+          await recordChange(tx, currentStaff.staffId, groupId, party.customerId, customerId, "SELECTION");
+        }
+      }
+      const assignedId = validSelection ? customerId : party.customerId;
+      const [customer] = assignedId === null ? [] : await tx.select({ name: customers.name })
+        .from(customers).where(eq(customers.customerId, assignedId)).limit(1);
+      return Response.json({ success: true, party: { groupId, sessionIds: party.sessionIds, customerId: assignedId, customerName: customer?.name.trim() || null } }, { headers });
+    }, { isolationLevel: action === "GET" ? "repeatable read" : "read committed" });
   } catch (error) {
-    if (error instanceof Error && error.message === "PARTY_GROUP_CHANGED") {
-      return Response.json({ success: false, message: "일행 정보가 변경되었습니다. 다시 선택해 주세요." }, { status: 409 });
-    }
-    return Response.json({ success: false, message: "일행 취소 처리에 실패했습니다." }, { status: 500 });
+    const cause = error as { code?: string; cause?: { code?: string } };
+    const code = cause.cause?.code ?? cause.code;
+    if (code === "ER_LOCK_DEADLOCK" || code === "ER_LOCK_WAIT_TIMEOUT") return changed();
+    console.error("POS party group request failed", { action, code });
+    return failure("일행 정보를 처리하지 못했습니다.", 500);
   }
 }
+
+export const GET = manage;
+export const PATCH = manage;
+export const DELETE = manage;

@@ -68,9 +68,31 @@ function hosDefaultSelections(groups: QrMenu["groups"]) {
   return selections;
 }
 
-export default function QrMenuClient({ waitingMode = false, tableOrderMode = false, initialOrderingStatus,
+function QrCartPromotionPreview({ cart }: { cart: QrCartLine[] }) {
+  const body = JSON.stringify({ previewPromotion: true, cart });
+  const [result, setResult] = useState<{ body: string; discount: number } | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      void fetch("/api/qr/table-orders", { method: "POST", headers: { "Content-Type": "application/json" },
+        body, signal: controller.signal })
+        .then(async response => {
+          const data = await readJsonResponse(response, response.url, "행사 미리보기") as { preview?: { additionalDiscount: number }[] };
+          if (response.ok && data.preview && !controller.signal.aborted) {
+            setResult({ body, discount: data.preview.reduce((sum, entry) => sum + entry.additionalDiscount, 0) });
+          }
+        }).catch(() => undefined);
+    }, 250);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [body]);
+  return result?.body === body ? <p data-qr-promotion-preview className="mt-2 rounded bg-amber-50 p-2 text-xs font-semibold text-amber-950">
+    개발 확인용 예상 추가 할인 {formatQrCartPrice(result.discount)} · 할인 미반영 — 결제 연동 전
+  </p> : null;
+}
+
+export default function QrMenuClient({ waitingMode = false, tableOrderMode = false, initialOrderingStatus, promotionPreviewEnabled = false,
   qrAuthGuide = DEFAULT_QR_AUTH_GUIDE, cartTableId = null, initialTitleData, notices = [] }: {
-  waitingMode?: boolean; tableOrderMode?: boolean; initialOrderingStatus?: QrOrderingStatus;
+  waitingMode?: boolean; tableOrderMode?: boolean; initialOrderingStatus?: QrOrderingStatus; promotionPreviewEnabled?: boolean;
   qrAuthGuide?: QrAuthGuide; cartTableId?: number | null; initialTitleData: QrPublicTitleSettings; notices?: QrPublicNotice[];
 }) {
   const router = useRouter();
@@ -1551,6 +1573,7 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
         <div className="shrink-0 border-t border-slate-200 bg-white px-4 pb-2 pt-3"><div className="mx-auto max-w-xl">
           {waitingMode && <>{waitError && <p className="mt-3 text-sm font-semibold text-red-600" role="alert">{waitError}</p>}<button className="mt-3 min-h-12 w-full rounded-xl bg-blue-600 font-extrabold text-white disabled:opacity-50" disabled={!cart.length || waitBusy || Boolean(waitOrder && ["PENDING", "ASSIGNED"].includes(waitOrder.status) && !editingWaitOrder)} onClick={() => void submitWaitOrder()} type="button">{waitBusy ? "\uCC98\uB9AC \uC911..." : editingWaitOrder ? "\uB300\uAE30 \uC8FC\uBB38 \uC218\uC815 \uC800\uC7A5" : "\uB300\uAE30 \uC8FC\uBB38 \uB4F1\uB85D"}</button></>}
           {tableOrderMode && <>
+            {promotionPreviewEnabled && cartSheetOpen && cart.length > 0 && <QrCartPromotionPreview cart={cart} />}
             {orderingMessage && <p className="mt-3 text-sm font-semibold text-red-600" role="alert">{orderingMessage}</p>}
             {representativeState === "OWN_PENDING" && <p className="mt-3 text-sm font-semibold text-slate-700" role="status">주문 승인 대기 중</p>}
             {representativeState === "STALE" && <p className="mt-3 text-sm font-semibold text-red-600" role="alert">{QR_STALE_CLAIM_MESSAGE}</p>}

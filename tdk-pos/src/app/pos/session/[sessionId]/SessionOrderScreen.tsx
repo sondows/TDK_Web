@@ -1,7 +1,8 @@
 "use client";
 import { readJsonResponse } from "@/lib/api-response";
+import { orderSubmission, type OrderSubmission } from "@/lib/order-submission";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import PosSubHeader from "../../PosSubHeader";
 import { useHorizontalScroll } from "@/hooks/useHorizontalScroll";
@@ -54,6 +55,7 @@ export default function SessionOrderScreen({
   );
   const [cart, setCart] = useState<CartItem[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const pendingOrderSubmission = useRef<OrderSubmission | null>(null);
   const [isClosing, setIsClosing] = useState(false);
   const [isCloseConfirmationOpen, setIsCloseConfirmationOpen] = useState(false);
   const [cancelTarget, setCancelTarget] = useState<OrderItem | null>(null);
@@ -102,9 +104,8 @@ export default function SessionOrderScreen({
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            items: cart.map((item) => ({ menuId: item.menuId, qty: item.qty })),
-          }),
+          body: orderSubmission(pendingOrderSubmission, session.sessionId,
+            cart.map(item => ({ menuId: item.menuId, qty: item.qty }))),
         }
       );
       const result = (await readJsonResponse(response, response.url, "API request")) as { success: boolean; message?: string };
@@ -114,6 +115,7 @@ export default function SessionOrderScreen({
         return;
       }
 
+      pendingOrderSubmission.current = null;
       setCart([]);
       router.refresh();
     } catch {

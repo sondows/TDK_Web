@@ -24,6 +24,7 @@ export const adminNavigation: NavigationItem[] = [
     href: "/tdkadm/menus",
     children: [
       { label: "메뉴관리", href: "/tdkadm/menus" },
+      { label: "행사 관리", href: "/tdkadm/menus/promotions" },
       { label: "메뉴분류", href: "/tdkadm/menus/categories" },
       { label: "메뉴이미지", href: "/tdkadm/menus/images" },
       { label: "메뉴설명", href: "/tdkadm/menus/descriptions" },

@@ -7,6 +7,7 @@ import { getCurrentHosStaff } from "@/lib/hos-auth";
 import { getPosLoginMode } from "@/lib/pos-login-mode";
 import { cancelOrphanedUnpaidCheckouts } from "@/lib/orphan-checkout-cancellation";
 import { finishQrOrderAuthorizationForClosedVisits } from "@/lib/qr-table-order-claims";
+import { readVisitSettlement } from "@/lib/visit-coupon-store";
 
 export async function PATCH(_request: Request, { params }: { params: Promise<{ sessionId: string }> }) {
   const currentStaff = await getCurrentStaff();
@@ -27,6 +28,8 @@ export async function PATCH(_request: Request, { params }: { params: Promise<{ s
         tableId: tableSessions.tableId }).from(tableSessions).where(eq(tableSessions.sessionId, sessionId)).for("update").limit(1);
       if (!lockedSession || lockedSession.status !== "OPEN" || lockedSession.sessionKind !== "DINE_IN" ||
         lockedSession.tableId !== tableSession.tableId) return { kind: "CONFLICT" as const };
+      if ((await readVisitSettlement(tx, new Map([[sessionId, 0]]))).coupon.face > 0)
+        return { kind: "COUPON" as const };
       const customerSessionScope = lockedSession.tableId === null
         ? eq(qrSessions.sessionId, sessionId)
         : or(eq(qrSessions.sessionId, sessionId), and(isNull(qrSessions.sessionId),
@@ -54,6 +57,8 @@ export async function PATCH(_request: Request, { params }: { params: Promise<{ s
     });
     if (closed.kind === "PENDING_QR") return Response.json({ success: false,
       message: `미처리 QR 주문 ${closed.count}건을 먼저 승인하거나 거절한 뒤 테이블을 종료해 주세요.` }, { status: 409 });
+    if (closed.kind === "COUPON") return Response.json({ success: false,
+      message: "선불쿠폰이 등록된 회차는 계산 화면에서 결제완료로 종료해 주세요." }, { status: 409 });
     if (closed.kind !== "CLOSED") return Response.json({ success: false, message: "이미 종료되었거나 취소된 테이블입니다." }, { status: 409 });
     return Response.json({ success: true, message: "테이블 사용을 종료했습니다." });
   } catch {

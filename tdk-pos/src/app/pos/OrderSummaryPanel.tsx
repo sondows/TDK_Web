@@ -1,5 +1,6 @@
 "use client";
 import { readJsonResponse } from "@/lib/api-response";
+import type { readSessionPromotionSummary } from "@/lib/promotion-store";
 import { useEffect, useRef, useState } from "react";
 import PinAuthPanel from "@/components/PinAuthPanel";
 import PinKeypad from "@/components/PinKeypad";
@@ -12,6 +13,7 @@ import { buildOrderSummaryRows } from "@/lib/pos-order-summary-rows";
 import { getMenuChoice, type MenuChoiceModifier } from "@/lib/menu-choice-selection";
 import { spicyChoiceKey } from "@/lib/pos-pot-spiciness";
 import PaymentModal from "./PaymentModal";
+import PartyCustomerControl from "./PartyCustomerControl";
 import CustomerSelectDialog, { type SelectedCustomer } from "./CustomerSelectDialog";
 import PosSubHeader from "./PosSubHeader";
 import OrderTableInfoHeader from "./OrderTableInfoHeader";
@@ -230,6 +232,22 @@ export default function OrderSummaryPanel({
   onReceiptDraftPaymentMethodChange?: (method: "CASH" | "CARD") => void;
 }) {
   type SpicyOverride = { optionId: number; optionName: string; groupId: number; previousOptionId: number | null };
+  type PromotionSummary = Awaited<ReturnType<typeof readSessionPromotionSummary>>;
+  const promotionSessionId = receiptDraftMode ? null : selected?.sessionId ?? null;
+  const [promotion, setPromotion] = useState<PromotionSummary | null>(null);
+  const promotionOrderVersion = orderDetails.filter(order => order.sessionId === promotionSessionId)
+    .flatMap(order => order.items.map(item => [order.orderId, item.orderItemId, item.effectiveQty])).join("|");
+  useEffect(() => {
+    if (promotionSessionId === null) return;
+    const controller = new AbortController();
+    void fetch(`/api/table-sessions/${promotionSessionId}/orders`, { cache: "no-store", signal: controller.signal })
+      .then(async response => {
+        const data = await readJsonResponse(response, response.url, "행사 계산") as { promotion?: PromotionSummary };
+        if (!controller.signal.aborted) setPromotion(response.ok ? data.promotion ?? null : null);
+      }).catch(() => { if (!controller.signal.aborted) setPromotion(null); });
+    return () => controller.abort();
+  }, [promotionSessionId, promotionOrderVersion, selectionVersion]);
+  const currentPromotion = promotion?.sessionId === promotionSessionId ? promotion : null;
   const [spicyOverrides, setSpicyOverrides] = useState<Record<number, SpicyOverride>>({});
   const [spicyEdit, setSpicyEdit] = useState<{
     sourceOrderItemId: number; sessionId: number; selectionKey: string; title: string;
@@ -337,7 +355,9 @@ export default function OrderSummaryPanel({
       onCustomerSelectionChanged(physicalSessionIds, customer?.name ?? null, customer?.customerId ?? null);
     }
   };
-  const blockingUiOpen = paymentOpen || customerSelectOpen || c.confirm || c.reauth || activeSpicyEdit !== null;
+  const partyCustomerKey = selected?.sessionId && selected.groupId !== null && party?.tableNos.length ? `${selected.groupId}:${selected.sessionId}` : null;
+  const [openPartyCustomerKey, setOpenPartyCustomerKey] = useState<string | null>(null);
+  const blockingUiOpen = (openPartyCustomerKey !== null && openPartyCustomerKey === partyCustomerKey) || paymentOpen || customerSelectOpen || c.confirm || c.reauth || activeSpicyEdit !== null;
   useEffect(() => {
     onBlockingUiChange(blockingUiOpen);
   }, [blockingUiOpen, onBlockingUiChange]);
@@ -783,6 +803,13 @@ export default function OrderSummaryPanel({
           </div>
         </>}
         {hasBillingDiscount && prepaidRow}
+        {currentPromotion && (currentPromotion.discount > 0 || currentPromotion.adjustmentDelta < 0) &&
+          <div data-pos-promotion-summary className="mt-3 space-y-1 rounded-lg bg-amber-50 p-2 text-xs font-semibold text-amber-950">
+            <p>할인 미반영 — 결제 연동 전</p>
+            <p>정상 주문금액 {money(currentPromotion.gross)}</p>
+            <p>예상 행사 할인 -{money(currentPromotion.discount)}</p>
+            <p>행사 적용 예상액 {money(currentPromotion.expectedAmount)}</p>
+          </div>}
         <div className={`mt-3 flex justify-between border-t ${viewTab === "summary" ? "border-blue-200" : detailOrangeTheme.border} pt-3 text-base font-bold text-slate-900`}>
           <span>받을금액</span>
           <b className="text-lg font-extrabold text-blue-700">{money(receivableAmount)}</b>
@@ -903,6 +930,10 @@ export default function OrderSummaryPanel({
                 <button aria-pressed={receiptDraftPaymentMethod === "CARD"} className={`min-h-11 rounded-xl font-bold ${receiptDraftPaymentMethod === "CARD" ? "bg-blue-600 text-white" : "bg-slate-100 text-slate-700"}`} onClick={() => onReceiptDraftPaymentMethodChange?.("CARD")} type="button">카드</button>
               </fieldset>
             )}
+            {partyCustomerKey && selected?.sessionId && selected.groupId !== null && <PartyCustomerControl
+              key={partyCustomerKey} groupId={selected.groupId} sessionId={selected.sessionId}
+              className="mb-2 min-h-10 rounded-lg border border-slate-300 px-3 text-sm font-semibold text-slate-800"
+              onOpenChange={open => setOpenPartyCustomerKey(open ? partyCustomerKey : null)} />}
             <button
               className="min-h-14 w-full rounded-xl bg-blue-600 font-bold text-white"
               disabled={receiptDraftMode ? !cart.length || submitting : !selected?.sessionId || (total <= 0 && selected.sessionKind !== "TAKEOUT_WALK_IN" && selected.sessionKind !== "TAKEOUT_PHONE")}
@@ -991,6 +1022,7 @@ export default function OrderSummaryPanel({
           onPrintReceipt={onPrintReceipt}
           receiptPrinting={receiptPrinting}
           tableId={selected.tableId}
+          visitSessionId={selected.sessionId ?? undefined}
           sessionId={selected.sessionKind && selected.sessionKind !== "DINE_IN" ? selected.sessionId ?? undefined : undefined}
           tableNo={selected.sessionKind && selected.sessionKind !== "DINE_IN" ? "포장" : selected.tableNo}
         />

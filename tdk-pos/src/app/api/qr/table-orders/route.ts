@@ -16,6 +16,8 @@ import { isQrCookingProgressMenu } from "@/lib/qr-cooking-progress";
 import { isQrMenuAddonGroupName } from "@/lib/qr-menu-addon-model";
 import { buildQrConfirmedOrderSummary } from "@/lib/qr-confirmed-order-summary";
 import { buildOrderSummaryRows } from "@/lib/pos-order-summary-rows";
+import { hasVerifiedLocalDevelopmentIngress } from "@/lib/host-access";
+import { findOpenPromotionSession, previewOrderPromotions } from "@/lib/promotion-store";
 
 export const dynamic = "force-dynamic";
 
@@ -32,14 +34,28 @@ export async function POST(request: Request) {
   try {
     const member = await resolveQrOrderRequest(request);
     if (!member) return Response.json({ success: false, message: "테이블 QR 인증이 만료되었습니다. QR을 다시 스캔해 주세요." }, { status: 401 });
-    const body = await request.json().catch(() => null) as { requestId?: unknown; cart?: unknown; authAttemptId?: unknown } | null;
+    const body = await request.json().catch(() => null) as { requestId?: unknown; cart?: unknown; authAttemptId?: unknown; previewPromotion?: unknown } | null;
+    const previewOnly = body?.previewPromotion === true;
+    if (previewOnly && (process.env.NODE_ENV !== "development" || process.env.DB_NAME !== "TDK_POS_TEST" ||
+      !hasVerifiedLocalDevelopmentIngress(request.headers))) return Response.json({ success: false }, { status: 404 });
     const requestId = body?.requestId;
-    if (!body || typeof requestId !== "string" || !/^[0-9a-f-]{36}$/i.test(requestId) || !Array.isArray(body.cart)) return Response.json({ success: false, message: "주문 요청 정보가 유효하지 않습니다." }, { status: 400 });
+    if (!body || !Array.isArray(body.cart) || (!previewOnly && (typeof requestId !== "string" || !/^[0-9a-f-]{36}$/i.test(requestId))))
+      return Response.json({ success: false, message: "주문 요청 정보가 유효하지 않습니다." }, { status: 400 });
     const catalog = enrichQrCatalog(await loadQrMenuCatalog());
     const lines = validateQrWaitCart(body.cart, catalog);
     if (!lines?.length) return Response.json({ success: false, message: "메뉴 또는 옵션이 변경되었습니다. 장바구니를 확인해 주세요." }, { status: 409 });
     const total = qrWaitCartTotal(lines);
     if (!Number.isSafeInteger(Math.round(total * 100)) || total < 0) return Response.json({ success: false }, { status: 400 });
+    if (previewOnly) {
+      const preview = await db.transaction(async tx => {
+        const sessionId = await findOpenPromotionSession(tx, member.tableId, member.sessionId);
+        return previewOrderPromotions(tx, sessionId, lines.map(({ line, unitPrice }) => ({
+          menuId: line.menuId, quantity: line.qty, unitPrice,
+        })));
+      }, { isolationLevel: "repeatable read", accessMode: "read only" });
+      return Response.json({ success: true, preview }, { headers: { "Cache-Control": "no-store" } });
+    }
+    if (typeof requestId !== "string") return Response.json({ success: false }, { status: 400 });
     const policy = await getQrOrderingStatus();
     const policyError = qrOrderingError(policy);
     if (policyError) return policyError;

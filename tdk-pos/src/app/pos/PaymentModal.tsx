@@ -13,6 +13,7 @@ import { buildPartyOrderRows, type PartySummarySourceItem } from "@/lib/pos-orde
 import OtherPaymentDialog from "./OtherPaymentDialog";
 import CustomerSelectDialog, { type SelectedCustomer } from "./CustomerSelectDialog";
 import PosSubHeader from "./PosSubHeader";
+import PartyCustomerControl, { type PartyCustomer } from "./PartyCustomerControl";
 import { POS_HEADER_ACTION_CLASS_NAME } from "./pos-header-action";
 import { ORDER_INFO_SCROLL_BOX_CLASS_NAME, ORDER_INFO_STYLES } from "./order-info-styles";
 import OrderSummaryRows from "./OrderSummaryRows";
@@ -46,9 +47,14 @@ type State = {
   billVersion: string;
   paid: number;
   remaining: number;
+  coupon?: { face: number; applied: number; unused: number; otherPaid: number; reviewAmount: number };
+  couponReview?: boolean;
+  settled?: boolean;
   prepaidCredit: number;
   checkoutId: number | null;
   payments: Payment[];
+  displayCustomerName: string | null;
+  party: PartyCustomer | null;
   isPartyBill: boolean;
   tableNos: string[];
   sessionIds: number[];
@@ -62,7 +68,7 @@ type OverpaymentPrompt = {
   excess: number;
   requestBody: Record<string, unknown>;
 };
-type StagedCustomerPayment = { customerId: number; name: string; amount: number; requestKey: string; couponQuantity: number | null };
+type StagedCustomerPayment = { customerId: number; name: string; amount: number; requestKey: string; couponQuantity: number | null; visitCoupon: boolean };
 type PaymentDeletionTarget = { kind: "SAVED"; payment: Payment } | { kind: "STAGED_CUSTOMER" };
 type AvailableReceiptType = "GENERAL" | "SIGN" | "BANK_TRANSFER_GUIDE";
 const money = (amount: number) => formatMoney(amount);
@@ -87,6 +93,7 @@ const paymentFooterButtonStyle = "min-h-[72px] w-full rounded-lg border border-s
 export default function PaymentModal({
   tableId,
   sessionId,
+  visitSessionId,
   tableNo,
   orderDetails,
   renderOrderDetails,
@@ -101,6 +108,7 @@ export default function PaymentModal({
 }: {
   tableId: number;
   sessionId?: number;
+  visitSessionId?: number;
   tableNo: string;
   orderDetails: SaleOrder[];
   renderOrderDetails: (sessionIds: number[]) => ReactNode;
@@ -113,8 +121,13 @@ export default function PaymentModal({
   onPrintReceipt: (checkoutId?: number, isReprint?: boolean) => Promise<void>;
   receiptPrinting: boolean;
 }) {
+  const [checkoutScope] = useState(() => sessionId ? { sessionId } : { tableId, expectedSessionId: visitSessionId });
+  const checkoutUrl = checkoutScope.sessionId ? `/api/checkouts?sessionId=${checkoutScope.sessionId}`
+    : `/api/checkouts?tableId=${checkoutScope.tableId}${checkoutScope.expectedSessionId ? `&expectedSessionId=${checkoutScope.expectedSessionId}` : ""}`;
   const [state, setState] = useState<State | null>(null);
+  const [partyRefresh, setPartyRefresh] = useState(0);
   const billVersionRef = useRef<string | null>(null);
+  const visitExpired = useRef(false);
   const [orderTab, setOrderTab] = useState<"summary" | "detail">("summary");
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
@@ -151,27 +164,59 @@ export default function PaymentModal({
   const [initialPaymentIds, setInitialPaymentIds] = useState<number[]>([]);
   const { ref: paymentMethodsRef, hints: scrollHints, handlers: paymentScrollHandlers } = useHorizontalScroll(state !== null);
   useEffect(() => {
+    if (busy) return;
     let active = true;
-    const checkoutUrl = sessionId ? `/api/checkouts?sessionId=${sessionId}` : `/api/checkouts?tableId=${tableId}`;
-    fetch(checkoutUrl)
-      .then(async (response) => ({ response, result: await parseJsonResponse<{ success?: boolean; message?: string; settled?: boolean; checkoutIds?: number[] } & State>(response, checkoutUrl, "Checkout state lookup") }))
-      .then(({ response, result }) => {
-        if (!active) return;
-        if (!response.ok || !result.success) {
+    let loading = false;
+    const controller = new AbortController();
+    const refresh = async () => {
+      if (loading || visitExpired.current || requestInFlight.current || closingRef.current || document.visibilityState === "hidden") return;
+      loading = true;
+      try {
+        const response = await fetch(checkoutUrl, { cache: "no-store", signal: controller.signal });
+        if (!active || requestInFlight.current || closingRef.current) return;
+        if (response.status === 404) {
+          visitExpired.current = true;
+          billVersionRef.current = null;
+          setTransactionCompleted(false);
+          setState(null);
+          setError("이용 회차가 종료되었거나 변경되었습니다. 결제창을 닫고 테이블을 다시 선택해 주세요.");
+          return;
         }
-        setInitialPaymentIds(result.payments.map((payment) => payment.paymentId));
+        const result = await parseJsonResponse<{ success?: boolean; message?: string; checkoutIds?: number[] } & State>(response, checkoutUrl, "Checkout state lookup");
+        if (!active || requestInFlight.current || closingRef.current) return;
+        if (!result.success) {
+          throw new Error(result.message || "결제 정보를 불러오지 못했습니다.");
+        }
+        if (billVersionRef.current === null) {
+          setInitialPaymentIds(result.payments.map(payment => payment.paymentId));
+          setError("");
+        }
         billVersionRef.current = result.billVersion;
-        setState({ gross: result.gross, discounts: result.discounts, total: result.total, billVersion: result.billVersion, paid: result.paid, remaining: result.remaining, prepaidCredit: result.prepaidCredit ?? 0, checkoutId: result.checkoutId, payments: result.payments, isPartyBill: result.isPartyBill, tableNos: result.tableNos, sessionIds: result.sessionIds });
-        if (result.settled) {
+        setState(result);
+        setTransactionCompleted(Boolean(result.settled));
+        if (result.settled && !result.coupon?.face) {
           const checkoutIds = result.checkoutIds ?? [];
           setCompletedCheckoutIds(checkoutIds);
-          setTransactionCompleted(true);
           autoPrintAttempted.current.add(checkoutIds.join(","));
         }
-      })
-      .catch((error) => { console.error("Checkout state lookup failed", error); if (active) setError(error instanceof Error ? error.message : "Checkout state lookup failed."); });
-    return () => { active = false; };
-  }, [tableId, sessionId]);
+      } catch (error) {
+        if (active && !billVersionRef.current) setError(error instanceof Error ? error.message : "결제 정보를 불러오지 못했습니다.");
+      } finally {
+        loading = false;
+      }
+    };
+    const timer = window.setTimeout(() => void refresh(), 0);
+    const interval = window.setInterval(() => void refresh(), 2500);
+    const onFocus = () => void refresh();
+    document.addEventListener("visibilitychange", onFocus);
+    return () => {
+      active = false;
+      controller.abort();
+      window.clearTimeout(timer);
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", onFocus);
+    };
+  }, [checkoutUrl, busy, partyRefresh]);
   useEffect(() => {
     let active = true;
     fetch("/api/pos-settings/payment-auto-complete", { cache: "no-store" })
@@ -215,7 +260,7 @@ export default function PaymentModal({
       const response = await fetch("/api/checkouts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...(sessionId ? { sessionId } : { tableId }), ...body, expectedBillVersion: billVersionRef.current }),
+        body: JSON.stringify({ ...body, ...checkoutScope, expectedBillVersion: billVersionRef.current }),
       });
       const result = await readJsonResponse<{
         success?: boolean;
@@ -310,7 +355,8 @@ export default function PaymentModal({
       if (result.state) {
         billVersionRef.current = result.state.billVersion;
         setState(result.state);
-        setStagedCustomerPayment(current => current && current.amount > result.state!.remaining ? null : current);
+        setTransactionCompleted(Boolean(result.state.settled));
+        setStagedCustomerPayment(current => body.action === "PAY_CUSTOMER" || (current && current.amount > result.state!.remaining) ? null : current);
       }
       return { ok: true };
     } catch (error) {
@@ -322,11 +368,12 @@ export default function PaymentModal({
       requestInFlight.current = false;
       setBusy(false);
     }
-  }, [tableId, sessionId, transactionCompleted, onCashPaymentRegistered, onBusinessOpeningRequired, printCompletedReceipts]);
+  }, [checkoutScope, transactionCompleted, onCashPaymentRegistered, onBusinessOpeningRequired, printCompletedReceipts]);
   useEffect(() => { requestRetryRef.current = request; }, [request]);
   useEffect(() => {
     if (!stagedCustomerPayment || !state || transactionCompleted || busy || requestInFlight.current) return;
-    if (stagedCustomerPayment.amount < state.remaining || autoCustomerPaymentRequested.current === stagedCustomerPayment.requestKey) return;
+    if ((!stagedCustomerPayment.visitCoupon && stagedCustomerPayment.amount < state.remaining) ||
+        autoCustomerPaymentRequested.current === stagedCustomerPayment.requestKey) return;
     autoCustomerPaymentRequested.current = stagedCustomerPayment.requestKey;
     void request({
       action: "PAY_CUSTOMER",
@@ -368,8 +415,9 @@ export default function PaymentModal({
     }
     return request(requestBody, cashChangeEnabled ? onCashPaymentRegistered : undefined);
   };
-  const stageCustomerPayment = (customerId: number, name: string, amount: number, coupon?: { quantity: number }): boolean => {
-    setStagedCustomerPayment({ customerId, name, amount, requestKey: newCustomerPaymentRequestKey(), couponQuantity: coupon?.quantity ?? null });
+  const stageCustomerPayment = (customerId: number, name: string, amount: number, coupon?: { quantity: number; visitCoupon: boolean }): boolean => {
+    setStagedCustomerPayment({ customerId, name, amount, requestKey: newCustomerPaymentRequestKey(),
+      couponQuantity: coupon?.quantity ?? null, visitCoupon: coupon?.visitCoupon === true });
     setInput("");
     setError("");
     setOtherOpen(false);
@@ -409,7 +457,7 @@ export default function PaymentModal({
     );
   };
   const complete = async () => {
-    if (!transactionCompleted || state?.remaining !== 0 || closingRef.current || completionPausedRef.current || busy) return;
+    if (!transactionCompleted || state?.remaining !== 0 || state.couponReview || closingRef.current || completionPausedRef.current || busy) return;
     closingRef.current = true;
     setBusy(true);
     setError("");
@@ -417,9 +465,9 @@ export default function PaymentModal({
       const response = await fetch("/api/checkouts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...(sessionId ? { sessionId } : { tableId }), action: "COMPLETE", expectedBillVersion: state.billVersion }),
+        body: JSON.stringify({ ...checkoutScope, action: "COMPLETE", expectedBillVersion: state.billVersion }),
       });
-      const result = await readJsonResponse(response, response.url, "API request") as { success?: boolean; message?: string; openingRequired?: boolean };
+      const result = await readJsonResponse(response, response.url, "API request") as { success?: boolean; message?: string; openingRequired?: boolean; completedCheckoutIds?: number[] };
       if (response.status === 428 && result.openingRequired) {
         closingRef.current = false;
         setBusy(false);
@@ -428,6 +476,15 @@ export default function PaymentModal({
         return;
       }
       if (!response.ok || !result.success) throw new Error(result.message ?? "결제를 완료하지 못했습니다.");
+      if (state.coupon?.face && state.total > 0 && result.completedCheckoutIds?.length) {
+        try {
+          const settingResponse = await fetch("/api/pos-settings/receipt-auto-print", { cache: "no-store" });
+          const setting = await parseJsonResponse<{ success?: boolean; enabled?: boolean }>(settingResponse, "/api/pos-settings/receipt-auto-print", "Receipt auto-print setting lookup");
+          if (settingResponse.ok && setting.enabled) await printCompletedReceipts(result.completedCheckoutIds, false);
+        } catch (printError) {
+          console.error("Coupon settlement receipt could not be printed", printError);
+        }
+      }
       completed();
     } catch (completeError) {
       setError(completeError instanceof Error ? completeError.message : "결제를 완료하지 못했습니다.");
@@ -449,7 +506,8 @@ export default function PaymentModal({
   };
   useEffect(() => { completeRef.current = complete; });
   useEffect(() => {
-    if (!hasPaymentAction || !lastPaymentAutoCompleteEnabled || !transactionCompleted || state?.remaining !== 0 || completedAtMs === null || autoCompleteSeconds === null || autoCompleteSeconds === 0) {
+    if (!hasPaymentAction || !lastPaymentAutoCompleteEnabled || !transactionCompleted || state?.remaining !== 0 ||
+        state.coupon?.face || state.couponReview || completedAtMs === null || autoCompleteSeconds === null || autoCompleteSeconds === 0) {
       return;
     }
     const deadline = completedAtMs + autoCompleteSeconds * 1000;
@@ -468,7 +526,7 @@ export default function PaymentModal({
     return () => {
       window.clearInterval(interval);
     };
-  }, [hasPaymentAction, lastPaymentAutoCompleteEnabled, transactionCompleted, state?.remaining, completedAtMs, autoCompleteSeconds, busy]);
+  }, [hasPaymentAction, lastPaymentAutoCompleteEnabled, transactionCompleted, state?.remaining, state?.coupon?.face, state?.couponReview, completedAtMs, autoCompleteSeconds, busy]);
   const cancelPayment = async () => {
     if (!deletionTarget || busy) return;
     if (deletionTarget.kind === "STAGED_CUSTOMER") {
@@ -484,7 +542,7 @@ export default function PaymentModal({
       const response = await fetch("/api/checkouts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...(sessionId ? { sessionId } : { tableId }), action: "CANCEL_PAYMENT", paymentId: deletionTarget.payment.paymentId }),
+        body: JSON.stringify({ ...checkoutScope, action: "CANCEL_PAYMENT", paymentId: deletionTarget.payment.paymentId }),
       });
       const result = (await readJsonResponse(response, response.url, "API request")) as { success?: boolean; message?: string; state?: State };
       if (!response.ok || !result.success || !result.state) {
@@ -493,8 +551,9 @@ export default function PaymentModal({
       }
       setState(result.state);
       billVersionRef.current = result.state.billVersion;
-      if (result.state.remaining > 0) clearCompletionCountdown();
+      if (!result.state.settled) clearCompletionCountdown();
       else {
+        setTransactionCompleted(true);
         setLastPaymentAutoCompleteEnabled(result.state.payments.at(-1)?.autoCompleteEnabled !== false);
         completionPausedRef.current = false;
         if (hasPaymentAction) setCompletedAtMs(Date.now());
@@ -520,7 +579,7 @@ export default function PaymentModal({
         const response = await fetch("/api/checkouts", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ ...(sessionId ? { sessionId } : { tableId }), action: "CANCEL_PAYMENT", paymentId }),
+          body: JSON.stringify({ ...checkoutScope, action: "CANCEL_PAYMENT", paymentId }),
         });
         const result = await readJsonResponse(response, response.url, "API request") as { success?: boolean; message?: string; state?: State };
         if (!response.ok || !result.success || !result.state) throw new Error(result.message ?? "결제를 초기화할 수 없습니다.");
@@ -530,7 +589,7 @@ export default function PaymentModal({
       }
       setStagedCustomerPayment(null);
       setLastPaymentAutoCompleteEnabled(refreshedState.payments.at(-1)?.autoCompleteEnabled !== false);
-      if (refreshedState.remaining > 0) clearCompletionCountdown();
+      if (!refreshedState.settled) clearCompletionCountdown();
       else {
         completionPausedRef.current = false;
         if (hasPaymentAction) setCompletedAtMs(Date.now());
@@ -541,7 +600,7 @@ export default function PaymentModal({
       setCancelError(resetError instanceof Error ? resetError.message : "결제 초기화 중 오류가 발생했습니다.");
       if (showDialogOnError) setResetPaymentsConfirm(true);
       try {
-        const response = await fetch(sessionId ? `/api/checkouts?sessionId=${sessionId}` : `/api/checkouts?tableId=${tableId}`);
+        const response = await fetch(checkoutUrl, { cache: "no-store" });
         const refreshed = await readJsonResponse(response, response.url, "API request") as { success?: boolean } & State;
         if (response.ok && refreshed.success) {
           billVersionRef.current = refreshed.billVersion;
@@ -573,11 +632,14 @@ export default function PaymentModal({
   if (!state)
     return (
       <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/55">
-        <div className="rounded-2xl bg-white px-8 py-6 text-xl font-bold">
-          결제 정보를 불러오는 중...
-        </div>
+        <section aria-modal="true" className="w-full max-w-md overflow-hidden rounded-2xl bg-white" role="dialog">
+          <PosSubHeader backLabel="결제창 닫기" onBack={requestClose} title="결제" />
+          <p className="px-8 py-6 text-center font-bold" role={error ? "alert" : "status"}>{error || "결제 정보를 불러오는 중..."}</p>
+        </section>
       </div>
     );
+  const displayCustomerName = checkoutScope.sessionId ? selectedCustomer?.name.trim() || null : state.displayCustomerName;
+  const partySessionId = checkoutScope.expectedSessionId ?? state.party?.sessionIds[0];
   const displayedTableNos = state.isPartyBill && state.tableNos.length > 1
     ? state.tableNos
     : [tableNo];
@@ -675,7 +737,16 @@ export default function PaymentModal({
         className="flex max-h-[calc(100dvh-32px)] w-[988px] shrink-0 flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"
         role="dialog"
       >
-        <PosSubHeader backLabel="결제창 닫기" disabled={busy} level={1} onBack={requestClose} title="결제" trailing={<button className={POS_HEADER_ACTION_CLASS_NAME} disabled={busy || transactionCompleted} onClick={() => setCustomerSelectOpen(true)} title={selectedCustomer?.name ?? "고객"} type="button">{selectedCustomer?.name ? `${selectedCustomer.name} ⋮` : "고객 ⋮"}</button>} />
+        <PosSubHeader backLabel="결제창 닫기" disabled={busy} level={1} onBack={requestClose} title="결제" trailing={<div className="flex items-center gap-4">
+          {state.party && partySessionId && <PartyCustomerControl key={state.party.groupId}
+            groupId={state.party.groupId} sessionId={partySessionId} party={state.party} disabled={busy}
+            className={POS_HEADER_ACTION_CLASS_NAME} onSaved={() => setPartyRefresh(current => current + 1)} />}
+          {state.party && displayCustomerName && <span className="text-sm font-semibold" data-checkout-customer-name>고객 : {displayCustomerName}</span>}
+          <button className={POS_HEADER_ACTION_CLASS_NAME} disabled={busy || transactionCompleted} onClick={() => setCustomerSelectOpen(true)}
+            aria-label={state.party ? "테이블 고객 선택" : "고객 선택"} title={state.party ? "테이블 고객 선택" : displayCustomerName ?? "고객 선택"} type="button">
+            {state.party ? "테이블 고객 ⋮" : <>{displayCustomerName && <span data-checkout-customer-name>고객 : {displayCustomerName} </span>}⋮</>}
+          </button>
+        </div>} />
         <div className="grid min-h-0 grid-cols-[350px_minmax(0,1fr)_320px]">
           <section className="flex min-h-0 min-w-0 flex-col overflow-hidden border-r border-slate-200 bg-white [contain:size]">
             <div className="shrink-0 px-2.5 pt-4">
@@ -730,6 +801,14 @@ export default function PaymentModal({
                 {cashDrawerError && <p aria-live="polite" className="mx-auto max-w-full text-xs text-red-600" role="alert">{cashDrawerError}</p>}
                 <div className="text-base font-medium text-slate-700">총 결제금액</div>
                 <div className="mt-1 text-[30px] font-bold leading-tight text-blue-700">{money(state.total)}원</div>
+                {state.coupon && state.coupon.face > 0 && <div data-visit-coupon className="mt-3 space-y-1 rounded-lg bg-blue-50 px-3 py-2 text-left text-sm text-slate-800">
+                  <div className="flex justify-between"><span>선불쿠폰 등록</span><b>{money(state.coupon.face)}원</b></div>
+                  <div className="flex justify-between"><span>쿠폰 적용금액</span><b>-{money(state.coupon.applied)}원</b></div>
+                  <div className="flex justify-between"><span>쿠폰 미사용 차액</span><b>{money(state.coupon.unused)}원</b></div>
+                  {state.coupon.otherPaid > 0 && <div className="flex justify-between"><span>기타 결제 완료</span><b>{money(state.coupon.otherPaid)}원</b></div>}
+                  <p className="text-xs text-slate-600">결제완료 시 미사용 차액 소멸 처리</p>
+                  {state.couponReview && <p className="text-sm font-semibold text-red-700" role="alert">추가 결제 내역을 확인하고 필요한 취소·환불을 처리한 뒤 정산해 주세요.</p>}
+                </div>}
               </div>
               {(state.payments.length > 0 || stagedCustomerPayment) && (
                 <div className="mt-8 flex min-h-0 flex-1 flex-col px-3">
@@ -794,7 +873,7 @@ export default function PaymentModal({
                 )}
                   </div>
                   <div className={`${paymentInfoRowStyle} shrink-0 items-center border-t border-slate-200 py-3 text-[20px] leading-7`}>
-                  <span className="font-semibold text-slate-900">{displayOverpayment > 0 ? "초과결제" : "남은금액"}</span>
+                  <span className="font-semibold text-slate-900">{displayOverpayment > 0 ? "초과결제" : state.coupon?.face ? "추가 결제 금액" : "남은금액"}</span>
                   <b className={`${paymentInfoSmallAmountStyle} ${displayOverpayment > 0 ? "text-red-600" : "text-blue-700"}`}>{money(displayOverpayment > 0 ? displayOverpayment : displayRemaining)}</b>
                   </div>
                 </div>
@@ -871,7 +950,7 @@ export default function PaymentModal({
             </div>
             <button
               className="mt-3 min-h-[72px] w-[286.45px] max-w-full self-center rounded-xl bg-blue-600 text-xl font-extrabold text-white disabled:bg-slate-200 disabled:text-slate-400"
-              disabled={busy || !transactionCompleted || state.remaining !== 0}
+              disabled={busy || !transactionCompleted || state.remaining !== 0 || state.couponReview}
               onClick={() => void complete()}
               type="button"
             >{transactionCompleted && state.remaining === 0 && lastPaymentAutoCompleteEnabled && autoCompleteSeconds !== null && autoCompleteSeconds > 0 && secondsUntilClose !== null ? `결제완료 (${secondsUntilClose}초후)` : "결제완료"}</button>

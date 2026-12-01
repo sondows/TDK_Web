@@ -6,6 +6,7 @@ import { menuCategories, menuComponents, menuModifierGroups, menus, modifierGrou
 import { syncRiceOrderItemStock } from "@/lib/rice-stock";
 import { hasConsistentPotSpiciness } from "@/lib/pos-pot-spiciness";
 import { isQrMenuAddonGroupForMenu, isQrMenuAddonGroupName } from "@/lib/qr-menu-addon-model";
+import { lockOrderMenus, recordOrderPromotions } from "@/lib/promotion-store";
 
 type Tx = Parameters<Parameters<typeof import("@/db").db.transaction>[0]>[0];
 export type WaitOrderInputItem = { menuId: number; qty: number; options: Array<{ modifierOptionId: number; qty: number }> };
@@ -28,6 +29,7 @@ export async function buildWaitOrderSnapshots(tx: Tx, items: WaitOrderInputItem[
     throw new WaitOrderValidationError("대기 주문 메뉴 수량을 확인해 주세요.");
   }
   const menuIds = [...new Set(items.map(item => item.menuId))];
+  await lockOrderMenus(tx, menuIds);
   const addonParentMenu = alias(menus, "qr_wait_addon_parent_menu");
   const registeredAddonRows = await tx.select({ parentMenuId: addonParentMenu.menuId,
     groupName: modifierGroups.posName, addonMenuId: modifierOptions.linkedMenuId })
@@ -145,5 +147,6 @@ export async function insertWaitOrderAsPosOrder(tx: Tx, sessionId: number, staff
       await syncRiceOrderItemStock(tx, Number(created.insertId), component.componentMenuId, qty, staffId, true);
     }
   }
+  await recordOrderPromotions(tx, sessionId, orderId, snapshots.map(snapshot => snapshot.menu.menuId));
   return orderId;
 }

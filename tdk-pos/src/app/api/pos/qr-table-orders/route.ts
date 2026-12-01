@@ -9,13 +9,15 @@ import { DailyOpeningRequiredError, ensureDailyOpeningCash } from "@/lib/daily-o
 import { buildWaitOrderSnapshots, insertWaitOrderAsPosOrder, type WaitOrderInputItem } from "@/lib/qr-wait-pos-order";
 import { canBindAcceptedQrOrderSession, canProcessQrOrder, qrOrderBlockReason } from "@/lib/qr-processing-policy";
 import { qrCustomerSessionExpiredSql } from "@/lib/qr-session-expiry-policy";
+import { findOpenPromotionSession, previewOrderPromotions } from "@/lib/promotion-store";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(request: Request) {
   const staff = await getCurrentStaff() ?? await getCurrentHosStaff();
   if (!staff) return Response.json({ success: false }, { status: 401 });
   try {
+    const previewId = new URL(request.url).searchParams.get("promotionOrderId");
     const rows = await db.select({ qrOrderId: qrOrders.qrOrderId, status: qrOrders.status, tableId: diningTables.tableId,
       tableNo: diningTables.tableNo, sessionId: qrSessions.sessionId, qrTableId: qrSessions.tableId, qrSessionId: qrOrders.qrSessionId, languageCode: qrSessions.languageCode,
       qrSessionStatus: qrSessions.status, tableSessionStatus: tableSessions.status, tableSessionKind: tableSessions.sessionKind,
@@ -37,7 +39,8 @@ export async function GET() {
     const pendingOrders = numberedOrders.filter(order => order.status === "PENDING");
     const ids = pendingOrders.map(order => order.qrOrderId);
     const items = ids.length ? await db.select({ qrOrderId: qrOrderItems.qrOrderId, qrOrderItemId: qrOrderItems.qrOrderItemId,
-      menuId: qrOrderItems.menuId, itemName: qrOrderItems.itemName, qty: qrOrderItems.qty, totalAmount: qrOrderItems.totalAmount })
+      menuId: qrOrderItems.menuId, itemName: qrOrderItems.itemName, qty: qrOrderItems.qty,
+      unitPrice: qrOrderItems.unitPrice, totalAmount: qrOrderItems.totalAmount })
       .from(qrOrderItems).where(inArray(qrOrderItems.qrOrderId, ids)).orderBy(asc(qrOrderItems.qrOrderItemId)) : [];
     const itemIds = items.map(item => Number(item.qrOrderItemId));
     const options = itemIds.length ? await db.select({ qrOrderItemId: qrOrderItemOptions.qrOrderItemId,
@@ -56,7 +59,19 @@ export async function GET() {
           ...option, qty: Number(option.qty), totalAmount: String(option.totalAmount),
         })) })) });
     });
-    return Response.json({ success: true, orders }, { headers: { "Cache-Control": "no-store" } });
+    const headers = { "Cache-Control": "no-store" };
+    if (previewId !== null) {
+      const order = orders.find(candidate => candidate.qrOrderId === Number(previewId) && candidate.canAccept);
+      if (!order) return Response.json({ success: false, message: "승인 가능한 대기 주문을 찾을 수 없습니다." }, { status: 409, headers });
+      const preview = await db.transaction(async tx => {
+        const sessionId = await findOpenPromotionSession(tx, order.tableId, order.sessionId);
+        return previewOrderPromotions(tx, sessionId, order.items.map(item => ({
+          menuId: item.menuId, quantity: item.qty, unitPrice: Number(item.unitPrice),
+        })));
+      }, { isolationLevel: "repeatable read", accessMode: "read only" });
+      return Response.json({ success: true, preview }, { headers });
+    }
+    return Response.json({ success: true, orders }, { headers });
   } catch {
     return Response.json({ success: false, message: "QR 주문 대기 목록을 불러오지 못했습니다." }, { status: 503 });
   }
@@ -159,7 +174,7 @@ export async function PATCH(request: Request) {
         if (confirmation !== "CONFIRMED" && confirmation !== "EXISTING") throw new Error("QR_REPRESENTATIVE_CONFIRM_FAILED");
       }
       return { kind: "ACCEPTED" as const, acceptedOrderId };
-    });
+    }, { isolationLevel: "read committed" });
     if (result.kind === "REJECTED" || result.kind === "ACCEPTED") return Response.json({ success: true, acceptedOrderId: result.kind === "ACCEPTED" ? result.acceptedOrderId : null });
     const message = result.kind === "CLOSED" ? "고객 세션이 만료되었거나 테이블 이용이 종료되었습니다."
       : result.kind === "EXPIRED" ? "고객 QR 세션이 6시간 만료되어 승인할 수 없습니다. 주문은 대기 상태로 보존됩니다."

@@ -26,7 +26,7 @@ export async function POST(request: Request) {
 
       const sessions = await tx.select({ sessionId: tableSessions.sessionId, tableId: tableSessions.tableId, groupId: tableSessions.groupId })
         .from(tableSessions)
-        .where(and(inArray(tableSessions.tableId, uniqueTableIds), eq(tableSessions.status, "OPEN")));
+        .where(and(inArray(tableSessions.tableId, uniqueTableIds), eq(tableSessions.status, "OPEN"))).for("update");
       if (sessions.length !== uniqueTableIds.length) return { error: "선택된 테이블의 이용 상태가 변경되었습니다. 다시 확인해 주세요.", status: 409 as const };
 
       const tableNoById = new Map(tables.map(table => [table.tableId, table.tableNo]));
