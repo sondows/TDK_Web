@@ -3,6 +3,7 @@ import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { auditLogs, customers, diningTables, partyGroups, tableSessions } from "@/db/schema";
 import { getCurrentStaff } from "@/lib/auth";
+import { readPartyGroup } from "@/lib/party-group-store";
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Context = { params: Promise<{ groupId: string }> };
@@ -18,9 +19,7 @@ async function loadParty(tx: Tx, groupId: number, lock: boolean) {
     .from(tableSessions).where(and(eq(tableSessions.groupId, groupId), eq(tableSessions.status, "OPEN"),
       eq(tableSessions.sessionKind, "DINE_IN"))).orderBy(asc(tableSessions.sessionId));
   const sessions = await (lock ? sessionQuery().for("update") : sessionQuery());
-  const groupQuery = tx.select({ customerId: partyGroups.partyCustomerId, status: partyGroups.status })
-    .from(partyGroups).where(eq(partyGroups.groupId, groupId)).limit(1);
-  const [group] = await (lock ? groupQuery.for("update") : groupQuery);
+  const group = await readPartyGroup(tx, groupId, lock);
   const currentSessions = lock ? await sessionQuery() : sessions;
   const consistent = sessions.length === currentSessions.length && sessions.every((session, index) =>
     session.sessionId === currentSessions[index].sessionId && session.tableId === currentSessions[index].tableId);
@@ -65,13 +64,16 @@ async function manage(request: Request, { params }: Context) {
       if (action === "DELETE") {
         await tx.update(tableSessions).set({ groupId: null })
           .where(and(eq(tableSessions.groupId, groupId), eq(tableSessions.status, "OPEN")));
-        await tx.update(partyGroups).set({ status: "RELEASED", partyCustomerId: null, releasedAt: sql`CURRENT_TIMESTAMP` })
+        await tx.update(partyGroups).set({ status: "RELEASED", releasedAt: sql`CURRENT_TIMESTAMP`,
+          ...(party.group.hasCustomerColumn ? { partyCustomerId: null } : {}) })
           .where(eq(partyGroups.groupId, groupId));
         if (party.customerId !== null) {
           await recordChange(tx, currentStaff.staffId, groupId, party.customerId, null, "PARTY_RELEASE");
         }
         return Response.json({ success: true, tableNos: party.tables.map(table => table.tableNo).sort((a, b) => a.localeCompare(b, "ko", { numeric: true })) }, { headers });
       }
+
+      if (!party.group.hasCustomerColumn) return failure("이 환경에서는 일행 고객을 지정할 수 없습니다.", 503);
 
       if (action === "PATCH" && validSelection) {
         if (sessionIds.length !== party.sessionIds.length || party.sessionIds.some(id => !sessionIds.includes(id))

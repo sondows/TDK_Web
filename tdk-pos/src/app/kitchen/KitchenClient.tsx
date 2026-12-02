@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { Fragment, useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
 import type { KdsViewTask } from "@/lib/kds-server";
 import { activeKdsTableTasks, attachKdsOrderBundleAddons, countKdsTablesByStatus, groupKdsPotDisplayRows, groupKdsKitchenTasks, oldestKdsTableOrderedAtMs, preparingKdsPartyCards, sortKdsPartyCardsByLatestOrder, sortKdsPartyMembers, sortKdsTableGroups } from "@/lib/kds-party-grouping";
-import { buildKdsTableCompletionTaskSnapshot, cancelKdsTaskCompletionRequests, clearCancelledKdsTableCompletionRequests, DEFAULT_KDS_COOKING_SETTINGS, DEFAULT_KDS_COMPLETION_COUNTDOWN_SECONDS, DEFAULT_KDS_COMPLETED_TIME_SHRINK_START_MINUTES, DEFAULT_KDS_ORDER_BUNDLE_SETTINGS, formatKdsMenuNameWithQuantity, formatKdsTaskDisplay, getKdsTableButtonAction, honorQueuedKdsTableCompletionCancel, isKdsCompletionCountdownSeconds, isKdsCompletedTimeShrinkStartMinutes, isKdsOrderBundleSettings, isKdsTableDoubleClick, KDS_TABLE_DOUBLE_CLICK_WINDOW_MS, kdsStartUndoWindowMs, kdsCompletedElapsedSeconds, kdsCompletedTimeShrinkStage, kdsCompletedTimerDisplay, kdsCompletionCountdownMs, kdsTableCompletionFinalizeAtMs, kdsTimeNumberColor, remainingKdsCompletionSeconds, remainingKdsStartUndoSeconds, resolveKdsIndividualButtonIntent, type KdsCookingSettings, type KdsIndividualButton, type KdsIndividualButtonIntent, type KdsOrderBundleSettings } from "@/lib/kds-model";
+import { buildKdsTableCompletionTaskSnapshot, cancelKdsTaskCompletionRequests, clearCancelledKdsTableCompletionRequests, DEFAULT_KDS_COOKING_SETTINGS, DEFAULT_KDS_COMPLETION_COUNTDOWN_SECONDS, DEFAULT_KDS_COMPLETED_TIME_SHRINK_START_MINUTES, DEFAULT_KDS_ORDER_BUNDLE_SETTINGS, formatKdsMenuNameWithQuantity, formatKdsTaskDisplay, getKdsTableAdvanceAction, getKdsTableButtonAction, honorQueuedKdsTableCompletionCancel, isKdsAddonOnly, isKdsCompletionCountdownSeconds, isKdsCompletedTimeShrinkStartMinutes, isKdsOrderBundleSettings, KDS_ADDON_COMPLETION_COUNTDOWN_SECONDS, KDS_POT_COMPLETION_COUNTDOWN_SECONDS, KDS_TABLE_DOUBLE_CLICK_WINDOW_MS, kdsStartUndoWindowMs, kdsCompletedElapsedSeconds, kdsCompletedTimeShrinkStage, kdsCompletedTimerDisplay, kdsCompletionCountdownMs, kdsTableCompletionFinalizeAtMs, kdsTimeNumberColor, remainingKdsCompletionSeconds, resolveKdsIndividualButtonIntent, type KdsCookingSettings, type KdsIndividualButton, type KdsIndividualButtonIntent, type KdsOrderBundleSettings, type KdsPostCookTimerMinutes } from "@/lib/kds-model";
 import { playPosClickSound, preloadPosClickSound, unlockPosClickSound } from "@/lib/pos-sound";
 import { latestKdsSpicyAlert, type KdsSpicyAlert } from "@/lib/kds-spicy-alert";
 import { kdsTaskElapsedLabel as labelFor, kdsTaskStatusLabel as statusFor } from "@/lib/kds-task-display";
@@ -15,11 +15,15 @@ type ApiResult = { success?: boolean; tasks?: KdsViewTask[]; tableOrder?: Record
 type Section = "preparing" | "completed" | "settings";
 type TaskStartOperation = { action: "MENU" | "STATUS"; clickedAtMs: number; clickedAtMonoMs: number; startUndoWindowMs: number; cancelRequested: boolean; completionAfterStartRequested?: "DIRECT" | "STATUS"; completionInputButton?: KdsIndividualButton; queuedUndoDelayMs?: number };
 type QueuedCompletionAfterStart = { intent: "DIRECT" | "STATUS"; completionInputButton?: KdsIndividualButton; taskIds: number[] };
-type TableStartOperation = { clickedAtMs: number; clickedAtMonoMs: number; startUndoWindowMs: number; taskIds: number[]; inputButton: KdsIndividualButton | "TABLE"; completeRequested: boolean; undoRequested: boolean; choiceAfterStartRequested: boolean; queuedUndoDelayMs?: number };
+type TableStartOperation = { clickedAtMs: number; clickedAtMonoMs: number; startUndoWindowMs: number; taskIds: number[]; inputButton: KdsIndividualButton | "TABLE"; completeRequested: boolean; undoRequested: boolean; queuedUndoDelayMs?: number };
 type TableCompletionRequestOperation = { taskIds: number[]; cancelRequested: boolean };
-type TableDoubleClickRequest = { requestId: string; requestedAtMs: number; taskIds: number[] };
-type TableDoubleClickOperation = { phase: "REQUESTING" | "PENDING" | "CANCELLING"; requests: Map<number, TableDoubleClickRequest>; cancelRequested: boolean };
 type CountdownFlashSchedule = { key: string; timers: number[] };
+type AddonCountdown = { timer: number; startedAtMs: number; sessionId: number; changedAtMs: number | null };
+const hasSeparatePotControls = (task: KdsViewTask) => task.kind === "POT" && !task.simpleCook;
+const canCountDownAddon = (task: KdsViewTask) => task.kind === "SOLO" && task.status === "WAITING" && !task.cancelled &&
+  !task.displayOnlyAsAddon && task.completionRequestedAtMs === null && isKdsAddonOnly(task.items);
+const matchesAddonCountdown = (task: KdsViewTask | undefined, countdown: AddonCountdown) => task !== undefined &&
+  canCountDownAddon(task) && task.sessionId === countdown.sessionId && task.changedAtMs === countdown.changedAtMs;
 const CARD_PALETTES = [
   { card: { backgroundColor: "#EEF5FF", borderColor: "#C9DBFF" }, cooking: { backgroundColor: "#2563EB", borderColor: "#1D4ED8" } },
   { card: { backgroundColor: "#F6EEFF", borderColor: "#DECDFB" }, cooking: { backgroundColor: "#7C3AED", borderColor: "#6D28D9" } },
@@ -65,6 +69,7 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
   const [completedTimeShrinkStartMinutes, setCompletedTimeShrinkStartMinutes] = useState(DEFAULT_KDS_COMPLETED_TIME_SHRINK_START_MINUTES);
   const [orderBundleSettings, setOrderBundleSettings] = useState(DEFAULT_KDS_ORDER_BUNDLE_SETTINGS);
   const [choiceTaskId, setChoiceTaskId] = useState<number | null>(null);
+  const [potBoilChoiceId, setPotBoilChoiceId] = useState<number | null>(null);
   const [boilTimeChoiceStartedAtMs, setBoilTimeChoiceStartedAtMs] = useState<number | null>(null);
   const [boilTimeChoiceCountdownSeconds, setBoilTimeChoiceCountdownSeconds] = useState<number | null>(null);
   const [selectedBoilTime, setSelectedBoilTime] = useState<{ taskId: number; minutes: number } | null>(null);
@@ -75,6 +80,9 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
   const menuActionInFlight = useRef(false);
   const statusActionInFlight = useRef(new Set<number>());
   const taskCompletionTimers = useRef(new Map<number, number>());
+  const addonCountdownTimers = useRef(new Map<number, AddonCountdown>());
+  const [addonCountdowns, setAddonCountdowns] = useState<Map<number, AddonCountdown>>(() => new Map());
+  const [submittingAddonIds, setSubmittingAddonIds] = useState<Set<number>>(() => new Set());
   const taskCompletionFinalizeInFlight = useRef(new Set<number>());
   const refreshRequestId = useRef(0);
   const refreshInFlight = useRef(false);
@@ -92,8 +100,9 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
   const tableCompletionFinalizeInFlight = useRef(new Set<string>());
   const tableCompletionCancelIntents = useRef(new Map<string, number>());
   const tableCompletionRequestOperations = useRef(new Map<number, TableCompletionRequestOperation>());
-  const tableButtonClickTimers = useRef(new Map<string, { timer: number; clickedAtMs: number }>());
-  const tableDoubleClickOperations = useRef(new Map<string, TableDoubleClickOperation>());
+  const lastTableClick = useRef(new Map<string, number>());
+  const batchStarting = useRef(new Set<number>());
+  const [batchStartingIds, setBatchStartingIds] = useState<Set<number>>(() => new Set());
   const knownIds = useRef<Set<number> | null>(null);
   const audioContext = useRef<AudioContext | null>(null);
   const clearBoilTimeChoice = useCallback(() => {
@@ -101,6 +110,7 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
     if (active) window.clearTimeout(active.timer);
     boilTimeChoiceTimer.current = null;
     setChoiceTaskId(null);
+    setPotBoilChoiceId(null);
     setBoilTimeChoiceStartedAtMs(null);
     setBoilTimeChoiceCountdownSeconds(null);
     setSelectedBoilTime(null);
@@ -385,7 +395,8 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
       individualTaskButtonHandler.current?.(task, "MENU");
       return;
     }
-    if (choiceTaskId !== null && choiceTaskId !== task.taskId) clearBoilTimeChoice();
+    if ((choiceTaskId !== null && choiceTaskId !== task.taskId) ||
+      (potBoilChoiceId !== null && potBoilChoiceId !== task.taskId)) clearBoilTimeChoice();
     if (pendingId !== null || (action === "MENU" && menuActionInFlight.current)) return;
     if (action === "MENU") {
       menuActionInFlight.current = true;
@@ -421,9 +432,9 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
       if (action === "MENU") activeMutations.current--;
       setPendingId(null);
     }
-  }, [choiceTaskId, clearBoilTimeChoice, clearProjection, clockOffset, pendingId, projectTasks, refresh, router]);
+  }, [choiceTaskId, potBoilChoiceId, clearBoilTimeChoice, clearProjection, clockOffset, pendingId, projectTasks, refresh, router]);
 
-  const changeStatus = useCallback(async (task: KdsViewTask, action: "STATUS" | "REQUEST_COMPLETION" | "CANCEL_COMPLETION", minutes?: number, completionInputButton?: KdsIndividualButton) => {
+  const changeStatus = useCallback(async (task: KdsViewTask, action: "STATUS" | "REQUEST_COMPLETION" | "CANCEL_COMPLETION", minutes?: number, completionInputButton?: KdsIndividualButton, tableMenu = false) => {
     const relatedTaskIds = [task.taskId, ...((task.kind === "POT" && (action === "REQUEST_COMPLETION" || action === "CANCEL_COMPLETION"))
       ? task.displayAddonTaskIds ?? [] : [])];
     if (action === "CANCEL_COMPLETION" && completionRequestOperations.current.has(task.taskId)) {
@@ -432,7 +443,8 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
         completionRequestId: null, pendingPostCookTimerMinutes: null }));
       return;
     }
-    if (statusActionInFlight.current.has(task.taskId) || pendingId !== null || pendingTableSessionIds.has(task.sessionId)) return;
+    const independent = tableMenu || action === "CANCEL_COMPLETION";
+    if (statusActionInFlight.current.has(task.taskId) || (!independent && (pendingId !== null || pendingTableSessionIds.has(task.sessionId)))) return;
     if (action === "REQUEST_COMPLETION") {
       completionRequestOperations.current.set(task.taskId, { cancelRequested: false });
       setPendingCompletionTaskIds(current => new Set([...current, ...relatedTaskIds]));
@@ -442,7 +454,7 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
     refreshRequestId.current += 1;
     activeMutations.current++;
     const doneTiming = markClickPaint(action);
-    setPendingId(task.taskId);
+    if (!independent) setPendingId(task.taskId);
     setError("");
     if (action === "STATUS") projectTasks([task.taskId], () => ({ status: "WAITING", previousStatus: "COOKING",
       startedAtMs: null, changedAtMs: Date.now() + clockOffset, startSource: null }));
@@ -455,18 +467,19 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
       if (timer !== undefined) window.clearTimeout(timer);
       taskCompletionTimers.current.delete(task.taskId);
     }
-    const sentAtMs = Date.now();
     try {
       const response = await fetch(`/api/kitchen/tasks/${task.taskId}`, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action, expectedStatus: task.status, expectedChangedAtMs: task.changedAtMs,
           ...(minutes !== undefined ? { postCookTimerMinutes: minutes } : {}),
           ...(action === "REQUEST_COMPLETION" && completionInputButton ? { completionInputButton } : {}),
+          ...(tableMenu ? { tableMenu: true } : {}),
+          ...(action === "REQUEST_COMPLETION" && completionInputButton === "STATUS" && hasSeparatePotControls(task) ? { potStatusCompletion: true } : {}),
           ...(action === "CANCEL_COMPLETION" ? { expectedRequestAtMs: task.completionRequestedAtMs } : {}) }),
       });
       doneTiming(response);
       if (response.status === 401) { router.refresh(); return; }
-      const result = await readJsonResponse(response, response.url, "API request") as { success?: boolean; message?: string; requestedAtMs?: number; completionCountdownSeconds?: number; cancelled?: boolean; expired?: boolean };
+      const result = await readJsonResponse(response, response.url, "API request") as { success?: boolean; message?: string; requestedAtMs?: number; serverNowMs?: number; completionCountdownSeconds?: number; cancelled?: boolean; expired?: boolean };
       if (!response.ok || !result.success) throw new Error(result.message ?? "조리 상태를 변경하지 못했습니다.");
       if (action === "REQUEST_COMPLETION" && typeof result.requestedAtMs === "number") {
         if (completionRequestOperations.current.get(task.taskId)?.cancelRequested) {
@@ -481,7 +494,7 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
           return;
         }
         const receivedAtMs = Date.now();
-        setClockOffset(result.requestedAtMs - Math.round((sentAtMs + receivedAtMs) / 2));
+        setClockOffset((result.serverNowMs ?? result.requestedAtMs) - receivedAtMs);
         setNow(receivedAtMs);
         setTasks(current => current.map(item => relatedTaskIds.includes(item.taskId)
           ? { ...item, completionRequestedAtMs: result.requestedAtMs!, completionRequestScope: "TASK",
@@ -509,7 +522,7 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
       statusActionInFlight.current.delete(task.taskId);
       clearProjection(relatedTaskIds);
       activeMutations.current--;
-      setPendingId(null);
+      if (!independent) setPendingId(null);
     }
   }, [clearProjection, clockOffset, completionCountdownSeconds, pendingId, pendingTableSessionIds, projectTasks, refresh, router]);
 
@@ -575,6 +588,44 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
     boilTimeChoiceTimer.current = null;
   }, []);
 
+  const saveBoilTime = useCallback(async (task: KdsViewTask, row: KdsViewTask[], minutes: KdsPostCookTimerMinutes) => {
+    if (pendingId !== null || pendingTableSessionIds.has(task.sessionId) || statusActionInFlight.current.has(task.taskId)) return;
+    const pots = row.filter(hasSeparatePotControls);
+    statusActionInFlight.current.add(task.taskId);
+    activeMutations.current++;
+    refreshRequestId.current++;
+    setPendingId(task.taskId);
+    setPotBoilChoiceId(null);
+    setError("");
+    try {
+      const response = await fetch(`/api/kitchen/tasks/${task.taskId}`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "SET_BOIL_TIME", expectedStatus: task.status, expectedChangedAtMs: task.changedAtMs,
+          postCookTimerMinutes: minutes, boilTasks: pots.map(pot => ({
+            taskId: pot.taskId, changedAtMs: pot.changedAtMs, boilTimeMinutes: pot.boilTimeMinutes ?? null,
+          })) }),
+      });
+      if (response.status === 401) { router.refresh(); return; }
+      const result = await readJsonResponse(response, response.url, "끓이기 시간 저장") as {
+        success?: boolean; message?: string; taskIds?: number[]; boilTimeMinutes?: KdsPostCookTimerMinutes;
+      };
+      if (!response.ok || !result.success || !result.taskIds || result.boilTimeMinutes === undefined) {
+        throw new Error(result.message ?? "끓이기 시간을 저장하지 못했습니다.");
+      }
+      const { taskIds, boilTimeMinutes } = result;
+      setTasks(current => current.map(item => item.status === "COOKING" && taskIds.includes(item.taskId)
+        ? { ...item, boilTimeMinutes } : item));
+    } catch (reason) {
+      await refresh();
+      setError(reason instanceof Error ? reason.message : "끓이기 시간을 저장하지 못했습니다.");
+    } finally {
+      activeMutations.current--;
+      statusActionInFlight.current.delete(task.taskId);
+      setPendingId(null);
+      setRefreshKey(key => key + 1);
+    }
+  }, [pendingId, pendingTableSessionIds, refresh, router]);
+
   const handleIndividualTaskButton = useCallback((task: KdsViewTask, button: KdsIndividualButton) => {
     if (task.simpleCook) {
       if (task.cancelled || (task.status !== "WAITING" && task.status !== "DONE")) return;
@@ -582,9 +633,12 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
       void toggleSimpleCookCompletion(task);
       return;
     }
-    if (choiceTaskId !== null && choiceTaskId !== task.taskId) clearBoilTimeChoice();
+    if ((choiceTaskId !== null && choiceTaskId !== task.taskId) ||
+      (potBoilChoiceId !== null && potBoilChoiceId !== task.taskId)) clearBoilTimeChoice();
     const pendingStart = taskStartOperations.current.get(task.taskId);
-    if (pendingStart?.cancelRequested) return;
+    if (batchStarting.current.has(task.taskId) || pendingStart?.cancelRequested) return;
+    const completionRequested = task.completionRequestScope === "TASK" && task.completionRequestedAtMs !== null;
+    const completionRequestPending = completionRequestOperations.current.has(task.taskId);
     const intent: KdsIndividualButtonIntent = resolveKdsIndividualButtonIntent({
       status: task.status,
       previousStatus: task.previousStatus,
@@ -595,13 +649,15 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
       pendingStartButton: pendingStart?.action ?? null,
       pendingStartElapsedMs: pendingStart ? performance.now() - pendingStart.clickedAtMonoMs : null,
       startRequestPending: pendingStart !== undefined,
-      completionRequested: task.completionRequestScope === "TASK" && task.completionRequestedAtMs !== null,
-      completionRequestPending: completionRequestOperations.current.has(task.taskId),
+      completionRequested,
+      completionRequestPending,
       requestInFlight: pendingId !== null || statusActionInFlight.current.has(task.taskId) || menuActionInFlight.current,
       completionFinalizePending: taskCompletionFinalizeInFlight.current.has(task.taskId),
-      tableCompletionPending: task.completionRequestScope === "TABLE" || pendingTableSessionIds.has(task.sessionId),
+      tableCompletionPending: task.completionRequestScope === "TABLE" ||
+        (pendingTableSessionIds.has(task.sessionId) && !completionRequested && !completionRequestPending),
       cancelled: task.cancelled,
       postCookChoiceActive: choiceTaskId === task.taskId,
+      potControls: hasSeparatePotControls(task),
       postCookTimerEligible: task.postCookTimerEligible,
     });
 
@@ -628,11 +684,16 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
         else void changeStatus(task, "STATUS");
         break;
       case "REQUEST_COMPLETE": {
+        setPotBoilChoiceId(null);
         void changeStatus(task, "REQUEST_COMPLETION", undefined, button);
         break;
       }
       case "CANCEL_COMPLETE":
         void changeStatus(task, "CANCEL_COMPLETION");
+        break;
+      case "OPEN_BOIL_TIME":
+        clearBoilTimeChoice();
+        setPotBoilChoiceId(task.taskId);
         break;
       case "OPEN_POST_COOK_CHOICE":
         startBoilTimeChoice(task.taskId, (current, minutes) => void changeStatus(current, "REQUEST_COMPLETION", minutes, button), button);
@@ -649,7 +710,7 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
         break;
       case "QUEUE_COMPLETE_AFTER_START":
         if (pendingStart) {
-          pendingStart.completionAfterStartRequested = task.postCookTimerEligible ? "STATUS" : "DIRECT";
+          pendingStart.completionAfterStartRequested = task.postCookTimerEligible && !hasSeparatePotControls(task) ? "STATUS" : "DIRECT";
           pendingStart.completionInputButton = button;
           setPendingCompletionTaskIds(current => new Set([
             ...current, task.taskId, ...(task.kind === "POT" ? task.displayAddonTaskIds ?? [] : []),
@@ -668,17 +729,107 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
       case "NO_OP":
         break;
     }
-  }, [act, changeStatus, choiceTaskId, clearBoilTimeChoice, clockOffset, cookingSettings.defaultBoilTimeMinutes,
+  }, [act, changeStatus, choiceTaskId, potBoilChoiceId, clearBoilTimeChoice, clockOffset, cookingSettings.defaultBoilTimeMinutes,
     completionCountdownSeconds, pendingId, pendingTableSessionIds, requestPendingTaskStartUndo, resolveBoilTimeChoice, serverNow, startBoilTimeChoice, startTaskOptimistically, toggleSimpleCookCompletion]);
 
   useEffect(() => {
     individualTaskButtonHandler.current = handleIndividualTaskButton;
   }, [handleIndividualTaskButton]);
 
+  const cancelAddonCountdown = useCallback((taskId: number) => {
+    const entry = addonCountdownTimers.current.get(taskId);
+    if (!entry) return;
+    window.clearTimeout(entry.timer);
+    addonCountdownTimers.current.delete(taskId);
+    setAddonCountdowns(current => {
+      const next = new Map(current);
+      next.delete(taskId);
+      return next;
+    });
+  }, []);
+
+  const clearAddonCountdowns = useCallback(() => {
+    for (const entry of addonCountdownTimers.current.values()) window.clearTimeout(entry.timer);
+    addonCountdownTimers.current.clear();
+  }, []);
+
+  useEffect(() => {
+    const onPageHide = () => {
+      clearAddonCountdowns();
+      setAddonCountdowns(new Map());
+    };
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      window.removeEventListener("pagehide", onPageHide);
+      clearAddonCountdowns();
+    };
+  }, [clearAddonCountdowns]);
+
+  const changeSection = (next: Section) => {
+    if (next !== "preparing") {
+      setPotBoilChoiceId(null);
+      clearAddonCountdowns();
+      setAddonCountdowns(new Map());
+    }
+    setSection(next);
+  };
+
+  const submitAddonCompletion = useCallback(async (task: KdsViewTask) => {
+    const { taskId } = task;
+    if (statusActionInFlight.current.has(taskId)) return;
+    statusActionInFlight.current.add(taskId);
+    activeMutations.current++;
+    refreshRequestId.current++;
+    setSubmittingAddonIds(current => new Set(current).add(taskId));
+    setError("");
+    try {
+      const response = await fetch(`/api/kitchen/tasks/${taskId}`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "ADDON_COMPLETE", expectedStatus: task.status, expectedChangedAtMs: task.changedAtMs }),
+      });
+      if (response.status === 401) { router.refresh(); return; }
+      const result = await readJsonResponse(response, response.url, "API request") as { success?: boolean; message?: string };
+      if (!response.ok || !result.success) throw new Error(result.message ?? "찌개첨가를 완료하지 못했습니다.");
+      await refresh();
+    } catch (reason) {
+      await refresh();
+      setError(reason instanceof Error ? reason.message : "찌개첨가를 완료하지 못했습니다.");
+    } finally {
+      statusActionInFlight.current.delete(taskId);
+      activeMutations.current--;
+      setSubmittingAddonIds(current => {
+        const next = new Set(current);
+        next.delete(taskId);
+        return next;
+      });
+    }
+  }, [refresh, router]);
+
+  const beginAddonCountdown = useCallback((task: KdsViewTask) => {
+    if (canCountDownAddon(task)) {
+      if (section !== "preparing" || addonCountdownTimers.current.has(task.taskId) || statusActionInFlight.current.has(task.taskId)) return;
+      const startedAtMs = Date.now();
+      const countdown: AddonCountdown = {
+        startedAtMs, sessionId: task.sessionId, changedAtMs: task.changedAtMs,
+        timer: window.setTimeout(() => {
+          if (addonCountdownTimers.current.get(task.taskId) !== countdown) return;
+          cancelAddonCountdown(task.taskId);
+          const latest = tasksRef.current.find(candidate => candidate.taskId === task.taskId);
+          if (latest && matchesAddonCountdown(latest, countdown)) void submitAddonCompletion(latest);
+        }, kdsCompletionCountdownMs(KDS_ADDON_COMPLETION_COUNTDOWN_SECONDS)),
+      };
+      addonCountdownTimers.current.set(task.taskId, countdown);
+      setAddonCountdowns(current => new Map(current).set(task.taskId, countdown));
+      setNow(startedAtMs);
+    }
+  }, [cancelAddonCountdown, section, submitAddonCompletion]);
+
   const handleStatusButton = useCallback((task: KdsViewTask) => {
+    if (addonCountdownTimers.current.has(task.taskId)) { cancelAddonCountdown(task.taskId); return; }
+    if (canCountDownAddon(task)) { beginAddonCountdown(task); return; }
     if (task.cancelled) { void act(task, "ACK"); return; }
     handleIndividualTaskButton(task, "STATUS");
-  }, [act, handleIndividualTaskButton]);
+  }, [act, beginAddonCountdown, cancelAddonCountdown, handleIndividualTaskButton]);
   useEffect(() => {
     if (pendingId !== null) return;
     for (const [taskId, queued] of queuedCompletionAfterStart.current) {
@@ -742,7 +893,17 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
 
   useEffect(() => {
     const active = new Map<number, { key: string; startAt: number; duration: number; monotonic: boolean }>();
+    for (const [taskId, countdown] of addonCountdownTimers.current) {
+      const task = bundleDisplayTasks.find(candidate => candidate.taskId === taskId);
+      if (!matchesAddonCountdown(task, countdown)) cancelAddonCountdown(taskId);
+    }
     for (const task of displayedTasks) {
+      const addon = addonCountdowns.get(task.taskId);
+      if (addon && matchesAddonCountdown(task, addon)) {
+        active.set(task.taskId, { key: `addon:${addon.startedAtMs}`, startAt: addon.startedAtMs,
+          duration: KDS_ADDON_COMPLETION_COUNTDOWN_SECONDS, monotonic: false });
+        continue;
+      }
       if (task.cancelled || task.status !== "COOKING") continue;
       if (task.completionRequestScope !== null && task.completionRequestedAtMs !== null) {
         const duration = task.completionCountdownSeconds ?? completionCountdownSeconds;
@@ -797,7 +958,7 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
         }
       }
     }
-  }, [clockOffset, completionCountdownSeconds, displayedTasks, reducedMotion, serverNow]);
+  }, [addonCountdowns, bundleDisplayTasks, cancelAddonCountdown, clockOffset, completionCountdownSeconds, displayedTasks, reducedMotion, serverNow]);
 
   useEffect(() => () => {
     for (const schedule of countdownFlashSchedules.current.values()) schedule.timers.forEach(timer => window.clearTimeout(timer));
@@ -817,7 +978,7 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
 
   useEffect(() => {
     for (const task of bundleDisplayTasks) {
-      if (task.displayOnlyAsAddon || task.completionRequestScope !== "TASK" || task.completionRequestedAtMs === null) continue;
+      if (task.cancelled || task.displayOnlyAsAddon || task.completionRequestScope !== "TASK" || task.completionRequestedAtMs === null) continue;
       if (pendingCompletionTaskIds.has(task.taskId) || completionRequestOperations.current.has(task.taskId) ||
         taskCompletionTimers.current.has(task.taskId) || taskCompletionFinalizeInFlight.current.has(task.taskId) ||
         statusActionInFlight.current.has(task.taskId)) continue;
@@ -829,7 +990,7 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
       taskCompletionTimers.current.set(task.taskId, timer);
     }
     for (const [taskId, timer] of taskCompletionTimers.current) {
-      if (!bundleDisplayTasks.some(task => task.taskId === taskId && !task.displayOnlyAsAddon &&
+      if (!bundleDisplayTasks.some(task => task.taskId === taskId && !task.cancelled && !task.displayOnlyAsAddon &&
         task.completionRequestScope === "TASK" && task.completionRequestedAtMs !== null)) {
         window.clearTimeout(timer);
         taskCompletionTimers.current.delete(taskId);
@@ -853,7 +1014,7 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
     tableCompletionFinalizeInFlight.current.add(key);
     activeMutations.current++;
     refreshRequestId.current++;
-    setPendingTableCompletionFinalizeIds(current => new Set(current).add(sessionId));
+    setPendingTableCompletionFinalizeIds(current => new Set([...current, ...requestTaskIds]));
     try {
       const response = await fetch(`/api/kitchen/tables/${sessionId}/complete`, {
         method: "POST", headers: { "Content-Type": "application/json" },
@@ -903,16 +1064,8 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
       if (!refreshed || !serverConfirmsDone) setError(message);
     } finally {
       tableCompletionFinalizeInFlight.current.delete(key);
-      setPendingTableCompletionFinalizeIds(current => { const next = new Set(current); next.delete(sessionId); return next; });
+      setPendingTableCompletionFinalizeIds(current => new Set([...current].filter(id => !requestTaskIds.includes(id))));
       activeMutations.current--;
-      if (!tableCompletionTimers.current.has(key)) {
-        for (const [operationKey, operation] of tableDoubleClickOperations.current) {
-          if (operation.requests.get(sessionId)?.requestId === requestId) {
-            operation.requests.delete(sessionId);
-            if (!operation.requests.size) tableDoubleClickOperations.current.delete(operationKey);
-          }
-        }
-      }
     }
   }, [refresh, router]);
 
@@ -922,7 +1075,7 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
     }
     const activeRequests = new Set<string>();
     for (const task of displayedTasks) {
-      if (task.completionRequestScope !== "TABLE" || !task.completionRequestId || task.completionRequestedAtMs === null) continue;
+      if (task.cancelled || task.completionRequestScope !== "TABLE" || !task.completionRequestId || task.completionRequestedAtMs === null) continue;
       const key = `${task.sessionId}:${task.completionRequestId}`;
       activeRequests.add(key);
       const cancelIntentUntil = tableCompletionCancelIntents.current.get(key) ?? 0;
@@ -930,7 +1083,7 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
       if (cancelIntentUntil > 0) tableCompletionCancelIntents.current.delete(key);
       if (tableCompletionTimers.current.has(key) || tableCompletionFinalizeInFlight.current.has(key)) continue;
       const delay = Math.max(0, kdsTableCompletionFinalizeAtMs(task.completionRequestedAtMs,
-        task.completionCountdownSeconds ?? undefined) - serverNow);
+        task.completionCountdownSeconds ?? undefined, task.potStatusCompletion) - serverNow);
       const timer = window.setTimeout(() => {
         tableCompletionTimers.current.delete(key);
         const pendingCancelUntil = tableCompletionCancelIntents.current.get(key) ?? 0;
@@ -953,19 +1106,20 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
     tableCompletionTimers.current.clear();
   }, []);
 
-  const advanceCookingTableTasks = useCallback(async (sessionId: number, cookingTasks: KdsViewTask[], selectedPotTasks = false, postCookTimerMinutes?: number) => {
+  const advanceCookingTableTasks = useCallback(async (sessionId: number, cookingTasks: KdsViewTask[], selectedPotTasks = false, potStatusCompletion = false) => {
     const requestedTasks = buildKdsTableCompletionTaskSnapshot(sessionId, cookingTasks, tasks, !selectedPotTasks);
     if (!requestedTasks.length) return false;
-    const effectivePostCookTimerMinutes = postCookTimerMinutes ??
-      (requestedTasks.some(task => task.kind === "POT" && task.postCookTimerEligible)
-        ? cookingSettings.defaultBoilTimeMinutes : undefined);
+    const effectivePostCookTimerMinutes = !potStatusCompletion && requestedTasks.some(task => task.kind === "POT" && task.postCookTimerEligible)
+      ? cookingSettings.defaultBoilTimeMinutes : undefined;
     const ids = requestedTasks.map(task => task.taskId);
     const operation: TableCompletionRequestOperation = { taskIds: ids, cancelRequested: false };
-    tableCompletionRequestOperations.current.set(sessionId, operation);
-    setPendingTableCompletionRequestIds(current => new Set(current).add(sessionId));
+    const operationKey = selectedPotTasks ? -cookingTasks[0].taskId : sessionId;
+    if (tableCompletionRequestOperations.current.has(operationKey)) return false;
+    tableCompletionRequestOperations.current.set(operationKey, operation);
+    setPendingTableCompletionRequestIds(current => new Set(current).add(operationKey));
     const projectedRequestedAtMs = Date.now() + clockOffset;
-    projectTasks(ids, () => ({ completionRequestedAtMs: projectedRequestedAtMs,
-      completionRequestScope: "TABLE", completionCountdownSeconds }));
+    projectTasks(ids, () => ({ completionRequestedAtMs: projectedRequestedAtMs, potStatusCompletion,
+      completionRequestScope: "TABLE", completionCountdownSeconds: potStatusCompletion ? KDS_POT_COMPLETION_COUNTDOWN_SECONDS : completionCountdownSeconds }));
     let tableRequest: {
       result: { requestId: string; requestedAtMs: number; completionCountdownSeconds?: number; serverNowMs?: number };
       cancelled: boolean;
@@ -974,7 +1128,7 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
       tableRequest = await honorQueuedKdsTableCompletionCancel((async () => {
       const response = await fetch(`/api/kitchen/tables/${sessionId}/complete`, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "REQUEST", selectedPotTasks, postCookTimerMinutes: effectivePostCookTimerMinutes, tasks: requestedTasks.map(task => ({
+        body: JSON.stringify({ action: "REQUEST", selectedPotTasks, ...(potStatusCompletion ? { potStatusCompletion } : {}), postCookTimerMinutes: effectivePostCookTimerMinutes, tasks: requestedTasks.map(task => ({
           taskId: task.taskId, status: task.status, changedAtMs: task.changedAtMs,
         })) }),
       });
@@ -1004,12 +1158,12 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
       });
     } finally {
       // A failed or queued cancel must not leave an operation that consumes all later taps.
-      if (tableCompletionRequestOperations.current.get(sessionId) === operation) {
-        tableCompletionRequestOperations.current.delete(sessionId);
+      if (tableCompletionRequestOperations.current.get(operationKey) === operation) {
+        tableCompletionRequestOperations.current.delete(operationKey);
       }
       setPendingTableCompletionRequestIds(current => {
         const next = new Set(current);
-        next.delete(sessionId);
+        next.delete(operationKey);
         return next;
       });
     }
@@ -1021,7 +1175,7 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
     setTasks(current => current.map(task => task.sessionId === sessionId &&
       ids.includes(task.taskId)
       ? { ...task, completionRequestedAtMs: result.requestedAtMs!, completionRequestId: result.requestId!,
-          completionRequestScope: "TABLE", completionCountdownSeconds: isKdsCompletionCountdownSeconds(result.completionCountdownSeconds) ? result.completionCountdownSeconds : completionCountdownSeconds }
+          completionRequestScope: "TABLE", potStatusCompletion, completionCountdownSeconds: isKdsCompletionCountdownSeconds(result.completionCountdownSeconds) ? result.completionCountdownSeconds : completionCountdownSeconds }
       : task));
     clearProjection(ids);
     return false;
@@ -1050,11 +1204,11 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
     return result;
   }, [completionCountdownSeconds, router]);
 
-  const handleTableButton = useCallback(async (table: { sessionId: number; tasks: KdsViewTask[] }, selectedPotTasks = false, postCookTimerMinutes?: number, inputButton: KdsIndividualButton | "TABLE" = "TABLE") => {
+  const handleTableButton = useCallback(async (table: { sessionId: number; tasks: KdsViewTask[] }, selectedPotTasks = false, inputButton: KdsIndividualButton | "TABLE" = "TABLE") => {
     const actionKey = selectedPotTasks ? -table.tasks[0].taskId : table.sessionId;
     if (inputButton === "TABLE" && table.tasks.some(task => task.completionRequestCommand === "TABLE_DOUBLE_CLICK" &&
       task.completionRequestScope === "TABLE" && task.completionRequestedAtMs !== null)) return;
-    const pendingCompletionRequest = tableCompletionRequestOperations.current.get(table.sessionId);
+    const pendingCompletionRequest = tableCompletionRequestOperations.current.get(actionKey);
     if (pendingCompletionRequest) {
       if (inputButton === "TABLE") return;
       if (!pendingCompletionRequest.cancelRequested) {
@@ -1069,21 +1223,17 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
     if (pendingStart) {
       const elapsedMs = performance.now() - pendingStart.clickedAtMonoMs;
       if (elapsedMs <= pendingStart.startUndoWindowMs) {
-        if (inputButton === "TABLE") pendingStart.completeRequested = true;
-        else if (inputButton === pendingStart.inputButton) {
+        if (inputButton === "TABLE" || (selectedPotTasks && inputButton === "STATUS")) pendingStart.completeRequested = true;
+        else if (!selectedPotTasks && inputButton === pendingStart.inputButton) {
           pendingStart.undoRequested = true;
           pendingStart.queuedUndoDelayMs = Math.max(0, Math.round(elapsedMs));
         } else if (inputButton === "STATUS" && pendingStart.inputButton === "MENU") {
-          if (table.tasks.some(task => pendingStart.taskIds.includes(task.taskId) && task.postCookTimerEligible)) {
-            pendingStart.choiceAfterStartRequested = true;
-          } else {
-            pendingStart.completeRequested = true;
-          }
+          pendingStart.completeRequested = true;
         }
       }
       return;
     }
-    if (tableActionInFlight.current.has(actionKey) || (pendingTableSessionIds.has(table.sessionId) && !pendingStartTableIds.has(actionKey))) return;
+    if (tableActionInFlight.current.has(actionKey) || table.tasks.some(task => statusActionInFlight.current.has(task.taskId) || batchStarting.current.has(task.taskId)) || (pendingTableSessionIds.has(table.sessionId) && !pendingStartTableIds.has(actionKey))) return;
     const activeTasks = activeKdsTableTasks(table.tasks).filter(task => !task.simpleCook);
     let cancellationIntentKey: string | null = null;
     let cancellationTaskIds: number[] = [];
@@ -1093,7 +1243,7 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
     if (localBatch && !localBatchIsRecent) tableStartBatches.current.delete(actionKey);
     const decision = getKdsTableButtonAction(activeTasks, serverNow,
       localBatchIsRecent ? localBatch.batchStartId : null, kdsStartUndoWindowMs(completionCountdownSeconds),
-      inputButton, postCookTimerMinutes !== undefined);
+      inputButton, false, selectedPotTasks);
     if (decision.action === "NOOP") return;
     clearBoilTimeChoice();
     tableActionInFlight.current.add(actionKey);
@@ -1106,8 +1256,7 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
     if (decision.action === "START" && startingIds.length) {
       const startUndoWindowMs = kdsStartUndoWindowMs(completionCountdownSeconds);
       tableStartOperations.current.set(actionKey, { clickedAtMs: Date.now(), clickedAtMonoMs: performance.now(),
-        startUndoWindowMs, taskIds: startingIds, inputButton, completeRequested: false, undoRequested: false,
-        choiceAfterStartRequested: false });
+        startUndoWindowMs, taskIds: startingIds, inputButton, completeRequested: false, undoRequested: false });
       setPendingStartTableIds(current => new Set(current).add(actionKey));
       const clickedAtMs = tableStartOperations.current.get(actionKey)!.clickedAtMs;
       setNow(clickedAtMs);
@@ -1169,20 +1318,6 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
           await refresh();
           return;
         }
-        if (decision.action === "START" && startOperation?.choiceAfterStartRequested && result.taskIds?.length) {
-          const startedIds = new Set(result.taskIds);
-          const startedTasks = activeTasks.filter(candidate => startedIds.has(candidate.taskId)).map(candidate => ({
-            ...candidate, status: "COOKING" as const, previousStatus: "WAITING" as const,
-            startedAtMs: result.startedAtMs!, changedAtMs: result.startedAtMs!, startSource: inputButton,
-            bulkStartId: result.batchStartId ?? null,
-            startUndoWindowMs: result.startUndoWindowMs ?? startOperation.startUndoWindowMs,
-          }));
-          const choiceTask = startedTasks.find(candidate => candidate.postCookTimerEligible) ?? startedTasks[0];
-          if (choiceTask) startBoilTimeChoice(choiceTask.taskId, (_current, minutes) => {
-            void advanceCookingTableTasks(table.sessionId, startedTasks, true, minutes);
-          }, "STATUS");
-          return;
-        }
         if (decision.action === "START" && startOperation?.completeRequested && result.taskIds?.length && typeof result.startedAtMs === "number") {
           const startedIds = new Set(result.taskIds);
           const startedTasks = activeTasks.filter(candidate => startedIds.has(candidate.taskId)).map(candidate => ({
@@ -1191,8 +1326,7 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
             bulkStartId: result.batchStartId ?? null,
             startUndoWindowMs: result.startUndoWindowMs ?? startOperation.startUndoWindowMs,
           }));
-          await advanceCookingTableTasks(table.sessionId, startedTasks, selectedPotTasks,
-            selectedPotTasks ? cookingSettings.defaultBoilTimeMinutes : undefined);
+          await advanceCookingTableTasks(table.sessionId, startedTasks, selectedPotTasks, selectedPotTasks);
         }
         return;
       }
@@ -1264,7 +1398,7 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
         return;
       }
 
-    const completionCancelled = await advanceCookingTableTasks(table.sessionId, activeTasks.filter(task => task.status === "COOKING"), selectedPotTasks, postCookTimerMinutes);
+    const completionCancelled = await advanceCookingTableTasks(table.sessionId, activeTasks.filter(task => task.status === "COOKING"), selectedPotTasks, selectedPotTasks && inputButton === "STATUS");
       if (completionCancelled) return;
       await startWaitingTableTasks(table.sessionId, activeTasks.some(task => task.status === "WAITING"), selectedPotTasks ? activeTasks.filter(task => task.status === "WAITING").map(task => task.taskId) : undefined);
       setRefreshKey(value => value + 1);
@@ -1276,8 +1410,8 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
         tasksRef.current.find(task => task.taskId === taskId)?.status === "DONE");
       if (!serverConfirmsDone) setError(message);
     } finally {
-      tableCompletionRequestOperations.current.delete(table.sessionId);
-      setPendingTableCompletionRequestIds(current => { const next = new Set(current); next.delete(table.sessionId); return next; });
+      tableCompletionRequestOperations.current.delete(actionKey);
+      setPendingTableCompletionRequestIds(current => { const next = new Set(current); next.delete(actionKey); return next; });
       tableStartOperations.current.delete(actionKey);
       setPendingStartTableIds(current => { const next = new Set(current); next.delete(actionKey); return next; });
       clearProjection([...startingIds, ...table.tasks.flatMap(task => [task.taskId, ...(task.displayAddonTaskIds ?? [])])]);
@@ -1286,196 +1420,81 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
       setPendingTableSessionIds(current => { const next = new Set(current); next.delete(table.sessionId); return next; });
     }
   }, [advanceCookingTableTasks, clearBoilTimeChoice, clearLocalTableCompletion, clearProjection, clockOffset,
-    completionCountdownSeconds, cookingSettings.defaultBoilTimeMinutes, pendingStartTableIds, pendingTableSessionIds,
-    projectTasks, refresh, router, serverNow, startBoilTimeChoice, startWaitingTableTasks]);
+    completionCountdownSeconds, pendingStartTableIds, pendingTableSessionIds,
+    projectTasks, refresh, router, serverNow, startWaitingTableTasks]);
 
-  const cancelTableDoubleClick = useCallback(async (operationKey: string, operation: TableDoubleClickOperation) => {
-    if (operation.phase === "REQUESTING") { operation.cancelRequested = true; return; }
-    if (operation.phase === "CANCELLING") return;
-    operation.phase = "CANCELLING";
-    const entries = [...operation.requests.entries()];
-    if (!entries.length) {
-      tableDoubleClickOperations.current.delete(operationKey);
-      await refresh();
-      return;
-    }
-    setPendingTableSessionIds(current => new Set([...current, ...entries.map(([sessionId]) => sessionId)]));
-    try {
-      const outcomes = await Promise.allSettled(entries.map(async ([sessionId, request]) => {
-        const timerKey = `${sessionId}:${request.requestId}`;
-        tableCompletionCancelIntents.current.set(timerKey, performance.now() + 10_000);
-        const timer = tableCompletionTimers.current.get(timerKey);
-        if (timer !== undefined) window.clearTimeout(timer);
-        tableCompletionTimers.current.delete(timerKey);
-        const response = await fetch(`/api/kitchen/tables/${sessionId}/complete`, {
-          method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "CANCEL", requestId: request.requestId, requestedAtMs: request.requestedAtMs }),
-        });
-        if (response.status === 401) { router.refresh(); throw new Error("세션이 만료되었습니다."); }
-        const result = await readJsonResponse(response, response.url, "API request") as { success?: boolean; message?: string; cancelled?: boolean; expired?: boolean; alreadyCompleted?: boolean };
-        if (!response.ok || !result.success) throw new Error(result.message ?? "테이블 전체완료 취소에 실패했습니다.");
-        if (result.cancelled === true) {
-          clearLocalTableCompletion(sessionId, request.requestId, request.taskIds);
-          return { expired: false };
-        }
-        tableCompletionCancelIntents.current.delete(timerKey);
-        if (result.alreadyCompleted === true) return { expired: false };
-        if (result.expired) return { expired: true };
-        throw new Error("테이블 전체완료 요청 상태를 확인할 수 없습니다. 화면을 갱신해 주세요.");
-      }));
-      outcomes.forEach((outcome, index) => {
-        if (outcome.status === "fulfilled" && !outcome.value.expired) operation.requests.delete(entries[index][0]);
-      });
-      const failure = outcomes.find((outcome): outcome is PromiseRejectedResult => outcome.status === "rejected");
-      if (failure) throw failure.reason instanceof Error ? failure.reason : new Error("테이블 전체완료 취소에 실패했습니다.");
-      if (!operation.requests.size) {
-        tableDoubleClickOperations.current.delete(operationKey);
-      } else operation.phase = "PENDING";
-      await refresh();
-    } catch (reason) {
-      operation.phase = "PENDING";
-      await refresh();
-      setError(reason instanceof Error ? reason.message : "테이블 전체완료 취소에 실패했습니다.");
-    } finally {
-      setPendingTableSessionIds(current => {
-        const next = new Set(current);
-        for (const [sessionId] of entries) next.delete(sessionId);
-        return next;
-      });
-    }
-  }, [clearLocalTableCompletion, refresh, router]);
-
-  const requestTableDoubleClickCompletion = useCallback(async (operationKey: string,
-    sessionTables: Array<{ sessionId: number; tasks: KdsViewTask[] }>) => {
-    const existing = tableDoubleClickOperations.current.get(operationKey);
-    if (existing) {
-      if (existing.phase === "REQUESTING") existing.cancelRequested = true;
-      else void cancelTableDoubleClick(operationKey, existing);
-      return;
-    }
-    const persistedRequests = new Map<number, TableDoubleClickRequest>();
-    for (const table of sessionTables) {
-      const pending = table.tasks.find(task => task.completionRequestCommand === "TABLE_DOUBLE_CLICK" &&
-        task.completionRequestScope === "TABLE" && task.completionRequestId && task.completionRequestedAtMs !== null);
-      if (!pending?.completionRequestId || pending.completionRequestedAtMs === null) continue;
-      const taskIds = table.tasks.filter(task => task.completionRequestId === pending.completionRequestId)
-        .map(task => task.taskId);
-      persistedRequests.set(table.sessionId, { requestId: pending.completionRequestId,
-        requestedAtMs: pending.completionRequestedAtMs, taskIds });
-    }
-    if (persistedRequests.size) {
-      const operation: TableDoubleClickOperation = { phase: "PENDING", requests: persistedRequests, cancelRequested: false };
-      tableDoubleClickOperations.current.set(operationKey, operation);
-      await cancelTableDoubleClick(operationKey, operation);
-      return;
-    }
-    const eligibleTables = sessionTables.map(table => ({ ...table, expected: table.tasks.filter(task =>
-      !task.cancelled && (task.status === "WAITING" || task.status === "COOKING")) }))
-      .filter(table => table.expected.length > 0);
-    if (!eligibleTables.length) return;
-    const operation: TableDoubleClickOperation = { phase: "REQUESTING", requests: new Map(), cancelRequested: false };
-    tableDoubleClickOperations.current.set(operationKey, operation);
-    const allIds = eligibleTables.flatMap(table => table.expected.map(task => task.taskId));
-    const optimisticAt = Date.now() + clockOffset;
-    setNow(Date.now());
-    setPendingTableSessionIds(current => new Set([...current, ...eligibleTables.map(table => table.sessionId)]));
-    setPendingTableCompletionRequestIds(current => new Set([...current, ...eligibleTables.map(table => table.sessionId)]));
+  const startVisibleTableTasks = useCallback(async (sessionId: number, waiting: KdsViewTask[]) => {
+    const snapshots = waiting.map(({ taskId, changedAtMs }) => ({ taskId, changedAtMs }));
+    const taskIds = new Set(snapshots.map(task => task.taskId));
+    for (const id of taskIds) batchStarting.current.add(id);
+    setBatchStartingIds(current => new Set([...current, ...taskIds]));
     activeMutations.current++;
-    projectTasks(allIds, task => ({ status: "COOKING", previousStatus: task.status === "WAITING" ? "WAITING" : task.previousStatus,
-      startedAtMs: task.status === "WAITING" ? optimisticAt : task.startedAtMs,
-      changedAtMs: task.status === "WAITING" ? optimisticAt : task.changedAtMs,
-      startSource: task.status === "WAITING" ? "TABLE" : task.startSource,
-      completionRequestedAtMs: optimisticAt, completionRequestId: null, completionRequestScope: "TABLE",
-      completionRequestCommand: "TABLE_DOUBLE_CLICK", completionCountdownSeconds }));
-    setError("");
+    refreshRequestId.current++;
     try {
-      const outcomes = await Promise.allSettled(eligibleTables.map(async table => {
-        const response = await fetch(`/api/kitchen/tables/${table.sessionId}/complete`, {
-          method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "DOUBLE_CLICK_REQUEST", tasks: table.expected.map(task => ({
-            taskId: task.taskId, status: task.status, changedAtMs: task.changedAtMs,
-          })) }),
-        });
-        if (response.status === 401) { router.refresh(); throw new Error("세션이 만료되었습니다."); }
-        const result = await readJsonResponse(response, response.url, "API request") as { success?: boolean; message?: string; requestId?: string;
-          requestedAtMs?: number; taskIds?: number[]; startedAtMs?: number; completionCountdownSeconds?: number;
-          serverNowMs?: number; expectedTaskIds?: number[]; actualTaskIds?: number[] };
-        if (!response.ok || !result.success || !result.requestId || typeof result.requestedAtMs !== "number" ||
-          !Array.isArray(result.taskIds) || typeof result.startedAtMs !== "number") {
-          const detail = Array.isArray(result.expectedTaskIds) && Array.isArray(result.actualTaskIds)
-            ? ` (화면 작업 ID: ${result.expectedTaskIds.join(", ")} / 서버 작업 ID: ${result.actualTaskIds.join(", ")})` : "";
-          throw new Error(`${result.message ?? "테이블 더블클릭 완료 요청을 시작하지 못했습니다."}${detail}`);
-        }
-        const request = { requestId: result.requestId, requestedAtMs: result.requestedAtMs, taskIds: result.taskIds };
-        operation.requests.set(table.sessionId, request);
-        setClockOffset(typeof result.serverNowMs === "number" ? result.serverNowMs - Date.now() : result.requestedAtMs - Date.now());
-        setTasks(current => current.map(task => {
-          if (task.sessionId !== table.sessionId || !result.taskIds!.includes(task.taskId)) return task;
-          const wasWaiting = table.expected.find(item => item.taskId === task.taskId)?.status === "WAITING";
-          return { ...task, status: "COOKING", previousStatus: wasWaiting ? "WAITING" : task.previousStatus,
-            startedAtMs: wasWaiting ? result.startedAtMs! : task.startedAtMs,
-            changedAtMs: wasWaiting ? result.startedAtMs! : task.changedAtMs,
-            completionRequestedAtMs: result.requestedAtMs!, completionRequestId: result.requestId!,
-            completionRequestScope: "TABLE", completionRequestCommand: "TABLE_DOUBLE_CLICK",
-            completionCountdownSeconds: result.completionCountdownSeconds ?? completionCountdownSeconds };
-        }));
-      }));
-      const failure = outcomes.find((outcome): outcome is PromiseRejectedResult => outcome.status === "rejected");
-      operation.phase = "PENDING";
-      clearProjection(allIds);
-      if (failure) {
-        await cancelTableDoubleClick(operationKey, operation);
-        throw failure.reason instanceof Error ? failure.reason : new Error("테이블 더블클릭 완료 요청에 실패했습니다.");
-      }
-      if (operation.cancelRequested) await cancelTableDoubleClick(operationKey, operation);
-      else await refresh();
+      const response = await fetch(`/api/kitchen/tables/${sessionId}/start`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "START_VISIBLE", waiting: snapshots }),
+      });
+      if (response.status === 401) { router.refresh(); return; }
+      const result = await readJsonResponse(response, response.url, "API request") as { success?: boolean; message?: string };
+      if (!response.ok || !result.success) throw new Error(result.message ?? "테이블 조리를 시작하지 못했습니다.");
     } catch (reason) {
-      if (tableDoubleClickOperations.current.get(operationKey) === operation && !operation.requests.size) {
-        tableDoubleClickOperations.current.delete(operationKey);
-      }
-      clearProjection(allIds);
-      await refresh();
-      setError(reason instanceof Error ? reason.message : "테이블 더블클릭 완료 요청에 실패했습니다.");
+      setError(reason instanceof Error ? reason.message : "테이블 조리를 시작하지 못했습니다.");
     } finally {
-      setPendingTableSessionIds(current => { const next = new Set(current); for (const table of eligibleTables) next.delete(table.sessionId); return next; });
-      setPendingTableCompletionRequestIds(current => { const next = new Set(current); for (const table of eligibleTables) next.delete(table.sessionId); return next; });
+      for (const id of taskIds) batchStarting.current.delete(id);
+      setBatchStartingIds(current => new Set([...current].filter(id => !taskIds.has(id))));
       activeMutations.current--;
+      setRefreshKey(current => current + 1);
     }
-  }, [cancelTableDoubleClick, clearProjection, clockOffset, completionCountdownSeconds, projectTasks, refresh, router]);
+  }, [router]);
 
   const dispatchTableButtonClick = useCallback((physicalTableKey: string,
     sessionTables: Array<{ sessionId: number; tasks: KdsViewTask[] }>) => {
-    const pendingClick = tableButtonClickTimers.current.get(physicalTableKey);
+    if (section !== "preparing") return;
     const clickedAtMs = performance.now();
-    if (pendingClick) {
-      window.clearTimeout(pendingClick.timer);
-      tableButtonClickTimers.current.delete(physicalTableKey);
-      if (isKdsTableDoubleClick(physicalTableKey, pendingClick.clickedAtMs, physicalTableKey, clickedAtMs)) {
-        void requestTableDoubleClickCompletion(physicalTableKey, sessionTables);
-        return;
+    const previousClick = lastTableClick.current.get(physicalTableKey);
+    if (previousClick !== undefined && clickedAtMs - previousClick < KDS_TABLE_DOUBLE_CLICK_WINDOW_MS) return;
+    lastTableClick.current.set(physicalTableKey, clickedAtMs);
+    clearBoilTimeChoice();
+    const seen = new Set<number>();
+    for (const table of sessionTables) {
+      const waiting: KdsViewTask[] = [];
+      for (const row of groupKdsPotDisplayRows(table.tasks)) {
+        const lead = row[0];
+        const rowIds = row.flatMap(task => [task.taskId, ...(task.displayAddonTaskIds ?? [])]);
+        if (tableActionInFlight.current.has(-lead.taskId) || tableCompletionRequestOperations.current.has(-lead.taskId) ||
+          rowIds.some(id => seen.has(id) || batchStarting.current.has(id) || taskStartOperations.current.has(id) ||
+            statusActionInFlight.current.has(id) || taskCompletionFinalizeInFlight.current.has(id) || pendingId === id)) continue;
+        for (const id of rowIds) seen.add(id);
+        const action = getKdsTableAdvanceAction(lead);
+        if (action === "START") waiting.push(...row.filter(task => getKdsTableAdvanceAction(task) === "START"));
+        if (action === "ADDON_COUNTDOWN") beginAddonCountdown(lead);
+        if (action !== "COMPLETE_COUNTDOWN") continue;
+        if (row.length === 1) {
+          void changeStatus(lead, "REQUEST_COMPLETION", undefined, "STATUS", true);
+          continue;
+        }
+        activeMutations.current++;
+        refreshRequestId.current++;
+        void advanceCookingTableTasks(table.sessionId, row, true, true).catch(reason => {
+          clearProjection(rowIds);
+          setError(reason instanceof Error ? reason.message : "조리완료 요청을 시작하지 못했습니다.");
+        }).finally(() => {
+          activeMutations.current--;
+          setRefreshKey(current => current + 1);
+        });
       }
-      for (const table of sessionTables) void handleTableButton(table);
+      if (waiting.length > 0) void startVisibleTableTasks(table.sessionId, waiting);
     }
-    const timer = window.setTimeout(() => {
-      tableButtonClickTimers.current.delete(physicalTableKey);
-      // A single click never cancels a table-wide double-click completion.
-      if (tableDoubleClickOperations.current.has(physicalTableKey) || sessionTables.some(table =>
-        table.tasks.some(task => task.completionRequestCommand === "TABLE_DOUBLE_CLICK" &&
-          task.completionRequestScope === "TABLE" && task.completionRequestedAtMs !== null))) return;
-      for (const table of sessionTables) void handleTableButton(table);
-    }, KDS_TABLE_DOUBLE_CLICK_WINDOW_MS);
-    tableButtonClickTimers.current.set(physicalTableKey, { timer, clickedAtMs });
-  }, [handleTableButton, requestTableDoubleClickCompletion]);
-
-  useEffect(() => () => {
-    for (const pending of tableButtonClickTimers.current.values()) window.clearTimeout(pending.timer);
-    tableButtonClickTimers.current.clear();
-  }, []);
+  }, [advanceCookingTableTasks, beginAddonCountdown, changeStatus, clearBoilTimeChoice,
+    clearProjection, pendingId, section, startVisibleTableTasks]);
 
   const cancelPotCompletion = useCallback(async (task: KdsViewTask) => {
     if (!task.completionRequestId || task.completionRequestedAtMs === null ||
-      task.completionRequestScope !== "TABLE" || pendingTableSessionIds.has(task.sessionId)) return;
+      task.completionRequestScope !== "TABLE" || statusActionInFlight.current.has(task.taskId)) return;
     const key = `${task.sessionId}:${task.completionRequestId}`;
+    if (tableCompletionFinalizeInFlight.current.has(key)) return;
+    statusActionInFlight.current.add(task.taskId);
     tableCompletionCancelIntents.current.set(key, performance.now() + 10_000);
     const requestTaskIds = tasks.filter(item => item.sessionId === task.sessionId &&
       item.completionRequestScope === "TABLE" && item.completionRequestId === task.completionRequestId).map(item => item.taskId);
@@ -1485,7 +1504,7 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
     tableCompletionTimers.current.delete(key);
     projectTasks(requestTaskIds, () => ({ completionRequestedAtMs: null, completionRequestId: null,
       completionRequestScope: null, completionCountdownSeconds: null, pendingPostCookTimerMinutes: null }));
-    setPendingTableSessionIds(current => new Set(current).add(task.sessionId));
+    setPendingCompletionTaskIds(current => new Set([...current, ...requestTaskIds]));
     activeMutations.current++;
     refreshRequestId.current++;
     try {
@@ -1518,9 +1537,10 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
     } finally {
       clearProjection(requestTaskIds);
       activeMutations.current--;
-      setPendingTableSessionIds(current => { const next = new Set(current); next.delete(task.sessionId); return next; });
+      statusActionInFlight.current.delete(task.taskId);
+      setPendingCompletionTaskIds(current => new Set([...current].filter(id => !requestTaskIds.includes(id))));
     }
-  }, [clearLocalTableCompletion, clearProjection, pendingTableSessionIds, projectTasks, refresh, router, tasks]);
+  }, [clearLocalTableCompletion, clearProjection, projectTasks, refresh, router, tasks]);
 
   const grouped = groupKdsKitchenTasks(bundleDisplayTasks);
   const preparingCount = countKdsTablesByStatus(grouped, "preparing");
@@ -1549,9 +1569,9 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
     </header>
     <div className="mx-auto mt-3 max-w-5xl">
       <div className="grid grid-cols-3 gap-2">
-        <button aria-pressed={section === "preparing"} className={`relative h-[52.8px] min-w-0 overflow-hidden rounded-lg border px-3 text-center font-bold ${section === "preparing" ? "border-[#2563EB] bg-[#2563EB] text-white" : "border-slate-200 bg-white text-slate-700"}`} onClick={() => setSection("preparing")} type="button"><span aria-hidden="true" className="pointer-events-none absolute left-0 top-0 size-9 rounded-br-[2rem] bg-[#93C5FD]" /><span className="relative whitespace-nowrap">주방 {preparingCount}</span></button>
-        <button aria-pressed={section === "completed"} className={`relative h-[52.8px] min-w-0 overflow-hidden rounded-lg border px-3 text-center font-bold ${section === "completed" ? "border-[#7C3AED] bg-[#7C3AED] text-white" : "border-slate-200 bg-white text-slate-700"}`} onClick={() => setSection("completed")} type="button"><span aria-hidden="true" className="pointer-events-none absolute left-0 top-0 size-9 rounded-br-[2rem] bg-[#D8B4FE]" /><span className="relative whitespace-nowrap">매장 {completedCount}</span></button>
-        <button aria-pressed={section === "settings"} className={`relative h-[52.8px] min-w-0 overflow-hidden rounded-lg border px-3 text-center font-bold ${section === "settings" ? "border-slate-600 bg-slate-600 text-white" : "border-slate-200 bg-white text-slate-700"}`} onClick={() => setSection("settings")} type="button"><span aria-hidden="true" className="pointer-events-none absolute left-0 top-0 size-9 rounded-br-[2rem] bg-emerald-200" /><span className="relative whitespace-nowrap">설정</span></button>
+        <button aria-pressed={section === "preparing"} className={`relative h-[52.8px] min-w-0 overflow-hidden rounded-lg border px-3 text-center font-bold ${section === "preparing" ? "border-[#2563EB] bg-[#2563EB] text-white" : "border-slate-200 bg-white text-slate-700"}`} onClick={() => changeSection("preparing")} type="button"><span aria-hidden="true" className="pointer-events-none absolute left-0 top-0 size-9 rounded-br-[2rem] bg-[#93C5FD]" /><span className="relative whitespace-nowrap">주방 {preparingCount}</span></button>
+        <button aria-pressed={section === "completed"} className={`relative h-[52.8px] min-w-0 overflow-hidden rounded-lg border px-3 text-center font-bold ${section === "completed" ? "border-[#7C3AED] bg-[#7C3AED] text-white" : "border-slate-200 bg-white text-slate-700"}`} onClick={() => changeSection("completed")} type="button"><span aria-hidden="true" className="pointer-events-none absolute left-0 top-0 size-9 rounded-br-[2rem] bg-[#D8B4FE]" /><span className="relative whitespace-nowrap">매장 {completedCount}</span></button>
+        <button aria-pressed={section === "settings"} className={`relative h-[52.8px] min-w-0 overflow-hidden rounded-lg border px-3 text-center font-bold ${section === "settings" ? "border-slate-600 bg-slate-600 text-white" : "border-slate-200 bg-white text-slate-700"}`} onClick={() => changeSection("settings")} type="button"><span aria-hidden="true" className="pointer-events-none absolute left-0 top-0 size-9 rounded-br-[2rem] bg-emerald-200" /><span className="relative whitespace-nowrap">설정</span></button>
       </div>
       <div aria-hidden="true" className={`mt-[5px] h-1 w-full rounded-full ${section === "preparing" ? "bg-[#2563EB]" : section === "completed" ? "bg-[#7C3AED]" : "bg-slate-600"}`} />
     </div>
@@ -1596,13 +1616,14 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
             const tableOrderedAtMs = oldestKdsTableOrderedAtMs(table.tasks, section === "preparing");
             const tableAge = elapsedMinutes(tableOrderedAtMs, serverNow);
             return <div className={`kds-task-row grid gap-2 p-2 ${tableIndex > 0 ? "border-t border-slate-300/70" : ""} ${firstTask.sessionKind === "DINE_IN" ? "grid-cols-[6.3rem_minmax(0,1fr)_6.3rem] sm:grid-cols-[7rem_minmax(0,1fr)_7rem]" : "grid-cols-[5.75rem_minmax(0,1fr)_6.3rem] sm:grid-cols-[5.75rem_minmax(0,1fr)_7rem]"}`} data-session-kind={firstTask.sessionKind} key={table.sessionId}>
-          {isFirstPhysicalTableSession ? <button aria-label={firstTask.sessionKind === "DINE_IN" ? `${firstTask.label}번 테이블, 주문 ${tableAge}분 전` : `${firstTask.label} 포장 주문`} className="flex h-full min-h-16 w-full flex-col items-center justify-center rounded-lg border border-slate-300 bg-white/75 px-1 text-center disabled:cursor-wait" disabled={section === "completed" || firstTask.sessionKind !== "DINE_IN" || physicalTableSessions.some(session => pendingTableSessionIds.has(session.sessionId) && !pendingStartTableIds.has(session.sessionId) && !pendingTableCompletionRequestIds.has(session.sessionId))} onClick={() => dispatchTableButtonClick(`table:${firstTask.tableId ?? table.sessionId}`, physicalTableSessions)} style={{ gridColumn: 1, gridRow: `1 / span ${displayRows.length}` }} type="button"><strong className={`${firstTask.sessionKind === "DINE_IN" ? "whitespace-nowrap text-2xl sm:text-3xl" : "break-all text-sm sm:text-base"} font-black leading-tight`}>{firstTask.label}</strong>{firstTask.sessionKind === "DINE_IN" && <span className="mt-1 text-xs font-semibold tabular-nums text-slate-600">{tableAge}분전</span>}</button> : <div aria-hidden="true" className="min-h-16" style={{ gridColumn: 1, gridRow: `1 / span ${displayRows.length}` }} />}
+          {isFirstPhysicalTableSession ? <button aria-label={firstTask.sessionKind === "DINE_IN" ? `${firstTask.label}번 테이블, 주문 ${tableAge}분 전` : `${firstTask.label} 포장 주문`} className="flex h-full min-h-16 w-full flex-col items-center justify-center rounded-lg border border-slate-300 bg-white/75 px-1 text-center disabled:cursor-wait" data-kds-table-session={table.sessionId} disabled={section === "completed" || firstTask.sessionKind !== "DINE_IN"} onClick={() => dispatchTableButtonClick(`table:${firstTask.tableId ?? table.sessionId}`, physicalTableSessions)} style={{ gridColumn: 1, gridRow: `1 / span ${displayRows.length}` }} type="button"><strong className={`${firstTask.sessionKind === "DINE_IN" ? "whitespace-nowrap text-2xl sm:text-3xl" : "break-all text-sm sm:text-base"} font-black leading-tight`}>{firstTask.label}</strong>{firstTask.sessionKind === "DINE_IN" && <span className="mt-1 text-xs font-semibold tabular-nums text-slate-600">{tableAge}분전</span>}</button> : <div aria-hidden="true" className="min-h-16" style={{ gridColumn: 1, gridRow: `1 / span ${displayRows.length}` }} />}
           {displayRows.map((row, index) => {
             const task = row[0];
             const groupedPot = row.length > 1;
             const potActionKey = -task.taskId;
             const tableWideCompletion = groupedPot && task.completionRequestId !== null &&
-              table.tasks.some(member => !row.includes(member) && member.completionRequestId === task.completionRequestId);
+              table.tasks.some(member => !member.displayOnlyAsAddon && !row.includes(member) &&
+                member.completionRequestId === task.completionRequestId);
             const displayItems = row.flatMap(member => [...member.items, ...(member.displayAddonItems ?? [])]);
             const display = formatKdsTaskDisplay(task.kind, displayItems);
             const isCompleted = task.status === "DONE" && !task.cancelled;
@@ -1610,39 +1631,57 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
             const isCooking = task.status === "COOKING" && !task.cancelled;
             const isInactiveCompleted = section === "preparing" && isCompleted;
             const isHighlightedCompleted = section === "completed" && isCompleted;
-            const isPendingCompletionRequest = pendingCompletionTaskIds.has(task.taskId);
+            const addonCountdown = addonCountdowns.get(task.taskId);
+            const addonCountdownActive = section === "preparing" && addonCountdown !== undefined && matchesAddonCountdown(task, addonCountdown);
+            const addonSubmitting = submittingAddonIds.has(task.taskId);
+            const isPendingCompletionRequest = addonSubmitting || pendingCompletionTaskIds.has(task.taskId);
             const selectionCountdownActive = section === "preparing" && choiceTaskId === task.taskId &&
               boilTimeChoiceStartedAtMs !== null && task.completionRequestedAtMs === null;
             const selectionCountdownValue = selectionCountdownActive
               ? remainingKdsCompletionSeconds(boilTimeChoiceStartedAtMs!, serverNow,
                   boilTimeChoiceCountdownSeconds ?? completionCountdownSeconds) : null;
             const { enabledNames: timedMenuNames, mixed: mixedCompletionTimer } = kdsCompletedTimerDisplay(displayItems, task.kind);
-            const postCookTimerMinutes = !task.cancelled
-              ? task.pendingPostCookTimerMinutes ?? task.postCookTimerMinutes : null;
-            const isCompletionCountdown = task.completionRequestScope !== null && task.completionRequestedAtMs !== null;
+            const potTimeEnabled = hasSeparatePotControls(task) && row.some(member => member.postCookTimerEligible);
+            const potBoilChoiceOpen = section === "preparing" && potBoilChoiceId === task.taskId && potTimeEnabled &&
+              isCooking && task.completionRequestedAtMs === null;
+            const boilChoiceOpen = potBoilChoiceOpen || (section === "preparing" && choiceTaskId === task.taskId &&
+              isCooking && task.completionRequestedAtMs === null);
+            const postCookTimerMinutes = task.cancelled ? null : isCooking && potTimeEnabled
+              ? task.boilTimeMinutes ?? cookingSettings.defaultBoilTimeMinutes
+              : task.pendingPostCookTimerMinutes ?? task.postCookTimerMinutes;
+            const isCompletionCountdown = !task.cancelled && task.completionRequestScope !== null && task.completionRequestedAtMs !== null;
             const completedElapsedSeconds = isCompleted ? kdsCompletedElapsedSeconds(task.completedAtMs, serverNow) : null;
             const completedElapsedDisplay = completedElapsedSeconds !== null && completedElapsedSeconds < 60
               ? Math.max(1, completedElapsedSeconds) : labelFor(task, serverNow);
-            const statusValue = isPendingCompletionRequest ? null : isInactiveCompleted ? completedElapsedDisplay : section === "completed" && !isCompleted ? isCooking ? labelFor(task, serverNow) : null : task.cancelled ? "취소 확인" : selectionCountdownActive ? selectionCountdownValue : isCompletionCountdown
+            const statusValue = isPendingCompletionRequest ? null : addonCountdownActive
+              ? remainingKdsCompletionSeconds(addonCountdown.startedAtMs, now, KDS_ADDON_COMPLETION_COUNTDOWN_SECONDS) : isInactiveCompleted ? completedElapsedDisplay : section === "completed" && !isCompleted ? isCooking ? labelFor(task, serverNow) : null : task.cancelled ? "취소 확인" : selectionCountdownActive ? selectionCountdownValue : isCompletionCountdown
               ? remainingKdsCompletionSeconds(task.completionRequestedAtMs!, serverNow, task.completionCountdownSeconds ?? completionCountdownSeconds)
               : (isCompleted && timedMenuNames.length === 0 ? null : isCompleted ? completedElapsedDisplay : labelFor(task, serverNow));
             const timeNumberColor = isCompleted && completedElapsedSeconds !== null && completedElapsedSeconds < 60
               ? "#7C3AED" : kdsTimeNumberColor(task.status,
               section === "preparing" && (isCompletionCountdown || selectionCountdownActive));
-            const statusText = isPendingCompletionRequest ? "완료 요청 중" : selectionCountdownActive ? "기본시간 선택" : section === "completed" && isCooking ? "조리중" : statusFor(task);
+            const statusText = isPendingCompletionRequest ? "완료 요청 중" : addonCountdownActive ? "완료 대기 · 눌러 취소" : selectionCountdownActive ? "기본시간 선택" : section === "completed" && isCooking ? "조리중" : statusFor(task);
             const completedShrinkStage = isHighlightedCompleted && typeof statusValue === "number"
               ? kdsCompletedTimeShrinkStage(task.completedAtMs, serverNow, completedTimeShrinkStartMinutes) : 0;
             const displayedStatusValue = completedShrinkStage === 5 ? `${statusValue}분` : statusValue;
             const countdownDuration = task.completionCountdownSeconds ?? completionCountdownSeconds;
-            const statusCountdownActive = section === "preparing" && (selectionCountdownActive ||
+            const statusCountdownActive = section === "preparing" && (addonCountdownActive || selectionCountdownActive ||
               (isCompletionCountdown && isKdsCompletionCountdownSeconds(countdownDuration) &&
                 serverNow < task.completionRequestedAtMs! + kdsCompletionCountdownMs(countdownDuration)));
             const statusCountdownFlash = statusCountdownActive && !reducedMotion && countdownFlashTaskIds.has(task.taskId);
             const statusNumberColor = statusCountdownActive ? "#FFFFFF" : timeNumberColor;
             return <Fragment key={task.taskId}>
               <div className="relative min-w-0" style={{ gridColumn: 2, gridRow: index + 1 }}>
-              <button className={`relative h-full w-full min-h-16 min-w-0 rounded-lg border-2 px-2 py-2 text-left leading-tight disabled:cursor-default ${section === "preparing" && choiceTaskId === task.taskId && task.status === "COOKING" && task.completionRequestedAtMs === null ? "invisible" : ""} ${isInactiveCompleted ? "border-slate-200 bg-slate-50/60 text-slate-400" : isHighlightedCompleted ? "border-slate-300 bg-white/75 text-slate-900" : task.cancelled ? "border-red-500 bg-white/75 text-red-700" : isCooking ? "text-white" : "border-slate-300 bg-white/75 text-slate-900"}`} disabled={(section === "completed" && !canUndoSimpleCook) || task.cancelled || (task.status === "DONE" && !canUndoSimpleCook) || (pendingId !== null && !(pendingStartTaskIds.has(task.taskId) && (task.startSource === "MENU" || task.startSource === "STATUS"))) || (pendingTableSessionIds.has(table.sessionId) && !(groupedPot && pendingStartTableIds.has(potActionKey))) || (task.completionRequestScope === "TABLE" && task.completionRequestId !== null) || (choiceTaskId === task.taskId && task.status === "COOKING")} onClick={() => groupedPot && !task.simpleCook ? void handleTableButton({ sessionId: table.sessionId, tasks: row }, true, undefined, "MENU") : void handleIndividualTaskButton(task, "MENU")} style={isCooking ? palette.cooking : undefined} type="button">
-                {postCookTimerMinutes !== null && <span className={`absolute right-2 top-1/2 -translate-y-1/2 text-4xl font-extrabold leading-none tabular-nums ${isInactiveCompleted ? "text-slate-400" : isCooking ? "text-white" : "text-black"}`}>{postCookTimerMinutes}</span>}
+              <button className={`relative h-full w-full min-h-16 min-w-0 rounded-lg border-2 px-2 py-2 text-left leading-tight disabled:cursor-default ${boilChoiceOpen ? "invisible" : ""} ${isInactiveCompleted ? "border-slate-200 bg-slate-50/60 text-slate-400" : isHighlightedCompleted ? "border-slate-300 bg-white/75 text-slate-900" : task.cancelled ? "border-red-500 bg-white/75 text-red-700" : isCooking ? "text-white" : "border-slate-300 bg-white/75 text-slate-900"}`} disabled={batchStartingIds.has(task.taskId) || (section === "completed" && !canUndoSimpleCook) || task.cancelled || (task.status === "DONE" && !canUndoSimpleCook) || (pendingId !== null && !(pendingStartTaskIds.has(task.taskId) && (task.startSource === "MENU" || task.startSource === "STATUS"))) || (pendingTableSessionIds.has(table.sessionId) && !(groupedPot && pendingStartTableIds.has(potActionKey))) || (task.completionRequestScope === "TABLE" && task.completionRequestId !== null) || boilChoiceOpen || (isCooking && hasSeparatePotControls(task) && (isPendingCompletionRequest || isCompletionCountdown))} data-kds-menu-task={task.taskId} onClick={() => {
+                if (isCooking && hasSeparatePotControls(task)) {
+                  if (potTimeEnabled && task.completionRequestedAtMs === null) {
+                    clearBoilTimeChoice();
+                    setPotBoilChoiceId(task.taskId);
+                  }
+                } else if (groupedPot && !task.simpleCook) void handleTableButton({ sessionId: table.sessionId, tasks: row }, true, "MENU");
+                else handleIndividualTaskButton(task, "MENU");
+              }} style={isCooking ? palette.cooking : undefined} type="button">
+                {postCookTimerMinutes !== null && <span data-kds-boil-time className={`absolute right-2 top-1/2 -translate-y-1/2 text-4xl font-extrabold leading-none tabular-nums ${isInactiveCompleted ? "text-slate-400" : isCooking ? "text-white" : "text-black"}`}>{postCookTimerMinutes}</span>}
                 <span className={postCookTimerMinutes !== null ? "block pr-14" : "block"}>
                 <span className={`block break-words text-2xl font-extrabold sm:text-3xl ${isInactiveCompleted ? "text-slate-400" : ""}`}>{formatKdsMenuNameWithQuantity(display.name, display.qty)}{spicyStageFor(task) !== undefined && <> - {spicyStageFor(task)}</>}</span>
                 {spicyAlert && index === spicyAlertRow && <span className={`mt-1.5 block break-words text-left text-sm font-bold sm:text-base ${isInactiveCompleted ? "text-slate-400" : isCooking ? "text-red-200" : "text-red-700"}`} role="status">{spicyAlert}</span>}
@@ -1651,13 +1690,14 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
                 {task.partiallyCancelled && <span className={`mt-1 block text-base font-bold ${isInactiveCompleted ? "text-slate-400" : isCooking ? "text-white" : "text-red-700"}`}>주문 수량 변경</span>}
                 </span>
               </button>
-              {section === "preparing" && choiceTaskId === task.taskId && task.status === "COOKING" && task.completionRequestedAtMs === null &&
-                <div className="absolute inset-0 grid min-w-0 grid-cols-[repeat(3,minmax(0,1fr))] gap-1.5">
+              {boilChoiceOpen &&
+                <div data-kds-boil-choice={task.taskId} className="absolute inset-0 grid min-w-0 grid-cols-[repeat(3,minmax(0,1fr))] gap-1.5">
                   {cookingSettings.boilTimeOptions.map(minutes => {
-                    const selectedMinutes = selectedBoilTime?.taskId === task.taskId
+                    const selectedMinutes = potBoilChoiceOpen ? postCookTimerMinutes : selectedBoilTime?.taskId === task.taskId
                       ? selectedBoilTime.minutes : cookingSettings.defaultBoilTimeMinutes;
                     const selected = selectedMinutes === minutes;
                     return <button aria-pressed={selected} className={`flex h-full min-h-16 items-center justify-center rounded-lg border text-4xl font-extrabold disabled:cursor-wait ${selected ? "border-violet-900 bg-[#7C3AED] text-white ring-2 ring-violet-300" : "border-violet-200 bg-violet-100 text-violet-800"}`} disabled={pendingId !== null || pendingTableSessionIds.has(table.sessionId)} key={minutes} onClick={() => {
+                      if (potBoilChoiceOpen) { void saveBoilTime(task, row, minutes); return; }
                       const inputButton = boilTimeChoiceInputButton.current;
                       resolveBoilTimeChoice(task.taskId, minutes,
                         selected => void changeStatus(task, "REQUEST_COMPLETION", selected, inputButton));
@@ -1665,7 +1705,17 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
                   })}
                 </div>}
               </div>
-              <button className={`flex min-h-16 flex-col items-center justify-center rounded-lg border px-1 py-1 text-sm font-bold tabular-nums disabled:cursor-default ${isInactiveCompleted ? "border-slate-200 bg-slate-50/60 text-slate-400" : isHighlightedCompleted ? "border-slate-300 bg-white/75 text-slate-800" : task.cancelled ? "border-red-300 bg-white/75 text-red-700" : "border-slate-300 bg-white/75"}`} disabled={(section === "completed" && !canUndoSimpleCook) || pendingTableCompletionFinalizeIds.has(table.sessionId) || (pendingId !== null && !(pendingStartTaskIds.has(task.taskId) && (task.startSource === "MENU" || task.startSource === "STATUS")) && !pendingCompletionTaskIds.has(task.taskId)) || (pendingTableSessionIds.has(table.sessionId) && !(groupedPot && pendingStartTableIds.has(potActionKey))) || ((!groupedPot || tableWideCompletion) && task.completionRequestScope === "TABLE" && task.completionRequestId !== null) || (!task.cancelled && task.status === "DONE" && !canUndoSimpleCook)} onClick={() => { stopCountdownFlash(groupedPot ? row.map(member => member.taskId) : [task.taskId]); if (!groupedPot || task.simpleCook) { handleStatusButton(task); return; } if (task.completionRequestScope === "TABLE" && task.completionRequestedAtMs !== null) { void cancelPotCompletion(task); return; } if (choiceTaskId === task.taskId) { const selectedMinutes = selectedBoilTimeRef.current?.taskId === task.taskId ? selectedBoilTimeRef.current.minutes : cookingSettings.defaultBoilTimeMinutes; resolveBoilTimeChoice(task.taskId, selectedMinutes, minutes => void handleTableButton({ sessionId: table.sessionId, tasks: row }, true, minutes, "STATUS")); return; } if (task.status === "COOKING" && task.postCookTimerEligible && task.completionRequestedAtMs === null && !pendingStartTableIds.has(potActionKey) && (task.startSource !== "STATUS" || remainingKdsStartUndoSeconds(task.status, task.previousStatus, task.changedAtMs, serverNow, task.startSource, task.bulkStartId) === null)) { const rowTaskIds = new Set(row.map(member => member.taskId)); startBoilTimeChoice(task.taskId, (_currentTask, minutes) => { const currentRow = tasksRef.current.filter(member => rowTaskIds.has(member.taskId)).map(member => ({ ...member, displayAddonTaskIds: row.find(candidate => candidate.taskId === member.taskId)?.displayAddonTaskIds })); if (currentRow.length) void handleTableButton({ sessionId: table.sessionId, tasks: currentRow }, true, minutes, "STATUS"); }, "STATUS"); return; } void handleTableButton({ sessionId: table.sessionId, tasks: row }, true, undefined, "STATUS"); }} style={{ gridColumn: 3, gridRow: index + 1,
+              <button className={`flex min-h-16 flex-col items-center justify-center rounded-lg border px-1 py-1 text-sm font-bold tabular-nums disabled:cursor-default ${isInactiveCompleted ? "border-slate-200 bg-slate-50/60 text-slate-400" : isHighlightedCompleted ? "border-slate-300 bg-white/75 text-slate-800" : task.cancelled ? "border-red-300 bg-white/75 text-red-700" : "border-slate-300 bg-white/75"}`} data-kds-status-task={task.taskId} disabled={batchStartingIds.has(task.taskId) || addonSubmitting || (!addonCountdownActive && ((section === "completed" && !canUndoSimpleCook) || pendingTableCompletionFinalizeIds.has(task.taskId) || (pendingId !== null && !isCompletionCountdown && !(pendingStartTaskIds.has(task.taskId) && (task.startSource === "MENU" || task.startSource === "STATUS")) && !pendingCompletionTaskIds.has(task.taskId)) || (pendingTableSessionIds.has(table.sessionId) && !pendingCompletionTaskIds.has(task.taskId) && !isCompletionCountdown &&
+                  !(groupedPot && (pendingStartTableIds.has(potActionKey) || pendingTableCompletionRequestIds.has(potActionKey)))) || (!task.cancelled && (!groupedPot || tableWideCompletion) && task.completionRequestScope === "TABLE" && task.completionRequestId !== null) || (!task.cancelled && task.status === "DONE" && !canUndoSimpleCook)))} onClick={() => {
+                stopCountdownFlash(groupedPot ? row.map(member => member.taskId) : [task.taskId]);
+                setPotBoilChoiceId(null);
+                if (!groupedPot || task.simpleCook) { handleStatusButton(task); return; }
+                if (task.completionRequestScope === "TABLE" && task.completionRequestId && task.completionRequestedAtMs !== null) {
+                  void cancelPotCompletion(task);
+                  return;
+                }
+                void handleTableButton({ sessionId: table.sessionId, tasks: row }, true, "STATUS");
+              }} style={{ gridColumn: 3, gridRow: index + 1,
                 ...(statusCountdownActive ? { backgroundColor: statusCountdownFlash ? "#C4B5FD" : "#6D28D9", borderColor: "#5B21B6", color: "#FFFFFF", textShadow: "0 1px 2px #4C1D95" } : {}) }} type="button">
                 {statusValue !== null && <span className={typeof statusValue === "number" ? `text-4xl font-extrabold leading-none ${task.status === "DONE" ? "max-w-full break-all text-center" : ""}` : ""} style={typeof statusValue === "number" ? { color: statusNumberColor, ...(isHighlightedCompleted && completedShrinkStage > 0 ? { fontSize: `${36 - completedShrinkStage * 4.8}px` } : {}) } : undefined}>{displayedStatusValue}</span>}
                 {isHighlightedCompleted && mixedCompletionTimer && <span className="max-w-full break-words text-center text-[10px] leading-tight text-slate-600">{timedMenuNames.join(", ")} 시간</span>}

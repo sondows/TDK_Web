@@ -7,6 +7,7 @@ import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import * as model from "./kds-model.ts";
 import * as grouping from "./kds-party-grouping.ts";
+import * as qrAddons from "./qr-menu-addon-model.ts";
 
 const nativeRequire = createRequire(import.meta.url);
 
@@ -18,7 +19,7 @@ function loadProductionModule(path, mocks) {
   const loadedModule = { exports: {} };
   runInNewContext(compiled, {
     module: loadedModule, exports: loadedModule.exports, Date, console, setTimeout, Response, Request,
-    require: name => name in mocks ? mocks[name] : nativeRequire(name),
+    require: name => name === "@/lib/qr-menu-addon-model" ? qrAddons : name in mocks ? mocks[name] : nativeRequire(name),
   }, { filename: path });
   return loadedModule.exports;
 }

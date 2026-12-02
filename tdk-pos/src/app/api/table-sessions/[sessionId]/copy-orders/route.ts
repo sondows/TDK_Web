@@ -15,6 +15,7 @@ import { getCurrentStaff } from "@/lib/auth";
 import { getPosLoginMode } from "@/lib/pos-login-mode";
 import { DailyOpeningRequiredError, ensureDailyOpeningCash } from "@/lib/daily-opening-cash";
 import { syncRiceOrderItemStock } from "@/lib/rice-stock";
+import { createPartyGroup } from "@/lib/party-group-store";
 import { lockOrderMenus, recordOrderPromotions } from "@/lib/promotion-store";
 
 const CENTS = BigInt(100);
@@ -117,8 +118,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ ses
 
       let groupId = source.groupId;
       if (groupId === null) {
-        const [groupInsert] = await tx.insert(partyGroups).values({ status: "ACTIVE", createdByStaffId: currentStaff?.staffId ?? null });
-        groupId = Number(groupInsert.insertId);
+        groupId = await createPartyGroup(tx, currentStaff?.staffId ?? null);
         await tx.update(tableSessions).set({ groupId }).where(and(eq(tableSessions.sessionId, sourceSessionId), eq(tableSessions.status, "OPEN")));
       } else {
         const [group] = await tx.select({ groupId: partyGroups.groupId }).from(partyGroups)

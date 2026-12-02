@@ -1,6 +1,7 @@
 import { getCurrentKdsStaff } from "@/lib/kds-auth";
 import { isKdsPostCookTimerMinutes, kdsStartUndoWindowMs, MAX_KDS_COMPLETION_COUNTDOWN_SECONDS } from "@/lib/kds-model";
-import { cancelKdsTaskCompletion, finalizeKdsTaskCompletion, KdsActionError, requestKdsTaskCompletion, toggleSimpleCookTaskCompletion, updateKdsTask } from "@/lib/kds-server";
+import { cancelKdsTaskCompletion, completeWaitingKdsTask, finalizeKdsTaskCompletion, KdsActionError, requestKdsTaskCompletion, saveKdsBoilTime, updateKdsTask } from "@/lib/kds-server";
+import { getKdsCookingSettings } from "@/lib/kds-cooking-settings";
 import { getKdsCompletionCountdownSeconds } from "@/lib/kds-completion-countdown-setting";
 
 export async function POST(request: Request, { params }: { params: Promise<{ taskId: string }> }) {
@@ -8,8 +9,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ tas
     return Response.json({ success: false, message: "KDS 로그인이 필요합니다." }, { status: 401 });
   }
   const taskId = Number((await params).taskId);
-  const body = await request.json().catch(() => null) as { action?: unknown; expectedStatus?: unknown; expectedChangedAtMs?: unknown; postCookTimerMinutes?: unknown; completionInputButton?: unknown; expectedRequestAtMs?: unknown; immediate?: unknown; queuedUndoDelayMs?: unknown } | null;
-  const actions = ["MENU", "STATUS", "TIME", "ACK", "REQUEST_COMPLETION", "CANCEL_COMPLETION", "FINALIZE_COMPLETION", "SIMPLE_COMPLETE"];
+  const body = await request.json().catch(() => null) as { action?: unknown; expectedStatus?: unknown; expectedChangedAtMs?: unknown; postCookTimerMinutes?: unknown; boilTasks?: unknown; potStatusCompletion?: unknown; tableMenu?: unknown; completionInputButton?: unknown; expectedRequestAtMs?: unknown; immediate?: unknown; queuedUndoDelayMs?: unknown } | null;
+  const actions = ["MENU", "STATUS", "TIME", "ACK", "REQUEST_COMPLETION", "CANCEL_COMPLETION", "FINALIZE_COMPLETION", "SIMPLE_COMPLETE", "ADDON_COMPLETE", "SET_BOIL_TIME"];
   if (!Number.isSafeInteger(taskId) || taskId <= 0 || !body || !actions.includes(String(body.action)) ||
     !["WAITING", "COOKING", "DONE"].includes(String(body.expectedStatus)) ||
     !(body.expectedChangedAtMs === null || (typeof body.expectedChangedAtMs === "number" && Number.isSafeInteger(body.expectedChangedAtMs) && body.expectedChangedAtMs >= 0))) {
@@ -29,8 +30,27 @@ export async function POST(request: Request, { params }: { params: Promise<{ tas
       status: body.expectedStatus as "WAITING" | "COOKING" | "DONE",
       changedAtMs: body.expectedChangedAtMs as number | null,
     };
-    if (body.action === "SIMPLE_COMPLETE") {
-      const result = await toggleSimpleCookTaskCompletion(taskId, expected);
+    if (body.action === "SIMPLE_COMPLETE" || body.action === "ADDON_COMPLETE") {
+      const result = await completeWaitingKdsTask(taskId, expected, body.action === "ADDON_COMPLETE" ? "ADDON" : "SIMPLE");
+      return Response.json({ success: true, ...result }, { headers: { "Cache-Control": "no-store" } });
+    }
+    if (body.action === "SET_BOIL_TIME") {
+      const snapshots = body.boilTasks;
+      const validSnapshot = (value: unknown): value is Parameters<typeof saveKdsBoilTime>[1][number] => {
+        if (!value || typeof value !== "object") return false;
+        const task = value as Record<string, unknown>;
+        return Number.isSafeInteger(task.taskId) && Number(task.taskId) > 0 &&
+          (task.changedAtMs === null || (Number.isSafeInteger(task.changedAtMs) && Number(task.changedAtMs) >= 0)) &&
+          (task.boilTimeMinutes === null || isKdsPostCookTimerMinutes(task.boilTimeMinutes));
+      };
+      const minutes = body.postCookTimerMinutes;
+      const settings = await getKdsCookingSettings();
+      if (expected.status !== "COOKING" || !Array.isArray(snapshots) || !snapshots.length || snapshots.length > 1000 ||
+        !snapshots.every(validSnapshot) || !snapshots.some(task => task.taskId === taskId && task.changedAtMs === expected.changedAtMs) ||
+        !isKdsPostCookTimerMinutes(minutes) || !settings.boilTimeOptions.includes(minutes)) {
+        return Response.json({ success: false, message: "조리중인 찌개와 선택 시간을 확인해 주세요." }, { status: 400 });
+      }
+      const result = await saveKdsBoilTime(taskId, snapshots, minutes);
       return Response.json({ success: true, ...result }, { headers: { "Cache-Control": "no-store" } });
     }
     if (body.action === "REQUEST_COMPLETION") {
@@ -38,9 +58,12 @@ export async function POST(request: Request, { params }: { params: Promise<{ tas
       if (body.completionInputButton !== undefined && !["MENU", "STATUS"].includes(String(body.completionInputButton))) {
         return Response.json({ success: false, message: "완료 요청 입력 종류가 올바르지 않습니다." }, { status: 400 });
       }
+      if (body.potStatusCompletion === true && body.completionInputButton !== "STATUS") return Response.json({ success: false, message: "찌개 상태 버튼 요청을 확인해 주세요." }, { status: 400 });
+      if (body.tableMenu !== undefined && (body.tableMenu !== true || body.completionInputButton !== "STATUS")) return Response.json({ success: false, message: "테이블 메뉴 완료 요청을 확인해 주세요." }, { status: 400 });
+      const potDefault = body.potStatusCompletion === true || body.tableMenu === true ? (await getKdsCookingSettings()).defaultBoilTimeMinutes : undefined;
       const result = await requestKdsTaskCompletion(taskId, expected, body.postCookTimerMinutes as number | undefined,
-        countdownSeconds, body.completionInputButton as "MENU" | "STATUS" | undefined);
-      return Response.json({ success: true, ...result }, { headers: { "Cache-Control": "no-store" } });
+        countdownSeconds, body.completionInputButton as "MENU" | "STATUS" | undefined, potDefault, body.tableMenu === true);
+      return Response.json({ success: true, ...result, serverNowMs: Date.now() }, { headers: { "Cache-Control": "no-store" } });
     }
     if (body.action === "CANCEL_COMPLETION") {
       const result = await cancelKdsTaskCompletion(taskId, body.expectedRequestAtMs as number);

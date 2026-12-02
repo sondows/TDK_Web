@@ -7,6 +7,7 @@ import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import * as model from "./kds-model.ts";
 import * as grouping from "./kds-party-grouping.ts";
+import * as qrAddons from "./qr-menu-addon-model.ts";
 
 const nativeRequire = createRequire(import.meta.url);
 
@@ -20,7 +21,7 @@ function loadServer(pool) {
     module: loadedModule, exports: loadedModule.exports, Date, console,
     require: name => name === "server-only" ? {} : name === "@/db" ? { pool }
       : name === "@/lib/kds-model" ? model : name === "@/lib/kds-party-grouping" ? grouping
-        : nativeRequire(name),
+        : name === "@/lib/qr-menu-addon-model" ? qrAddons : nativeRequire(name),
   }, { filename: "kds-server.ts" });
   return loadedModule.exports;
 }

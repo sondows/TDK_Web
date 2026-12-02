@@ -127,6 +127,8 @@ export default function PaymentModal({
   const [state, setState] = useState<State | null>(null);
   const [partyRefresh, setPartyRefresh] = useState(0);
   const billVersionRef = useRef<string | null>(null);
+  const checkoutLookupAvailable = useRef(false);
+  const [lookupError, setLookupError] = useState("");
   const visitExpired = useRef(false);
   const [orderTab, setOrderTab] = useState<"summary" | "detail">("summary");
   const [input, setInput] = useState("");
@@ -167,31 +169,47 @@ export default function PaymentModal({
     if (busy) return;
     let active = true;
     let loading = false;
+    let reportedFailure = false;
     const controller = new AbortController();
     const refresh = async () => {
       if (loading || visitExpired.current || requestInFlight.current || closingRef.current || document.visibilityState === "hidden") return;
       loading = true;
+      let httpStatus: number | undefined;
+      let failureCode = "CHECKOUT_LOOKUP_FAILED";
       try {
         const response = await fetch(checkoutUrl, { cache: "no-store", signal: controller.signal });
+        httpStatus = response.status;
         if (!active || requestInFlight.current || closingRef.current) return;
         if (response.status === 404) {
           visitExpired.current = true;
           billVersionRef.current = null;
+          checkoutLookupAvailable.current = false;
           setTransactionCompleted(false);
           setState(null);
-          setError("이용 회차가 종료되었거나 변경되었습니다. 결제창을 닫고 테이블을 다시 선택해 주세요.");
+          setLookupError("이용 회차가 종료되었거나 변경되었습니다. 결제창을 닫고 테이블을 다시 선택해 주세요.");
           return;
         }
-        const result = await parseJsonResponse<{ success?: boolean; message?: string; checkoutIds?: number[] } & State>(response, checkoutUrl, "Checkout state lookup");
+        const result = await readJsonResponse<{ success?: boolean; message?: string; code?: string; checkoutIds?: number[]; methods?: unknown } & State>(
+          response, checkoutUrl, "Checkout state lookup", "GET");
         if (!active || requestInFlight.current || closingRef.current) return;
-        if (!result.success) {
-          throw new Error(result.message || "결제 정보를 불러오지 못했습니다.");
+        if (!response.ok || result?.success !== true) {
+          if (typeof result?.code === "string" && /^[A-Z0-9_]{1,64}$/.test(result.code)) failureCode = result.code;
+          throw new Error(result?.message || "결제 정보를 불러올 수 없습니다.");
+        }
+        if (typeof result.billVersion !== "string" || !result.billVersion || !Array.isArray(result.payments) ||
+          !Array.isArray(result.discounts) || !Array.isArray(result.sessionIds) || !Array.isArray(result.tableNos) ||
+          !Array.isArray(result.methods) || ![result.gross, result.total, result.paid, result.remaining].every(Number.isFinite)) {
+          failureCode = "CHECKOUT_RESPONSE_INVALID";
+          throw new Error("결제 정보를 불러올 수 없습니다.");
         }
         if (billVersionRef.current === null) {
           setInitialPaymentIds(result.payments.map(payment => payment.paymentId));
           setError("");
         }
         billVersionRef.current = result.billVersion;
+        checkoutLookupAvailable.current = true;
+        reportedFailure = false;
+        setLookupError("");
         setState(result);
         setTransactionCompleted(Boolean(result.settled));
         if (result.settled && !result.coupon?.face) {
@@ -200,7 +218,13 @@ export default function PaymentModal({
           autoPrintAttempted.current.add(checkoutIds.join(","));
         }
       } catch (error) {
-        if (active && !billVersionRef.current) setError(error instanceof Error ? error.message : "결제 정보를 불러오지 못했습니다.");
+        if (active && !requestInFlight.current && !closingRef.current) {
+          if (!reportedFailure)
+            console.warn("[GET /api/checkouts] lookup failed", { status: httpStatus, code: failureCode });
+          reportedFailure = true;
+          checkoutLookupAvailable.current = false;
+          setLookupError(httpStatus && httpStatus < 500 && error instanceof Error ? error.message : "결제 정보를 불러올 수 없습니다.");
+        }
       } finally {
         loading = false;
       }
@@ -252,7 +276,7 @@ export default function PaymentModal({
     for (const checkoutId of checkoutIds) await onPrintReceipt(checkoutId, isReprint);
   }, [onPrintReceipt]);
   const request = useCallback(async (body: Record<string, unknown>, afterRegistered?: () => void): Promise<{ ok: boolean; message?: string }> => {
-    if (requestInFlight.current || transactionCompleted) return { ok: false };
+    if (!checkoutLookupAvailable.current || requestInFlight.current || transactionCompleted) return { ok: false };
     requestInFlight.current = true;
     setBusy(true);
     setError("");
@@ -371,7 +395,7 @@ export default function PaymentModal({
   }, [checkoutScope, transactionCompleted, onCashPaymentRegistered, onBusinessOpeningRequired, printCompletedReceipts]);
   useEffect(() => { requestRetryRef.current = request; }, [request]);
   useEffect(() => {
-    if (!stagedCustomerPayment || !state || transactionCompleted || busy || requestInFlight.current) return;
+    if (!checkoutLookupAvailable.current || !stagedCustomerPayment || !state || transactionCompleted || busy || requestInFlight.current) return;
     if ((!stagedCustomerPayment.visitCoupon && stagedCustomerPayment.amount < state.remaining) ||
         autoCustomerPaymentRequested.current === stagedCustomerPayment.requestKey) return;
     autoCustomerPaymentRequested.current = stagedCustomerPayment.requestKey;
@@ -416,6 +440,7 @@ export default function PaymentModal({
     return request(requestBody, cashChangeEnabled ? onCashPaymentRegistered : undefined);
   };
   const stageCustomerPayment = (customerId: number, name: string, amount: number, coupon?: { quantity: number; visitCoupon: boolean }): boolean => {
+    if (!checkoutLookupAvailable.current) return false;
     setStagedCustomerPayment({ customerId, name, amount, requestKey: newCustomerPaymentRequestKey(),
       couponQuantity: coupon?.quantity ?? null, visitCoupon: coupon?.visitCoupon === true });
     setInput("");
@@ -456,8 +481,9 @@ export default function PaymentModal({
       methodCode === "CASH" ? onCashPaymentRegistered : undefined,
     );
   };
-  const complete = async () => {
-    if (!transactionCompleted || state?.remaining !== 0 || state.couponReview || closingRef.current || completionPausedRef.current || busy) return;
+  const complete = useCallback(async () => {
+    if (!checkoutLookupAvailable.current || !transactionCompleted || state?.remaining !== 0 || state.couponReview ||
+      closingRef.current || completionPausedRef.current || busy) return;
     closingRef.current = true;
     setBusy(true);
     setError("");
@@ -471,7 +497,7 @@ export default function PaymentModal({
       if (response.status === 428 && result.openingRequired) {
         closingRef.current = false;
         setBusy(false);
-        const promptShown = onBusinessOpeningRequired(() => { void complete(); });
+        const promptShown = onBusinessOpeningRequired(() => { completeRef.current(); });
         if (promptShown === false) setError(result.message ?? "오늘 준비금이 등록되지 않아 결제를 완료할 수 없습니다.");
         return;
       }
@@ -492,7 +518,7 @@ export default function PaymentModal({
       if (hasPaymentAction) setCompletedAtMs(Date.now());
       setBusy(false);
     }
-  };
+  }, [busy, checkoutScope, completed, hasPaymentAction, onBusinessOpeningRequired, printCompletedReceipts, state, transactionCompleted]);
   const clearCompletionCountdown = () => {
     if (completedCheckoutIds.length) autoPrintAttempted.current.delete(completedCheckoutIds.join(","));
     setTransactionCompleted(false);
@@ -512,7 +538,7 @@ export default function PaymentModal({
     }
     const deadline = completedAtMs + autoCompleteSeconds * 1000;
     const tick = () => {
-      if (completionPausedRef.current || busy) return;
+      if (!checkoutLookupAvailable.current || completionPausedRef.current || busy) return;
       const secondsLeft = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
       if (secondsLeft === 0) {
         window.clearInterval(interval);
@@ -528,7 +554,7 @@ export default function PaymentModal({
     };
   }, [hasPaymentAction, lastPaymentAutoCompleteEnabled, transactionCompleted, state?.remaining, state?.coupon?.face, state?.couponReview, completedAtMs, autoCompleteSeconds, busy]);
   const cancelPayment = async () => {
-    if (!deletionTarget || busy) return;
+    if (!checkoutLookupAvailable.current || !deletionTarget || busy) return;
     if (deletionTarget.kind === "STAGED_CUSTOMER") {
       setStagedCustomerPayment(null);
       setDeletionTarget(null);
@@ -566,7 +592,7 @@ export default function PaymentModal({
     }
   };
   const resetPayments = async (showDialogOnError = false) => {
-    if (!state || busy) return;
+    if (!checkoutLookupAvailable.current || !state || busy) return;
     const paymentIds = state.payments.map(payment => payment.paymentId);
     completionPausedRef.current = true;
     setSecondsUntilClose(null);
@@ -629,12 +655,12 @@ export default function PaymentModal({
     setSecondsUntilClose(null);
     close();
   };
-  if (!state)
+  if (!state || lookupError)
     return (
       <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/55">
         <section aria-modal="true" className="w-full max-w-md overflow-hidden rounded-2xl bg-white" role="dialog">
           <PosSubHeader backLabel="결제창 닫기" onBack={requestClose} title="결제" />
-          <p className="px-8 py-6 text-center font-bold" role={error ? "alert" : "status"}>{error || "결제 정보를 불러오는 중..."}</p>
+          <p className="px-8 py-6 text-center font-bold" role={lookupError ? "alert" : "status"}>{lookupError || "결제 정보를 불러오는 중..."}</p>
         </section>
       </div>
     );

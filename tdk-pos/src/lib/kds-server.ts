@@ -1,4 +1,4 @@
-﻿import "server-only";
+import "server-only";
 
 import { randomUUID } from "node:crypto";
 import type { PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
@@ -8,10 +8,10 @@ import { attachKdsOrderBundleAddons, buildKdsOrderBundleKeys, buildKdsTableOrder
 import {
   buildKdsTaskDrafts, findKdsRecentMenuGroup, isKdsMenuEligible, kdsCookOptionSignature, needsNewCookingGroup, remainingKdsQuantity, transitionKdsState, transitionKdsLinkedAddonState,
   isKdsPostCookTimerMinutes, matchesKdsTableStartBatch, type KdsPostCookTimerMinutes, type KdsMember, type KdsMenuKind, type KdsState, type KdsStateSnapshot, type KdsTaskStatus,
-  canAcceptKdsQueuedUndo, canRequestKdsTaskCompletionDuringStartWindow, DEFAULT_KDS_COMPLETION_COUNTDOWN_SECONDS,
+  canAcceptKdsQueuedUndo, canRequestKdsTaskCompletionDuringStartWindow, customerFacingKdsOrderNote, DEFAULT_KDS_COMPLETION_COUNTDOWN_SECONDS, isKdsAddonOnly,
   DEFAULT_KDS_ORDER_BUNDLE_SETTINGS, isKdsCompletionCountdownSeconds, isKdsStartUndoWindowMs,
-  kdsCompletionCountdownMs, kdsStartUndoWindowMs, kdsTableCompletionFinalizeAtMs, KDS_WINDOW_MS,
-  canCancelKdsTableCompletion, canFinalizeKdsTableCompletion, canRecoverKdsTableCompletionCancellation,
+  kdsCompletionCountdownMs, kdsStartUndoWindowMs, kdsTableCompletionFinalizeAtMs, KDS_POT_COMPLETION_COUNTDOWN_SECONDS, KDS_WINDOW_MS,
+  canCancelKdsTableCompletion, canRecoverKdsTableCompletionCancellation,
 } from "@/lib/kds-model";
 
 type IdRow = RowDataPacket & { orderId: number };
@@ -170,8 +170,25 @@ export async function materializeKdsOrder(connection: PoolConnection, orderId: n
   }
 }
 
+async function retryKdsTransaction<T>(run: () => Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await run();
+    } catch (error) {
+      const code = error && typeof error === "object" ? String((error as { code?: unknown }).code ?? "") : "";
+      const retryable = code === "ER_LOCK_DEADLOCK" || code === "ER_LOCK_WAIT_TIMEOUT";
+      if (!retryable || attempt >= 2) throw error;
+      await new Promise(resolve => setTimeout(resolve, 40 * (attempt + 1)));
+    }
+  }
+}
+
 /** The cursor is locked across tablets. Open sessions at deployment are backfilled safely. */
-export async function syncKdsOrders() {
+export function syncKdsOrders() {
+  return retryKdsTransaction(syncKdsOrdersOnce);
+}
+
+async function syncKdsOrdersOnce() {
   const connection = await pool.getConnection();
   try {
     await connection.beginTransaction();
@@ -252,6 +269,8 @@ export type KdsViewTask = {
   label: string; sessionKind: TaskRow["sessionKind"]; orderedAtMs: number; confirmedAtMs: number; orderBundleKey: string | null;
   kind: "POT" | "SOLO"; compatibilityKey: string; cookSignature: string; status: KdsTaskStatus; completionTimer: boolean;
   simpleCook: boolean; simpleCookUndoUntilMs: number | null;
+  boilTimeMinutes?: KdsPostCookTimerMinutes | null;
+  potStatusCompletion?: boolean;
   postCookTimerEligible: boolean; postCookTimerMinutes: KdsPostCookTimerMinutes | null; postCookTimerStartedAtMs: number | null;
   completionRequestedAtMs: number | null; completionRequestId: string | null; completionRequestScope: "TASK" | "TABLE" | null;
   completionRequestCommand: "TABLE_DOUBLE_CLICK" | null;
@@ -274,10 +293,11 @@ type KdsPreviousState = KdsStateSnapshot & {
   bulkStartId?: string;
   startSource?: "MENU" | "STATUS" | "TABLE";
   startUndoWindowMs?: number;
+  boilTimeMinutes?: KdsPostCookTimerMinutes;
   completedTableRequest?: {
     requestId: string; sessionId: number; requestedAtMs: number; confirmedAtMs: number;
     expectedChangedAtMs: number | null; expectedTaskIds?: number[];
-    command?: "TABLE_DOUBLE_CLICK";
+    command?: "TABLE_DOUBLE_CLICK" | "POT_STATUS" | "TABLE_MENU";
   };
   completedTaskRequest?: { ownerTaskId: number; requestedAtMs: number };
   simpleCookCompletion?: { completedAtMs: number; previousState: string | null };
@@ -285,7 +305,7 @@ type KdsPreviousState = KdsStateSnapshot & {
     requestedAtMs: number; postCookTimerMinutes: number | null; completionCountdownSeconds?: number; requestId?: string;
     scope?: "TASK" | "TABLE"; sessionId?: number; ownerTaskId?: number; expectedStatus?: KdsTaskStatus; expectedChangedAtMs?: number | null;
     expectedTaskIds?: number[];
-    command?: "TABLE_DOUBLE_CLICK";
+    command?: "TABLE_DOUBLE_CLICK" | "POT_STATUS" | "TABLE_MENU";
     doubleClickRestore?: {
       status: KdsTaskStatus; cookingGroupId: number | null; cookingStartedAtMs: number | null;
       cookingCompletedAtMs: number | null; changedAtMs: number | null; previousState: string | null;
@@ -307,7 +327,7 @@ const stateSnapshotForKds = (state: KdsState): KdsStateSnapshot => ({
 
 export async function listKdsTasks(bundleWindowMs = 0): Promise<KdsViewTask[]> {
   await finalizeExpiredKdsTaskCompletions();
-  await cleanupUnusedKdsCookingGroups();
+  await retryKdsTransaction(cleanupUnusedKdsCookingGroups);
   const [tasks] = await pool.query<TaskRow[]>(`
     SELECT k.task_id AS taskId,k.order_id AS orderId,k.member_items AS memberItems,
       k.kind,k.compatibility_key AS compatibilityKey,k.completion_timer AS completionTimer,
@@ -431,13 +451,15 @@ export async function listKdsTasks(bundleWindowMs = 0): Promise<KdsViewTask[]> {
       completionRequestId: completionRequest?.requestId ?? null,
       completionRequestScope: completionRequest?.scope ?? (completionRequest ? "TASK" : null),
       completionRequestCommand: completionRequest?.command === "TABLE_DOUBLE_CLICK" ? "TABLE_DOUBLE_CLICK" : null,
+      potStatusCompletion: completionRequest?.command === "POT_STATUS",
+      boilTimeMinutes: task.status === "COOKING" && isKdsPostCookTimerMinutes(previousState?.boilTimeMinutes) ? previousState.boilTimeMinutes : null,
       completionCountdownSeconds: completionRequest
         ? isKdsCompletionCountdownSeconds(completionRequest.completionCountdownSeconds)
           ? completionRequest.completionCountdownSeconds : DEFAULT_KDS_COMPLETION_COUNTDOWN_SECONDS
         : null,
       pendingPostCookTimerMinutes: completionRequest?.postCookTimerMinutes !== null && isKdsPostCookTimerMinutes(completionRequest?.postCookTimerMinutes)
         ? completionRequest.postCookTimerMinutes : null,
-      orderNote: task.orderNote,
+      orderNote: customerFacingKdsOrderNote(task.orderNote),
       startedAtMs: number(task.cookingStartedAtMs), completedAtMs: number(task.cookingCompletedAtMs),
       changedAtMs: number(task.changedAtMs),
       previousStatus: previousState?.status ?? null,
@@ -688,11 +710,73 @@ async function taskCookingEligibility(connection: PoolConnection, memberItems: s
 
 async function lockCompletionTask(connection: PoolConnection, taskId: number) {
   const [rows] = await connection.query<CompletionLockedTask[]>(`
-    SELECT task_id AS taskId,member_items AS memberItems,status,cooking_group_id AS cookingGroupId,
+    SELECT task_id AS taskId,member_items AS memberItems,kind,status,cooking_group_id AS cookingGroupId,
       cooking_started_at_ms AS cookingStartedAtMs,cooking_completed_at_ms AS cookingCompletedAtMs,
       previous_state AS previousState,changed_at_ms AS changedAtMs
     FROM kds_tasks WHERE task_id=? FOR UPDATE`, [taskId]);
   return rows[0] ?? null;
+}
+
+async function lockOpenKdsVisit(connection: PoolConnection, taskId: number) {
+  const [owners] = await connection.query<Array<RowDataPacket & { sessionId: number }>>(
+    "SELECT o.session_id AS sessionId FROM kds_tasks k INNER JOIN orders o ON o.order_id=k.order_id WHERE k.task_id=?", [taskId]);
+  if (!owners[0]) throw new KdsActionError("조리 작업을 찾을 수 없습니다.", 404);
+  const sessionId = Number(owners[0].sessionId);
+  const [sessions] = await connection.query<Array<RowDataPacket & { status: string; sessionKind: string }>>(
+    "SELECT status,session_kind AS sessionKind FROM table_sessions WHERE session_id=? FOR UPDATE", [sessionId]);
+  if (sessions[0]?.status !== "OPEN") throw new KdsActionError("종료된 주문입니다. 화면을 갱신해 주세요.");
+  return { sessionId, sessionKind: sessions[0].sessionKind };
+}
+
+export type KdsBoilTimeSnapshot = { taskId: number; changedAtMs: number | null; boilTimeMinutes: KdsPostCookTimerMinutes | null };
+
+export async function saveKdsBoilTime(taskId: number, expected: KdsBoilTimeSnapshot[], minutes: KdsPostCookTimerMinutes) {
+  const expectedById = new Map(expected.map(task => [task.taskId, task]));
+  if (!expectedById.has(taskId) || expectedById.size !== expected.length) throw new KdsActionError("끓이기 시간을 적용할 작업을 확인해 주세요.", 400);
+  const connection = await pool.getConnection();
+  try {
+    await connection.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
+    await connection.beginTransaction();
+    const { sessionId, sessionKind } = await lockOpenKdsVisit(connection, taskId);
+    const ids = [...expectedById.keys()].sort((a, b) => a - b);
+    if (sessionKind === "DINE_IN") {
+      const group = (await kdsPotDisplayGroupsForSession(connection, sessionId))
+        .find(row => row.some(task => task.taskId === taskId));
+      const potIds = group?.filter(task => task.kind === "POT").map(task => task.taskId) ?? [];
+      if (!matchesKdsTableStartBatch(ids, potIds)) throw new KdsActionError("찌개 작업 구성이 변경되었습니다. 화면을 갱신해 주세요.");
+    } else if (ids.length !== 1) {
+      throw new KdsActionError("끓이기 시간을 적용할 작업을 확인해 주세요.", 400);
+    }
+    const changes: Array<{ id: number; previous: KdsPreviousState }> = [];
+    let timerEligible = false;
+    for (const id of ids) {
+      const row = await lockCompletionTask(connection, id);
+      const snapshot = expectedById.get(id)!;
+      if (!row || row.kind !== "POT" || row.status !== "COOKING" || number(row.changedAtMs) !== snapshot.changedAtMs) {
+        throw new KdsActionError("조리 상태가 변경되었습니다. 화면을 갱신해 주세요.");
+      }
+      const previous: KdsPreviousState = parseKdsPreviousState(row.previousState) ?? completionState(row);
+      if (pendingCompletion(previous) || (previous.boilTimeMinutes ?? null) !== snapshot.boilTimeMinutes) {
+        throw new KdsActionError("완료가 진행 중이거나 끓이기 시간이 변경되었습니다. 화면을 갱신해 주세요.");
+      }
+      const eligibility = await taskCookingEligibility(connection, row.memberItems);
+      if (!eligibility.hasActivePrimary) throw new KdsActionError("취소된 주문입니다. 화면을 갱신해 주세요.");
+      timerEligible ||= eligibility.timerEligible;
+      changes.push({ id, previous });
+    }
+    if (!timerEligible) throw new KdsActionError("끓이기 시간이 설정된 찌개 작업만 변경할 수 있습니다.", 400);
+    for (const { id, previous } of changes) {
+      await connection.execute("UPDATE kds_tasks SET previous_state=? WHERE task_id=?",
+        [JSON.stringify({ ...previous, boilTimeMinutes: minutes }), id]);
+    }
+    await connection.commit();
+    return { taskIds: ids, boilTimeMinutes: minutes };
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
 }
 
 function completionState(row: Pick<CompletionLockedTask,
@@ -704,9 +788,11 @@ function completionState(row: Pick<CompletionLockedTask,
   };
 }
 
-export async function toggleSimpleCookTaskCompletion(taskId: number, expected: { status: KdsTaskStatus; changedAtMs: number | null }) {
+export async function completeWaitingKdsTask(taskId: number, expected: { status: KdsTaskStatus; changedAtMs: number | null }, mode: "SIMPLE" | "ADDON") {
   const connection = await pool.getConnection();
   try {
+    // Read cancellations committed while waiting for the visit lock.
+    if (mode === "ADDON") await connection.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
     await connection.beginTransaction();
     const [owners] = await connection.query<Array<RowDataPacket & { sessionId: number }>>(
       "SELECT o.session_id AS sessionId FROM kds_tasks k INNER JOIN orders o ON o.order_id=k.order_id WHERE k.task_id=?", [taskId],
@@ -721,7 +807,7 @@ export async function toggleSimpleCookTaskCompletion(taskId: number, expected: {
       throw new KdsActionError("조리 상태가 변경되었습니다. 화면을 새로고침해 주세요.");
     }
     const previous = parseKdsPreviousState(row.previousState);
-    if (row.status === "DONE") {
+    if (mode === "SIMPLE" && row.status === "DONE") {
       const completion = previous?.simpleCookCompletion;
       const now = Date.now();
       if (!completion || now < completion.completedAtMs || now - completion.completedAtMs > 3000) {
@@ -737,13 +823,15 @@ export async function toggleSimpleCookTaskCompletion(taskId: number, expected: {
       await connection.commit();
       return { status: "WAITING" as const, changedAtMs: now, completedAtMs: null, undone: true };
     }
-    if (row.status !== "WAITING" || row.previousState && pendingCompletion(previous)) {
-      throw new KdsActionError("현재 상태에서는 단순조리를 완료할 수 없습니다.");
+    if (row.status !== "WAITING" || pendingCompletion(previous)) {
+      throw new KdsActionError("현재 상태에서는 조리를 완료할 수 없습니다.");
     }
     const members = JSON.parse(row.memberItems) as KdsMember[];
     const primaryIds = members.filter(member => member.kind !== "COMPONENT").map(member => member.itemId);
-    if (!primaryIds.length || members.some(member => member.kind !== "COMPONENT" && member.simpleCook !== true)) {
-      throw new KdsActionError("단순조리 메뉴만 즉시 완료할 수 있습니다.");
+    const eligibleMembers = mode === "ADDON" ? isKdsAddonOnly(members)
+      : primaryIds.length > 0 && members.every(member => member.kind === "COMPONENT" || member.simpleCook === true);
+    if (!eligibleMembers) {
+      throw new KdsActionError(mode === "ADDON" ? "찌개첨가 메뉴만 대기중에서 완료할 수 있습니다." : "단순조리 메뉴만 즉시 완료할 수 있습니다.");
     }
     const [items] = await connection.query<Array<RowDataPacket & {
       itemId: number; itemStatus: string; orderStatus: string; sessionStatus: string;
@@ -756,16 +844,19 @@ export async function toggleSimpleCookTaskCompletion(taskId: number, expected: {
       INNER JOIN orders o ON o.order_id=oi.order_id INNER JOIN table_sessions s ON s.session_id=o.session_id
       LEFT JOIN (SELECT order_item_id,SUM(cancelled_qty) AS cancelled_qty FROM order_item_cancellations
         WHERE order_item_id IN (?) GROUP BY order_item_id) c ON c.order_item_id=oi.order_item_id
-      WHERE oi.order_item_id IN (?)`, [members.map(member => member.itemId), members.map(member => member.itemId)]);
+      WHERE oi.order_item_id IN (?) AND s.session_id=?`, [primaryIds, primaryIds, owners[0].sessionId]);
     const activePrimary = items.filter(item => primaryIds.includes(Number(item.itemId)) && item.itemStatus !== "CANCELLED" &&
       item.orderStatus !== "CANCELLED" && item.sessionStatus === "OPEN" && item.kind !== "NONE" && Boolean(item.visible) && Number(item.remaining) > 0);
-    if (!activePrimary.length || activePrimary.some(item => !Boolean(item.simpleCook) || Boolean(item.timer))) {
-      throw new KdsActionError("단순조리 설정이 변경되었거나 주문이 취소되었습니다. 화면을 새로고침해 주세요.");
+    const allEligible = mode === "ADDON"
+      ? activePrimary.length === primaryIds.length && activePrimary.every(item => item.kind === "ADDON")
+      : activePrimary.length > 0 && activePrimary.every(item => Boolean(item.simpleCook) && !Boolean(item.timer));
+    if (!allEligible) {
+      throw new KdsActionError("조리 설정이 변경되었거나 주문이 취소되었습니다. 화면을 새로고침해 주세요.");
     }
-    const now = Date.now();
-    const nextPreviousState = JSON.stringify({
+    const now = Math.max(Date.now(), (expected.changedAtMs ?? 0) + 1);
+    const nextPreviousState = mode === "SIMPLE" ? JSON.stringify({
       simpleCookCompletion: { completedAtMs: now, previousState: row.previousState },
-    });
+    }) : null;
     const [updated] = await connection.execute<ResultSetHeader>(`
       UPDATE kds_tasks SET status='DONE',cooking_group_id=NULL,cooking_started_at_ms=NULL,
         cooking_completed_at_ms=?,previous_state=?,changed_at_ms=?,
@@ -789,22 +880,36 @@ export async function requestKdsTaskCompletion(
   postCookTimerMinutes?: KdsPostCookTimerMinutes,
   completionCountdownSeconds = DEFAULT_KDS_COMPLETION_COUNTDOWN_SECONDS,
   completionInputButton?: "MENU" | "STATUS",
+  potStatusDefaultMinutes?: KdsPostCookTimerMinutes,
+  tableMenu = false,
 ) {
   if (!isKdsCompletionCountdownSeconds(completionCountdownSeconds)) throw new KdsActionError("완료 카운트다운은 1~30초 값이어야 합니다.", 400);
   const connection = await pool.getConnection();
   try {
+    if (potStatusDefaultMinutes !== undefined || tableMenu) await connection.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
     await connection.beginTransaction();
+    const visit = (potStatusDefaultMinutes !== undefined || tableMenu) ? await lockOpenKdsVisit(connection, taskId) : null;
+    if (tableMenu && visit?.sessionKind !== "DINE_IN") throw new KdsActionError("진행 중인 매장 테이블 주문을 확인해 주세요.");
     const row = await lockCompletionTask(connection, taskId);
     if (!row || row.status !== expected.status || number(row.changedAtMs) !== expected.changedAtMs) {
       throw new KdsActionError("조리 상태가 바뀌었습니다. 화면을 새로고침해 주세요.");
     }
     if (row.status !== "COOKING") throw new KdsActionError("조리중인 메뉴만 완료 요청할 수 있습니다.");
+    if (tableMenu && visit && row.kind === "POT") {
+      const group = (await kdsPotDisplayGroupsForSession(connection, visit.sessionId))
+        .find(tasks => tasks.some(task => task.taskId === taskId));
+      if (group && group.length > 1) throw new KdsActionError("같은 냄비의 메뉴 구성이 변경되었습니다. 화면을 갱신해 주세요.");
+    }
+    const potStatusCompletion = completionInputButton === "STATUS" && row.kind === "POT" && potStatusDefaultMinutes !== undefined;
+    if (potStatusDefaultMinutes !== undefined && !potStatusCompletion && !tableMenu) throw new KdsActionError("찌개 상태 버튼 요청을 확인해 주세요.", 400);
+    const effectiveCountdown = potStatusCompletion || tableMenu ? KDS_POT_COMPLETION_COUNTDOWN_SECONDS : completionCountdownSeconds;
+    const command = potStatusCompletion ? "POT_STATUS" as const : tableMenu ? "TABLE_MENU" as const : undefined;
     const now = Date.now();
     const state = completionState(row);
     const storedPreviousState = parseKdsPreviousState(row.previousState);
     const startUndoWindowMs = isKdsStartUndoWindowMs(storedPreviousState?.startUndoWindowMs)
       ? storedPreviousState.startUndoWindowMs : kdsStartUndoWindowMs(completionCountdownSeconds);
-    if (state.previousState?.status === "WAITING" && state.changedAtMs !== null && now >= state.changedAtMs &&
+    if (!command && state.previousState?.status === "WAITING" && state.changedAtMs !== null && now >= state.changedAtMs &&
       now - state.changedAtMs <= startUndoWindowMs &&
       !canRequestKdsTaskCompletionDuringStartWindow(storedPreviousState?.startSource ?? null, completionInputButton)) {
       throw new KdsActionError("조리 시작 취소 가능 시간에는 완료 요청을 시작할 수 없습니다.");
@@ -830,13 +935,15 @@ export async function requestKdsTaskCompletion(
       throw new KdsActionError("A linked add-on already has a completion request.", 409);
     }
     const timerEligible = eligibility.timerEligible;
+    if (command && (timerEligible || linkedStates.length)) postCookTimerMinutes = previous.boilTimeMinutes ?? potStatusDefaultMinutes;
     if (timerEligible && !isKdsPostCookTimerMinutes(postCookTimerMinutes)) {
       throw new KdsActionError("외부 끓임 시간을 선택해 주세요.", 400);
     }
-    if (!timerEligible && postCookTimerMinutes !== undefined) throw new KdsActionError("이 메뉴에는 외부 끓임 시간을 지정할 수 없습니다.", 400);
+    if (!timerEligible && postCookTimerMinutes !== undefined && !command) throw new KdsActionError("이 메뉴에는 외부 끓임 시간을 지정할 수 없습니다.", 400);
     previous.completionRequest = {
       requestedAtMs: now, postCookTimerMinutes: timerEligible ? postCookTimerMinutes! : null,
-      completionCountdownSeconds, ownerTaskId: taskId,
+      completionCountdownSeconds: effectiveCountdown, ownerTaskId: taskId,
+      ...(command ? { command } : {}),
     };
     await connection.execute("UPDATE kds_tasks SET previous_state=? WHERE task_id=? AND status='COOKING'", [JSON.stringify(previous), taskId]);
     for (const { row: addon, state } of linkedStates) {
@@ -857,7 +964,8 @@ export async function requestKdsTaskCompletion(
       }) as KdsPreviousState;
       addonPrevious.completionRequest = {
         requestedAtMs: now, postCookTimerMinutes: addonEligibility.timerEligible ? postCookTimerMinutes! : null,
-        completionCountdownSeconds, ownerTaskId: taskId,
+        completionCountdownSeconds: effectiveCountdown, ownerTaskId: taskId,
+        ...(command ? { command } : {}),
       };
       const [addonResult] = await connection.execute<ResultSetHeader>(`UPDATE kds_tasks SET status=?,cooking_group_id=?,cooking_started_at_ms=?,cooking_completed_at_ms=?,
         previous_state=?,changed_at_ms=? WHERE task_id=? AND status=? AND changed_at_ms <=> ?`,
@@ -866,7 +974,7 @@ export async function requestKdsTaskCompletion(
       if (addonResult.affectedRows !== 1) throw new KdsActionError("Linked add-on changed before completion request was saved.", 409);
     }
     await connection.commit();
-    return { requestedAtMs: now, completionCountdownSeconds };
+    return { requestedAtMs: now, completionCountdownSeconds: effectiveCountdown };
   } catch (error) {
     await connection.rollback();
     throw error;
@@ -940,6 +1048,8 @@ export async function finalizeKdsTaskCompletion(taskId: number, expectedRequestA
   }
   const connection = await pool.getConnection();
   try {
+    // Read order eligibility after waiting for any POS transaction that holds the visit lock.
+    await connection.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
     await connection.beginTransaction();
     const [taskSessions] = await connection.query<Array<RowDataPacket & { sessionId: number }>>(`
       SELECT o.session_id AS sessionId FROM kds_tasks k INNER JOIN orders o ON o.order_id=k.order_id WHERE k.task_id=?`, [taskId]);
@@ -991,7 +1101,7 @@ export async function finalizeKdsTaskCompletion(taskId: number, expectedRequestA
     })) { await connection.commit(); return false; }
     const completedAt = Math.max(Date.now(), (number(row.changedAtMs) ?? 0) + 1,
       ...linkedRows.map(addon => (number(addon.changedAtMs) ?? 0) + 1));
-    if (!immediate && completedAt < request.requestedAtMs + kdsCompletionCountdownMs(request.completionCountdownSeconds)) {
+    if ((!immediate || request.command === "POT_STATUS" || request.command === "TABLE_MENU") && completedAt < request.requestedAtMs + kdsCompletionCountdownMs(request.completionCountdownSeconds)) {
       await connection.commit();
       return false;
     }
@@ -1157,6 +1267,7 @@ export async function requestKdsTableCompletion(
   defaultPostCookTimerMinutes: KdsPostCookTimerMinutes,
   completionCountdownSeconds = DEFAULT_KDS_COMPLETION_COUNTDOWN_SECONDS,
   selectedPotTasks = false,
+  potStatusCompletion = false,
 ) {
   if (!isKdsPostCookTimerMinutes(defaultPostCookTimerMinutes)) throw new KdsActionError("기본 끓임 시간이 올바르지 않습니다.", 400);
   if (!isKdsCompletionCountdownSeconds(completionCountdownSeconds)) throw new KdsActionError("완료 카운트다운은 1~30초 값이어야 합니다.", 400);
@@ -1216,6 +1327,9 @@ export async function requestKdsTableCompletion(
     const requestedAtMs = Date.now();
     const requestId = randomUUID();
     const expectedTaskIds = activeRows.map(({ row }) => Number(row.taskId)).sort((a, b) => a - b);
+    const effectiveCountdown = potStatusCompletion ? KDS_POT_COMPLETION_COUNTDOWN_SECONDS : completionCountdownSeconds;
+    const selectedPot = selectedPotTasks ? activeRows.find(({ row }) => row.kind === "POT")?.row : undefined;
+    const rowBoilTime = selectedPot && parseKdsPreviousState(selectedPot.previousState)?.boilTimeMinutes;
     for (const { row, timerEligible } of activeRows) {
       const previous = parseKdsPreviousState(row.previousState) ?? {
         status: row.status, cookingGroupId: number(row.cookingGroupId),
@@ -1223,16 +1337,17 @@ export async function requestKdsTableCompletion(
       };
       previous.completionRequest = {
         scope: "TABLE", requestId, sessionId, requestedAtMs,
-        completionCountdownSeconds,
+        completionCountdownSeconds: effectiveCountdown,
+        ...(potStatusCompletion ? { command: "POT_STATUS" as const } : {}),
         expectedStatus: row.status, expectedChangedAtMs: number(row.changedAtMs),
         expectedTaskIds,
-        postCookTimerMinutes: timerEligible ? defaultPostCookTimerMinutes : null,
+        postCookTimerMinutes: timerEligible ? previous.boilTimeMinutes ?? rowBoilTime ?? defaultPostCookTimerMinutes : null,
       };
       await connection.execute("UPDATE kds_tasks SET previous_state=? WHERE task_id=? AND status=? AND changed_at_ms <=> ?",
         [JSON.stringify(previous), row.taskId, row.status, row.changedAtMs]);
     }
     await connection.commit();
-    return { requestId, requestedAtMs, taskCount: activeRows.length, completionCountdownSeconds };
+    return { requestId, requestedAtMs, taskCount: activeRows.length, completionCountdownSeconds: effectiveCountdown };
   } catch (error) {
     await connection.rollback();
     throw error;
@@ -1324,7 +1439,7 @@ export async function requestKdsTableDoubleClickCompletion(
         completionCountdownSeconds, expectedStatus: "COOKING", expectedChangedAtMs: changedAtMs,
         expectedTaskIds: taskIds,
         // The auto-selected boil time applies to eligible POT work only.
-        postCookTimerMinutes: row.kind === "POT" && timerEligible ? defaultPostCookTimerMinutes : null,
+        postCookTimerMinutes: row.kind === "POT" && timerEligible ? previous.boilTimeMinutes ?? defaultPostCookTimerMinutes : null,
         doubleClickRestore: restoring,
       };
       const [result] = await connection.execute<ResultSetHeader>(`
@@ -1379,7 +1494,7 @@ async function cancelKdsTableCompletionOnce(sessionId: number, requestId: string
         const completedRequest = previous?.completedTableRequest;
         return completedRequest?.requestId === requestId && completedRequest.sessionId === sessionId &&
           completedRequest.requestedAtMs === requestedAtMs &&
-          completedRequest.command !== "TABLE_DOUBLE_CLICK" &&
+          completedRequest.command === undefined &&
           previous?.status === "COOKING" &&
           canRecoverKdsTableCompletionCancellation(completedRequest.confirmedAtMs, now)
           ? [{ row, previous: previous!, completedRequest }] : [];
@@ -1423,11 +1538,11 @@ async function cancelKdsTableCompletionOnce(sessionId: number, requestId: string
       const completedRequest = previous?.completedTableRequest;
       return completedRequest?.requestId === requestId && completedRequest.sessionId === sessionId &&
         completedRequest.requestedAtMs === requestedAtMs && previous?.status === "COOKING" &&
-        completedRequest.command !== "TABLE_DOUBLE_CLICK" &&
+        completedRequest.command === undefined &&
         canRecoverKdsTableCompletionCancellation(completedRequest.confirmedAtMs, Date.now())
         ? [{ row, previous: previous!, completedRequest }] : [];
     });
-    if (!canCancelKdsTableCompletion(requestedAtMs, Date.now(), matching[0].request.completionCountdownSeconds) &&
+    if (!canCancelKdsTableCompletion(requestedAtMs, Date.now(), matching[0].request.completionCountdownSeconds, matching[0].request.command === "POT_STATUS") &&
       !recentlyCompletedAlongsidePending.length) {
       await connection.commit();
       return { cancelled: false, expired: true };
@@ -1485,17 +1600,8 @@ async function cancelKdsTableCompletionOnce(sessionId: number, requestId: string
   }
 }
 
-export async function cancelKdsTableCompletion(sessionId: number, requestId: string, requestedAtMs: number) {
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      return await cancelKdsTableCompletionOnce(sessionId, requestId, requestedAtMs);
-    } catch (error) {
-      const code = error && typeof error === "object" ? String((error as { code?: unknown }).code ?? "") : "";
-      const retryable = code === "ER_LOCK_DEADLOCK" || code === "ER_LOCK_WAIT_TIMEOUT";
-      if (!retryable || attempt >= 2) throw error;
-      await new Promise(resolve => setTimeout(resolve, 40 * (attempt + 1)));
-    }
-  }
+export function cancelKdsTableCompletion(sessionId: number, requestId: string, requestedAtMs: number) {
+  return retryKdsTransaction(() => cancelKdsTableCompletionOnce(sessionId, requestId, requestedAtMs));
 }
 
 export async function finalizeKdsTableCompletion(sessionId: number, requestId: string, requestedAtMs: number, immediate = false) {
@@ -1557,8 +1663,9 @@ export async function finalizeKdsTableCompletion(sessionId: number, requestId: s
       return { completed: 0, outcome: "TASK_SET_CHANGED" as const, expectedTaskIds, actualTaskIds, serverNowMs: Date.now() };
     }
     const serverNowMs = Date.now();
-    const finalizeAtMs = kdsTableCompletionFinalizeAtMs(requestedAtMs, matching[0].request.completionCountdownSeconds);
-    if (!immediate && !canFinalizeKdsTableCompletion(requestedAtMs, serverNowMs, matching[0].request.completionCountdownSeconds)) {
+    const potStatusCompletion = matching[0].request.command === "POT_STATUS";
+    const finalizeAtMs = kdsTableCompletionFinalizeAtMs(requestedAtMs, matching[0].request.completionCountdownSeconds, potStatusCompletion);
+    if ((!immediate || potStatusCompletion) && serverNowMs < finalizeAtMs) {
       await connection.commit();
       return { completed: 0, outcome: "COUNTDOWN_PENDING" as const, expectedTaskIds, actualTaskIds,
         finalizeAtMs, serverNowMs };
@@ -1592,7 +1699,7 @@ export async function finalizeKdsTableCompletion(sessionId: number, requestId: s
           requestId: request.requestId!, sessionId, requestedAtMs: request.requestedAtMs,
           confirmedAtMs: completedAtMs, expectedChangedAtMs: request.expectedChangedAtMs ?? null,
           expectedTaskIds,
-          ...(request.command === "TABLE_DOUBLE_CLICK" ? { command: "TABLE_DOUBLE_CLICK" as const } : {}),
+          ...(request.command ? { command: request.command } : {}),
         },
       };
       delete originalState.completionRequest;
@@ -1619,6 +1726,8 @@ async function cleanupUnusedKdsCookingGroups() {
   const connection = await pool.getConnection();
   try {
     await connection.beginTransaction();
+    // Synchronization and cleanup scan the same task indexes in different orders.
+    await connection.query("SELECT cursor_id FROM kds_sync_cursor WHERE cursor_id=1 FOR UPDATE");
     const expiredBefore = Date.now() - KDS_WINDOW_MS;
     const [expiredDone] = await connection.query<Array<RowDataPacket & { taskId: number; previousState: string | null }>>(
       "SELECT task_id AS taskId,previous_state AS previousState FROM kds_tasks WHERE status='DONE' AND cooking_group_id IS NOT NULL AND changed_at_ms<=? FOR UPDATE",
@@ -1660,7 +1769,7 @@ type LockedTableTask = RowDataPacket & {
   cookingCompletedAtMs: number | null; previousState: string | null; changedAtMs: number | null;
 };
 
-async function getActivePrimaryTaskIds(connection: PoolConnection, rows: LockedTableTask[], lockItems = true) {
+async function getActivePrimaryTaskIds(connection: PoolConnection, rows: LockedTableTask[], lockItems = true, regularOnly = false) {
   const regularRows = rows.filter(row => !(JSON.parse(row.memberItems) as KdsMember[])
     .some(member => member.kind !== "COMPONENT" && member.simpleCook === true));
   const itemIds = [...new Set(regularRows.flatMap(row =>
@@ -1681,7 +1790,8 @@ async function getActivePrimaryTaskIds(connection: PoolConnection, rows: LockedT
     WHERE oi.order_item_id IN (?) ${lockItems ? "FOR UPDATE" : ""}`, [itemIds, itemIds],
   );
   return new Set(items.filter(item => item.itemStatus !== "CANCELLED" && item.orderStatus !== "CANCELLED" &&
-    item.sessionStatus === "OPEN" && item.kdsKind !== "NONE" && Boolean(item.kdsVisible) && Number(item.remaining) > 0)
+    item.sessionStatus === "OPEN" && item.kdsKind !== "NONE" && (!regularOnly || item.kdsKind !== "ADDON") &&
+    Boolean(item.kdsVisible) && Number(item.remaining) > 0)
     .map(item => Number(item.itemId)));
 }
 
@@ -1715,6 +1825,7 @@ async function lockOpenDiningSession(connection: PoolConnection, sessionId: numb
 export async function startKdsTable(
   sessionId: number, requestedTaskIds?: number[], startUndoWindowMs = kdsStartUndoWindowMs(),
   startSource: "MENU" | "STATUS" | "TABLE" = "TABLE",
+  visibleWaiting?: Array<{ taskId: number; changedAtMs: number | null }>,
 ) {
   if (!isKdsStartUndoWindowMs(startUndoWindowMs)) throw new KdsActionError("조리 시작 취소 시간이 올바르지 않습니다.", 400);
   const connection = await pool.getConnection();
@@ -1729,11 +1840,22 @@ export async function startKdsTable(
       FROM kds_tasks k INNER JOIN orders o ON o.order_id=k.order_id
       WHERE o.session_id=? AND k.status='WAITING' ORDER BY k.task_id FOR UPDATE`, [sessionId],
     );
-    const activeItemIds = await getActivePrimaryTaskIds(connection, rows);
+    const activeItemIds = await getActivePrimaryTaskIds(connection, rows, true, visibleWaiting !== undefined);
     const waitingRows = rows.filter(row => (JSON.parse(row.memberItems) as KdsMember[])
       .some(member => member.kind !== "COMPONENT" && activeItemIds.has(member.itemId)));
-    const selectedRows = requestedTaskIds
-      ? waitingRows.filter(row => requestedTaskIds.includes(Number(row.taskId))) : waitingRows;
+    const expected = visibleWaiting && new Map(visibleWaiting.map(task => [task.taskId, task.changedAtMs]));
+    let selectedRows = expected ? waitingRows.filter(row => expected.get(Number(row.taskId)) === number(row.changedAtMs) &&
+      !pendingCompletion(parseKdsPreviousState(row.previousState)) && !isKdsAddonOnly(JSON.parse(row.memberItems) as KdsMember[]))
+      : requestedTaskIds ? waitingRows.filter(row => requestedTaskIds.includes(Number(row.taskId))) : waitingRows;
+    if (expected && selectedRows.some(row => row.kind === "POT")) {
+      const selectedIds = new Set(selectedRows.map(row => Number(row.taskId)));
+      const incompletePotIds = new Set<number>();
+      for (const group of await kdsPotDisplayGroupsForSession(connection, sessionId)) {
+        const potIds = group.filter(task => task.kind === "POT").map(task => task.taskId);
+        if (potIds.some(id => !selectedIds.has(id))) for (const id of potIds) incompletePotIds.add(id);
+      }
+      selectedRows = selectedRows.filter(row => !incompletePotIds.has(Number(row.taskId)));
+    }
     if (requestedTaskIds) {
       const firstPot = selectedRows.find(row => row.kind === "POT");
       const displayGroup = firstPot ? (await kdsPotDisplayGroupsForSession(connection, sessionId))

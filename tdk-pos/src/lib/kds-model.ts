@@ -1,5 +1,12 @@
 export type KdsMenuKind = "NONE" | "POT" | "ADDON" | "SOLO";
 export type KdsTaskStatus = "WAITING" | "COOKING" | "DONE";
+const internalOrderRequestNote = /^tdk-order-request:(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}):[a-f0-9]{64}$/i;
+
+export function customerFacingKdsOrderNote(value: string | null) {
+  const note = value?.trim() ?? "";
+  return note && !internalOrderRequestNote.test(note) ? note : null;
+}
+
 export const DEFAULT_KDS_BOIL_TIME_OPTIONS = [10, 5, 3] as const;
 export const DEFAULT_KDS_BOIL_TIME_MINUTES = 5;
 export const KDS_POST_COOK_TIMER_MINUTES_RANGE = { min: 1, max: 60 } as const;
@@ -220,6 +227,25 @@ export function kdsTimeNumberColor(status: KdsTaskStatus, isDisplayedCountdown: 
   if (isDisplayedCountdown) return "#7C3AED";
   return status === "COOKING" ? "#2563EB" : "#111827";
 }
+export const KDS_ADDON_COMPLETION_COUNTDOWN_SECONDS = 3;
+export const KDS_POT_COMPLETION_COUNTDOWN_SECONDS = 3;
+
+export function getKdsTableAdvanceAction(task: {
+  kind: "POT" | "SOLO"; status: KdsTaskStatus; cancelled?: boolean; simpleCook?: boolean;
+  displayOnlyAsAddon?: boolean; completionRequestedAtMs?: number | null;
+  items: ReadonlyArray<{ kind: KdsMemberKind; kdsKind?: KdsMenuKind }>;
+}) {
+  if (task.cancelled || task.displayOnlyAsAddon || task.status === "DONE" || task.completionRequestedAtMs != null) return null;
+  if (task.kind === "SOLO" && task.status === "WAITING" && isKdsAddonOnly(task.items)) return "ADDON_COUNTDOWN";
+  if (task.simpleCook) return null;
+  return task.status === "WAITING" ? "START" : "COMPLETE_COUNTDOWN";
+}
+
+export function isKdsAddonOnly(items: ReadonlyArray<{ kind: KdsMemberKind; kdsKind?: KdsMenuKind }>) {
+  const primary = items.filter(item => item.kind !== "COMPONENT");
+  return primary.length > 0 && primary.every(item => item.kind === "ADDON" && (item.kdsKind ?? item.kind) === "ADDON");
+}
+
 export const MIN_KDS_COMPLETION_COUNTDOWN_SECONDS = 1;
 export const MAX_KDS_COMPLETION_COUNTDOWN_SECONDS = 30;
 export const KDS_COMPLETION_COUNTDOWN_MS = DEFAULT_KDS_COMPLETION_COUNTDOWN_SECONDS * 1000;
@@ -261,15 +287,15 @@ export function remainingKdsCompletionSeconds(requestedAtMs: number, now: number
   const durationSeconds = isKdsCompletionCountdownSeconds(countdownSeconds) ? countdownSeconds : DEFAULT_KDS_COMPLETION_COUNTDOWN_SECONDS;
   return Math.min(durationSeconds, Math.max(1, durationSeconds - elapsedSeconds));
 }
-export function kdsTableCompletionFinalizeAtMs(requestedAtMs: number, countdownSeconds = DEFAULT_KDS_COMPLETION_COUNTDOWN_SECONDS) {
+export function kdsTableCompletionFinalizeAtMs(requestedAtMs: number, countdownSeconds = DEFAULT_KDS_COMPLETION_COUNTDOWN_SECONDS, potRow = false) {
   const durationSeconds = isKdsCompletionCountdownSeconds(countdownSeconds) ? countdownSeconds : DEFAULT_KDS_COMPLETION_COUNTDOWN_SECONDS;
-  return requestedAtMs + durationSeconds * 1000 + KDS_TABLE_COMPLETION_FINALIZE_GRACE_MS;
+  return requestedAtMs + durationSeconds * 1000 + (potRow ? 0 : KDS_TABLE_COMPLETION_FINALIZE_GRACE_MS);
 }
-export function canCancelKdsTableCompletion(requestedAtMs: number, now: number, countdownSeconds = DEFAULT_KDS_COMPLETION_COUNTDOWN_SECONDS) {
-  return now < kdsTableCompletionFinalizeAtMs(requestedAtMs, countdownSeconds);
+export function canCancelKdsTableCompletion(requestedAtMs: number, now: number, countdownSeconds = DEFAULT_KDS_COMPLETION_COUNTDOWN_SECONDS, potRow = false) {
+  return now < kdsTableCompletionFinalizeAtMs(requestedAtMs, countdownSeconds, potRow);
 }
-export function canFinalizeKdsTableCompletion(requestedAtMs: number, now: number, countdownSeconds = DEFAULT_KDS_COMPLETION_COUNTDOWN_SECONDS) {
-  return now >= kdsTableCompletionFinalizeAtMs(requestedAtMs, countdownSeconds);
+export function canFinalizeKdsTableCompletion(requestedAtMs: number, now: number, countdownSeconds = DEFAULT_KDS_COMPLETION_COUNTDOWN_SECONDS, potRow = false) {
+  return now >= kdsTableCompletionFinalizeAtMs(requestedAtMs, countdownSeconds, potRow);
 }
 export function canRecoverKdsTableCompletionCancellation(completedAtMs: number, nowMs: number) {
   return nowMs >= completedAtMs && nowMs - completedAtMs <= KDS_TABLE_COMPLETION_LATE_CANCEL_RECOVERY_MS;
@@ -326,7 +352,7 @@ export function isKdsTableDoubleClick(firstTargetKey: string, firstClickAtMs: nu
 export function getKdsTableButtonAction(
   tasks: KdsTableButtonTask[], now: number, localBatchStartId?: string | null,
   defaultStartUndoWindowMs = kdsStartUndoWindowMs(), inputButton: "MENU" | "STATUS" | "TABLE" = "TABLE",
-  postCookChoiceResolved = false,
+  postCookChoiceResolved = false, potControls = false,
 ) {
   const tableCompletion = tasks.find(task => !task.cancelled && task.completionRequestScope === "TABLE" && task.completionRequestId);
   if (tableCompletion?.completionRequestId) return inputButton === "STATUS" || inputButton === "TABLE"
@@ -349,6 +375,7 @@ export function getKdsTableButtonAction(
     const activeTask = tasks.find(task => !task.cancelled && task.status !== "DONE");
     if (!activeTask) return { action: "NOOP" as const };
     if (activeTask.status === "WAITING") return { action: "START" as const };
+    if (potControls) return { action: inputButton === "STATUS" ? "REQUEST_COMPLETION" as const : "NOOP" as const };
     const windowMs = activeTask.startUndoWindowMs ?? defaultStartUndoWindowMs;
     const recentlyStarted = activeTask.previousStatus === "WAITING" && activeTask.changedAtMs !== null &&
       now >= activeTask.changedAtMs && now - activeTask.changedAtMs <= windowMs;
@@ -410,7 +437,7 @@ export function canUndoKdsStatusStart(
 export type KdsIndividualButton = "MENU" | "STATUS";
 export type KdsIndividualButtonIntent =
   | "START" | "UNDO_START" | "REQUEST_COMPLETE" | "CANCEL_COMPLETE"
-  | "OPEN_POST_COOK_CHOICE" | "RESOLVE_POST_COOK_CHOICE"
+  | "OPEN_BOIL_TIME" | "OPEN_POST_COOK_CHOICE" | "RESOLVE_POST_COOK_CHOICE"
   | "QUEUE_UNDO_START" | "QUEUE_COMPLETE_AFTER_START" | "QUEUE_STATUS_AFTER_START" | "NO_OP";
 export type KdsIndividualButtonDecisionInput = {
   status: KdsTaskStatus;
@@ -429,6 +456,7 @@ export type KdsIndividualButtonDecisionInput = {
   tableCompletionPending?: boolean;
   cancelled?: boolean;
   postCookChoiceActive?: boolean;
+  potControls?: boolean;
   postCookTimerEligible?: boolean;
 };
 
@@ -451,11 +479,14 @@ export function resolveKdsIndividualButtonIntent(input: KdsIndividualButtonDecis
     pendingStartButton = null, pendingStartElapsedMs = null, startRequestPending = false,
     completionRequested = false, completionRequestPending = false, requestInFlight = false,
     completionFinalizePending = false, tableCompletionPending = false, cancelled = false,
-    postCookChoiceActive = false, postCookTimerEligible = false,
+    postCookChoiceActive = false, postCookTimerEligible = false, potControls = false,
   } = input;
 
   if (cancelled || status === "DONE" || completionFinalizePending || tableCompletionPending) return "NO_OP";
 
+  if (potControls && status === "COOKING" && startRequestPending) {
+    return button === "STATUS" ? "QUEUE_COMPLETE_AFTER_START" : "NO_OP";
+  }
   if (startRequestPending && pendingStartButton !== null && pendingStartElapsedMs !== null) {
     if (!Number.isFinite(pendingStartElapsedMs) || pendingStartElapsedMs < 0) return "NO_OP";
     if (pendingStartElapsedMs <= startUndoWindowMs) {
@@ -473,6 +504,9 @@ export function resolveKdsIndividualButtonIntent(input: KdsIndividualButtonDecis
   }
   if (requestInFlight) return "NO_OP";
 
+  if (potControls && status === "COOKING") {
+    return button === "STATUS" ? "REQUEST_COMPLETE" : postCookTimerEligible ? "OPEN_BOIL_TIME" : "NO_OP";
+  }
   if (postCookChoiceActive) return button === "STATUS" ? "RESOLVE_POST_COOK_CHOICE" : "NO_OP";
   if (status === "WAITING") return "START";
   if (status !== "COOKING") return "NO_OP";

@@ -648,7 +648,11 @@ try {
   const attach = (groupId) => run("UPDATE table_sessions SET group_id=? WHERE session_id=?", [groupId, extra.sessionId]);
   await assign(extra, sharedCustomer);
   await attach(group.groupId);
-  await expectName(nine, partyName);
+  const expandedBill = await expectName(nine, partyName);
+  assert.equal(expandedBill.sessionIds.length, 3);
+  assert.notEqual(expandedBill.billVersion, sharedBill.billVersion);
+  await act(nine, { action: "PAY", methodCode: "CASH", amount: 3000 }, 409, sharedBill);
+  assert.equal((await expectName(nine, partyName)).payments.length, 0);
   await assign(extra, differentCustomer);
   await expectName(nine, null);
   await attach(null);
@@ -691,6 +695,14 @@ try {
   await expectName(nine, null);
   await assign(ten, sharedCustomer);
   await expectName(nine, partyName);
+  const deletedPartyCustomer = await insert("INSERT INTO customers (name,is_active) VALUES (?,1)", [`삭제 시험 ${tag}`]);
+  partyCustomerIds.push(deletedPartyCustomer);
+  await patchParty(await getParty(group.groupId), deletedPartyCustomer);
+  await expectName(nine, `삭제 시험 ${tag}`);
+  await run("DELETE FROM customers WHERE customer_id=?", [deletedPartyCustomer]);
+  const afterCustomerDelete = await expectName(nine, partyName);
+  assert.equal(afterCustomerDelete.party.customerId, null);
+  assert.equal(afterCustomerDelete.billVersion, sharedBill.billVersion);
 
   if (process.argv.includes("--browser")) {
     await withPromotionChrome({ base, cookie: otherPos }, async ({ navigate, wait, click, button, evaluate }) => {
@@ -778,6 +790,7 @@ try {
   await patchParty(completionAssignment, null, 409);
   const newerNine = await openVisit(nine);
   const newerTen = await openVisit(ten);
+  await api(`/api/checkouts?tableId=${nine.tableId}&expectedSessionId=${nine.sessionId}`, { status: 404 });
   const newGroup = (await api("/api/table-sessions/party-groups", { body: { tableIds: [nine.tableId, ten.tableId] } })).data;
   partyGroupIds.push(newGroup.groupId);
   assert.notEqual(newGroup.groupId, group.groupId);

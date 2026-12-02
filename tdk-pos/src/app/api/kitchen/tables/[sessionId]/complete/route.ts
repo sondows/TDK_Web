@@ -12,7 +12,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ ses
   }
   const sessionId = Number((await params).sessionId);
   const body = await request.json().catch(() => null) as {
-    action?: unknown; tasks?: unknown; requestId?: unknown; requestedAtMs?: unknown; immediate?: unknown; selectedPotTasks?: unknown; postCookTimerMinutes?: unknown;
+    action?: unknown; tasks?: unknown; requestId?: unknown; requestedAtMs?: unknown; immediate?: unknown; selectedPotTasks?: unknown; potStatusCompletion?: unknown; postCookTimerMinutes?: unknown;
   } | null;
   const action = String(body?.action ?? "REQUEST");
   const validTask = (task: unknown): task is ExpectedTask => {
@@ -27,6 +27,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ ses
   if (!Number.isSafeInteger(sessionId) || sessionId <= 0 || !body || !["REQUEST", "DOUBLE_CLICK_REQUEST", "CANCEL", "FINALIZE"].includes(action) ||
     (action === "REQUEST" && (!Array.isArray(body.tasks) || !body.tasks.every(validTask) ||
       !isKdsSelectedPotTasks(body.selectedPotTasks) ||
+      (body.potStatusCompletion !== undefined && (body.potStatusCompletion !== true || body.selectedPotTasks !== true)) ||
       (body.postCookTimerMinutes !== undefined && !isKdsPostCookTimerMinutes(body.postCookTimerMinutes)))) ||
     (action === "DOUBLE_CLICK_REQUEST" && (!Array.isArray(body.tasks) || body.tasks.length === 0 || body.tasks.length > 1000 ||
       !body.tasks.every(validTask))) ||
@@ -42,7 +43,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ ses
       const countdownSeconds = await getKdsCompletionCountdownSeconds();
       const result = await requestKdsTableCompletion(sessionId, body.tasks as ExpectedTask[],
         body.postCookTimerMinutes === undefined ? settings.defaultBoilTimeMinutes : body.postCookTimerMinutes as 3 | 5 | 10,
-        countdownSeconds, body.selectedPotTasks === true);
+        countdownSeconds, body.selectedPotTasks === true, body.potStatusCompletion === true);
       return Response.json({ success: true, ...result, serverNowMs: Date.now() }, { headers: { "Cache-Control": "no-store" } });
     }
     if (action === "DOUBLE_CLICK_REQUEST") {

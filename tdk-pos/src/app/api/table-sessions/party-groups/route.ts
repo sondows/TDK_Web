@@ -1,8 +1,9 @@
 import { and, eq, inArray } from "drizzle-orm";
 
 import { db } from "@/db";
-import { diningTables, partyGroups, tableSessions } from "@/db/schema";
+import { diningTables, tableSessions } from "@/db/schema";
 import { getCurrentStaff } from "@/lib/auth";
+import { createPartyGroup } from "@/lib/party-group-store";
 import { getPosLoginMode } from "@/lib/pos-login-mode";
 
 export async function POST(request: Request) {
@@ -35,8 +36,7 @@ export async function POST(request: Request) {
         return { error: "기존 일행 테이블은 선택할 수 없습니다.", status: 409 as const };
       }
 
-      const inserted = await tx.insert(partyGroups).values({ status: "ACTIVE", createdByStaffId: currentStaff?.staffId ?? null });
-      const groupId = Number(inserted[0].insertId);
+      const groupId = await createPartyGroup(tx, currentStaff?.staffId ?? null);
       const updated = await tx.update(tableSessions)
         .set({ groupId })
         .where(and(inArray(tableSessions.sessionId, sessions.map(session => session.sessionId)), eq(tableSessions.status, "OPEN")));

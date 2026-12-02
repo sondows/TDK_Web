@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { and, asc, eq, inArray, isNull, ne, notInArray, or, sql } from "drizzle-orm";
 
 import { db } from "@/db";
-import { auditLogs, checkoutItems, checkouts, customerPrepaidLedger, customers, diningTables, orderItemCancellations, orderItems, orders, partyGroups, paymentMethods, paymentMethodSettings, paymentOtherDetails, paymentSessionAllocations, payments, qrOrders, qrSessionInvites, qrSessions, staff, tableSessionDiscounts, tableSessionMerges, tableSessions } from "@/db/schema";
+import { auditLogs, checkoutItems, checkouts, customerPrepaidLedger, customers, diningTables, orderItemCancellations, orderItems, orders, paymentMethods, paymentMethodSettings, paymentOtherDetails, paymentSessionAllocations, payments, qrOrders, qrSessionInvites, qrSessions, staff, tableSessionDiscounts, tableSessionMerges, tableSessions } from "@/db/schema";
 import { resolveQuantityOverage } from "@/lib/other-payment-cash-change";
 import { allocatePaymentAcrossSessions } from "@/lib/table-payment-allocation";
 import { summarizeSessionFinancials } from "@/lib/table-session-financials";
@@ -15,6 +15,7 @@ import { finishQrOrderAuthorizationForClosedVisits } from "@/lib/qr-table-order-
 import { isVisitCoupon, VISIT_COUPON_FINALIZED } from "@/lib/visit-coupon";
 import { readVisitSettlement } from "@/lib/visit-coupon-store";
 import { checkoutDisplayCustomer } from "@/lib/checkout-display-customer";
+import { readPartyGroup } from "@/lib/party-group-store";
 
 type PaymentCode = "CARD" | "CASH" | "TRANSFER" | "MEAL_TICKET" | "GIFT" | "OTHER";
 const paymentCodes = new Set<PaymentCode>(["CARD", "CASH", "TRANSFER", "MEAL_TICKET", "GIFT", "OTHER"]);
@@ -23,6 +24,12 @@ const decimal = (value: number) => won(value).toFixed(2);
 const signedDecimal = (value: number) => Math.trunc(value).toFixed(2);
 
 class CheckoutError extends Error { constructor(message: string, readonly status = 409) { super(message); } }
+
+function checkoutErrorCode(error: unknown) {
+  const failure = error as { code?: unknown; cause?: { code?: unknown } } | null;
+  const code = failure?.cause?.code ?? failure?.code;
+  return typeof code === "string" && /^[A-Z0-9_]{1,64}$/.test(code) ? code : "UNEXPECTED";
+}
 
 async function ensureSaleLookupCodes(tx: Parameters<Parameters<typeof db.transaction>[0]>[0], checkoutIds: number[]) {
   if (!checkoutIds.length) return;
@@ -341,7 +348,7 @@ async function paymentState(tx: Parameters<Parameters<typeof db.transaction>[0]>
   return paymentStateForCheckouts(tx, [checkoutId]);
 }
 
-async function snapshot(tableId: number, expectedSessionId?: number) {
+async function financialSnapshot(tableId: number, expectedSessionId?: number) {
   return db.transaction(async tx => {
     const bill = await currentBill(tx, tableId, expectedSessionId);
     const checkoutIds = await relatedCheckoutIds(tx, bill);
@@ -357,19 +364,45 @@ async function snapshot(tableId: number, expectedSessionId?: number) {
       ({ ...payment, appliedAmount: appliedById.get(payment.paymentId) ?? payment.appliedAmount }));
     const couponReview = coupon.face > 0 && (coupon.reviewAmount > 0 || bill.settlement.overpaid > 0 || bill.settlement.checkoutIds.length !== 1);
     const remaining = billRemaining(bill);
-    const partySessionIds = bill.displayCustomerSessions.map(session => session.sessionId);
-    const [group] = bill.isPartyBill && bill.groupId !== null && partySessionIds.length >= 2 ? await tx.select({
-      groupId: partyGroups.groupId, customerId: partyGroups.partyCustomerId, customerName: customers.name,
-    }).from(partyGroups).leftJoin(customers, eq(customers.customerId, partyGroups.partyCustomerId)).where(and(eq(partyGroups.groupId, bill.groupId), eq(partyGroups.status, "ACTIVE"))).limit(1) : [];
-    const displayCustomer = checkoutDisplayCustomer(bill.displayCustomerSessions, bill.isPartyBill, group?.customerId);
-    const [customer] = displayCustomer?.customerId === undefined || group?.customerId != null ? [] : await tx.select({ name: customers.name })
-      .from(customers).where(eq(customers.customerId, displayCustomer.customerId)).limit(1);
-    const displayCustomerName = (group?.customerName ?? customer?.name ?? displayCustomer?.name)?.trim() || null;
-    const party = group ? { groupId: group.groupId, sessionIds: partySessionIds, customerId: group.customerId, customerName: group.customerId === null ? null : displayCustomerName } : null;
-    return { bill, party, displayCustomerName, checkoutIds, checkoutId: checkoutIds[0] ?? null, paid, coupon, couponReview, history,
+    return { bill, checkoutIds, checkoutId: checkoutIds[0] ?? null, paid, coupon, couponReview, history,
       prepaidCredit: won(Number(prepaidRows[0]?.total ?? 0)), remaining,
       settled: coupon.face ? !couponReview && remaining === 0 : checkoutRows.length > 0 && checkoutRows.every(row => row.status === "PAID") && paid >= bill.total };
   }, { isolationLevel: "read committed" });
+}
+
+async function checkoutCustomerInfo(bill: Awaited<ReturnType<typeof currentBill>>) {
+  const groupId = bill.groupId;
+  const partySessionIds = bill.displayCustomerSessions.map(session => session.sessionId);
+  try {
+    const group = bill.isPartyBill && groupId !== null && partySessionIds.length >= 2
+      ? await readPartyGroup(db, groupId) : null;
+    const activeGroup = group?.status === "ACTIVE" && group.hasCustomerColumn ? group : null;
+    const displayCustomer = checkoutDisplayCustomer(bill.displayCustomerSessions, bill.isPartyBill, activeGroup?.customerId);
+    const [customer] = displayCustomer?.customerId === undefined ? [] : await db.select({ name: customers.name })
+      .from(customers).where(eq(customers.customerId, displayCustomer.customerId)).limit(1);
+    const displayCustomerName = (customer?.name ?? displayCustomer?.name)?.trim() || null;
+    const party = activeGroup && groupId !== null ? {
+      groupId, sessionIds: partySessionIds, customerId: activeGroup.customerId,
+      customerName: activeGroup.customerId === null ? null : displayCustomerName,
+    } : null;
+    return { party, displayCustomerName };
+  } catch (error) {
+    console.warn("[/api/checkouts] customer display unavailable", { code: checkoutErrorCode(error), party: bill.isPartyBill });
+    return { party: null, displayCustomerName: null };
+  }
+}
+
+async function snapshot(tableId: number, expectedSessionId?: number) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const state = await financialSnapshot(tableId, expectedSessionId);
+      return { ...state, ...await checkoutCustomerInfo(state.bill) };
+    } catch (error) {
+      if (attempt >= 2 || checkoutErrorCode(error) !== "ER_LOCK_DEADLOCK") throw error;
+      // Entry from opposite ends of an active party can deadlock on its visit locks.
+      await new Promise(resolve => setTimeout(resolve, 25 * (attempt + 1)));
+    }
+  }
 }
 
 function expectedCheckoutSession(value: unknown) {
@@ -381,16 +414,23 @@ function expectedCheckoutSession(value: unknown) {
 }
 
 export async function GET(request: Request) {
+  let phase = "authorization";
   try {
     await actor();
     const url = new URL(request.url);
     const sessionId = url.searchParams.get("sessionId");
     const tableId = sessionId === null ? Number(url.searchParams.get("tableId")) : -Number(sessionId);
     if (!Number.isSafeInteger(tableId) || tableId === 0 || (sessionId !== null && Number(sessionId) <= 0)) throw new CheckoutError("주문을 확인해 주세요.", 400);
+    phase = "bill and payment history";
     const state = await snapshot(tableId, expectedCheckoutSession(url.searchParams.get("expectedSessionId")));
+    phase = "payment methods";
     const methods = await db.select({ code: paymentMethods.methodCode, name: paymentMethods.methodName, type: paymentMethods.methodType }).from(paymentMethods).where(eq(paymentMethods.isActive, 1));
     return Response.json({ success: true, gross: state.bill.gross, discounts: state.bill.discounts, total: state.bill.total, billVersion: state.bill.billVersion, paid: state.paid, remaining: state.remaining, coupon: state.coupon, couponReview: state.couponReview, prepaidCredit: state.prepaidCredit, checkoutId: state.checkoutId, checkoutIds: state.checkoutIds, settled: state.settled, payments: state.history, methods, displayCustomerName: state.displayCustomerName, party: state.party, isPartyBill: state.bill.isPartyBill, tableNos: state.bill.tableNos, sessionIds: state.bill.sessionIds }, { headers: { "Cache-Control": "no-store" } });
-  } catch (error) { const e = error instanceof CheckoutError ? error : new CheckoutError("결제 정보를 불러올 수 없습니다.", 500); return Response.json({ success: false, message: e.message }, { status: e.status }); }
+  } catch (error) {
+    if (error instanceof CheckoutError) return Response.json({ success: false, message: error.message }, { status: error.status });
+    console.error("[GET /api/checkouts] lookup failed", { phase, code: checkoutErrorCode(error) });
+    return Response.json({ success: false, code: "CHECKOUT_STATE_UNAVAILABLE", message: "결제 정보를 불러올 수 없습니다." }, { status: 500 });
+  }
 }
 
 export async function POST(request: Request) {
@@ -406,7 +446,7 @@ export async function POST(request: Request) {
     const result = await db.transaction(async tx => {
       if (action === "PAY" || action === "PAY_OTHER" || action === "PAY_CUSTOMER" || action === "COMPLETE")
         await ensureDailyOpeningCash(tx);
-      requestPhase = `load bill (${String(action)})`;
+      requestPhase = "load bill";
       const bill = await currentBill(tx, tableId, expectedSessionId);
       if (["PAY", "PAY_OTHER", "PAY_CUSTOMER", "COMPLETE", "ROUND"].includes(String(action)) && body.expectedBillVersion !== bill.billVersion) {
         throw new CheckoutError("주문 내용 또는 결제 대상 금액이 변경되었습니다. 결제는 진행하지 않았습니다. 결제창을 닫고 최신 주문내역을 확인해 주세요.", 409);
@@ -740,12 +780,11 @@ export async function POST(request: Request) {
   } catch (error) {
     if (error instanceof DailyOpeningRequiredError)
       return Response.json({ success: false, openingRequired: true, message: error.message }, { status: 428 });
-    console.error(`[POST /api/checkouts] failed during ${requestPhase}`, error);
     const knownError = error instanceof CheckoutError;
     const e = knownError ? error : new CheckoutError("결제를 처리할 수 없습니다.", 500);
-    const debugMessage = !knownError && process.env.NODE_ENV !== "production"
-      ? error instanceof Error ? error.message : String(error)
-      : undefined;
+    const code = knownError ? "CHECKOUT_REJECTED" : checkoutErrorCode(error);
+    console.error("[POST /api/checkouts] request failed", { phase: requestPhase, code, status: e.status });
+    const debugMessage = !knownError && process.env.NODE_ENV !== "production" ? code : undefined;
     return Response.json({ success: false, message: e.message, ...(debugMessage ? { debugPhase: requestPhase, debugMessage } : {}) }, { status: e.status });
   }
 }
