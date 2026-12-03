@@ -9,6 +9,7 @@ import { resolveTableLayout } from "@/lib/table-layout";
 import { calculateTableFinancials } from "@/lib/table-session-financials";
 import { toQrLanguageDisplayCode } from "@/lib/qr-language-code";
 import { loadQrTableIndicators } from "@/lib/qr-table-indicators";
+import { readSessionPromotionSummary } from "@/lib/promotion-store";
 import TableManagementClient from "./TableManagementClient";
 import type { RowDataPacket } from "mysql2";
 
@@ -63,6 +64,10 @@ export default async function TableManagementView({ modal = false, closeToPos = 
   const discounts = sessionIds.length ? await db.select({ sessionId: tableSessionDiscounts.sessionId, amount: tableSessionDiscounts.discountAmount }).from(tableSessionDiscounts).where(inArray(tableSessionDiscounts.sessionId, sessionIds)) : [];
   const discountBySessionId = new Map<number, number>();
   discounts.forEach(discount => discountBySessionId.set(discount.sessionId, (discountBySessionId.get(discount.sessionId) ?? 0) + Number(discount.amount)));
+  const promotionSummaries = await Promise.all(sessionIds.map(sessionId =>
+    db.transaction(tx => readSessionPromotionSummary(tx, sessionId))));
+  promotionSummaries.forEach(summary => discountBySessionId.set(summary.sessionId,
+    (discountBySessionId.get(summary.sessionId) ?? 0) + summary.discount));
   const allocations = sessionIds.length ? await db.select({ sessionId: paymentSessionAllocations.sessionId, amount: paymentSessionAllocations.appliedAmount }).from(paymentSessionAllocations).innerJoin(payments, eq(paymentSessionAllocations.paymentId, payments.paymentId)).where(and(inArray(paymentSessionAllocations.sessionId, sessionIds), eq(payments.status, "APPROVED"))) : [];
   const prepaidBySessionId = new Map<number, number>();
   allocations.forEach(allocation => prepaidBySessionId.set(allocation.sessionId, (prepaidBySessionId.get(allocation.sessionId) ?? 0) + Number(allocation.amount)));

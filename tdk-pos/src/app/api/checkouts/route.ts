@@ -12,10 +12,11 @@ import { captureCardPayment } from "@/lib/payment/card-payment-adapter";
 import { createLookupCode } from "@/lib/lookup-code";
 import { DailyOpeningRequiredError, ensureDailyOpeningCash } from "@/lib/daily-opening-cash";
 import { finishQrOrderAuthorizationForClosedVisits } from "@/lib/qr-table-order-claims";
-import { isVisitCoupon, VISIT_COUPON_FINALIZED } from "@/lib/visit-coupon";
-import { readVisitSettlement } from "@/lib/visit-coupon-store";
+import { isVisitCoupon, settleVisitTenders, VISIT_COUPON_FINALIZED } from "@/lib/visit-coupon";
+import { readVisitTenders } from "@/lib/visit-coupon-store";
 import { checkoutDisplayCustomer } from "@/lib/checkout-display-customer";
 import { readPartyGroup } from "@/lib/party-group-store";
+import { readSessionPromotionSummary } from "@/lib/promotion-store";
 
 type PaymentCode = "CARD" | "CASH" | "TRANSFER" | "MEAL_TICKET" | "GIFT" | "OTHER";
 const paymentCodes = new Set<PaymentCode>(["CARD", "CASH", "TRANSFER", "MEAL_TICKET", "GIFT", "OTHER"]);
@@ -166,23 +167,33 @@ async function currentBill(tx: Parameters<Parameters<typeof db.transaction>[0]>[
   const gross = won(items.reduce((sum, row) => sum + row.effectiveQty * Number(row.checkoutUnitPrice), 0));
   const discountRows = scope.sessionIds.length ? await tx.select({ sessionId: tableSessionDiscounts.sessionId, label: tableSessionDiscounts.label, amount: tableSessionDiscounts.discountAmount, type: tableSessionDiscounts.discountType }).from(tableSessionDiscounts).where(inArray(tableSessionDiscounts.sessionId, scope.sessionIds)) : [];
   const discounts = discountRows.map(row => ({ ...row, amount: won(Number(row.amount)) }));
+  const promotions: Awaited<ReturnType<typeof readSessionPromotionSummary>>[] = [];
+  for (const sessionId of scope.sessionIds) promotions.push(await readSessionPromotionSummary(tx, sessionId));
+  const promotionDiscounts = promotions.flatMap(summary => summary.rules
+    .filter(rule => rule.discount > 0)
+    .map(rule => ({ sessionId: summary.sessionId, label: rule.name, amount: won(rule.discount), type: "PROMOTION" as const })));
+  const allDiscounts = [...discounts, ...promotionDiscounts];
   const grossBySessionId = new Map<number, number>();
   items.forEach(item => grossBySessionId.set(item.sessionId, (grossBySessionId.get(item.sessionId) ?? 0) + item.effectiveQty * Number(item.checkoutUnitPrice)));
   const discountBySessionId = new Map<number, number>();
-  discounts.forEach(discount => discountBySessionId.set(discount.sessionId, (discountBySessionId.get(discount.sessionId) ?? 0) + discount.amount));
+  allDiscounts.forEach(discount => discountBySessionId.set(discount.sessionId, (discountBySessionId.get(discount.sessionId) ?? 0) + discount.amount));
   const financials = summarizeSessionFinancials({ sessionIds: scope.sessionIds, grossBySessionId, discountBySessionId, prepaidBySessionId: new Map() });
   const balanceBySessionId = new Map(scope.sessionIds.map(sessionId => [sessionId, Math.max(0, won((grossBySessionId.get(sessionId) ?? 0) - (discountBySessionId.get(sessionId) ?? 0)))]));
-  const settlement = await readVisitSettlement(tx, balanceBySessionId);
+  const tenders = await readVisitTenders(tx, scope.sessionIds);
+  const settlement = settleVisitTenders(balanceBySessionId, tenders);
   const billVersion = createHash("sha256").update(JSON.stringify({
+    groupId: scope.groupId,
     sessionIds: scope.sessionIds.slice().sort((a, b) => a - b),
     items: items.map(item => [item.orderItemId, item.sessionId, item.effectiveQty, item.checkoutUnitPrice]).sort((a, b) => Number(a[0]) - Number(b[0])),
-    discounts: discounts.map(discount => [discount.sessionId, discount.label, discount.type, discount.amount]).sort((a, b) => Number(a[0]) - Number(b[0]) || String(a[1]).localeCompare(String(b[1]))),
+    discounts: allDiscounts.map(discount => [discount.sessionId, discount.label, discount.type, discount.amount]).sort((a, b) => Number(a[0]) - Number(b[0]) || String(a[1]).localeCompare(String(b[1]))),
     total: financials.total,
+    tenders: tenders.map(tender => [tender.paymentId, tender.sessionId, tender.applied, tender.couponFace])
+      .sort((a, b) => Number(a[0]) - Number(b[0]) || Number(a[1]) - Number(b[1])),
     coupon: settlement.coupon.face ? {
       state: settlement.coupon, payments: settlement.coupons.map(entry => [entry.paymentId, entry.sessionId, entry.applied]),
     } : undefined,
   })).digest("hex");
-  return { ...scope, items, gross, discounts, discount: won(discounts.reduce((sum, row) => sum + row.amount, 0)), total: financials.total, balanceBySessionId, billVersion, settlement };
+  return { ...scope, items, gross, discounts: allDiscounts, discount: won(allDiscounts.reduce((sum, row) => sum + row.amount, 0)), total: financials.total, balanceBySessionId, billVersion, settlement };
 }
 
 function billRemaining(bill: Awaited<ReturnType<typeof currentBill>>) {
@@ -244,7 +255,36 @@ async function relatedCheckoutIds(tx: Parameters<Parameters<typeof db.transactio
   return [...new Set([...linkedIds, ...allocated.filter(row => row.status === "OPEN" || row.status === "PARTIALLY_PAID" || row.status === "PAID").map(row => row.checkoutId)])];
 }
 
-async function ensureCouponCheckoutScope(tx: Parameters<Parameters<typeof db.transaction>[0]>[0], checkoutId: number, sessionIds: number[]) {
+async function syncCheckoutItems(tx: Parameters<Parameters<typeof db.transaction>[0]>[0], checkoutId: number, bill: Awaited<ReturnType<typeof currentBill>>) {
+  const itemSessions = await tx.selectDistinct({ sessionId: orders.sessionId }).from(checkoutItems)
+    .innerJoin(orderItems, eq(orderItems.orderItemId, checkoutItems.orderItemId))
+    .innerJoin(orders, eq(orders.orderId, orderItems.orderId)).where(eq(checkoutItems.checkoutId, checkoutId));
+  const allocatedSessions = await tx.selectDistinct({ sessionId: paymentSessionAllocations.sessionId }).from(paymentSessionAllocations)
+    .innerJoin(payments, eq(payments.paymentId, paymentSessionAllocations.paymentId))
+    .where(eq(payments.checkoutId, checkoutId));
+  const sessionScope = new Set([...itemSessions, ...allocatedSessions].map(row => row.sessionId));
+  const scopedItems = bill.items.filter(item => !sessionScope.size || sessionScope.has(item.sessionId));
+  const currentItems = new Map(scopedItems.map(item => [item.orderItemId, item]));
+  const existing = await tx.select({ id: checkoutItems.checkoutItemId, orderItemId: checkoutItems.orderItemId })
+    .from(checkoutItems).where(eq(checkoutItems.checkoutId, checkoutId)).for("update");
+  for (const row of existing) {
+    const item = currentItems.get(row.orderItemId);
+    if (!item) {
+      await tx.delete(checkoutItems).where(eq(checkoutItems.checkoutItemId, row.id));
+      continue;
+    }
+    await tx.update(checkoutItems).set({ qty: item.effectiveQty, unitPrice: item.checkoutUnitPrice,
+      amount: decimal(item.effectiveQty * Number(item.checkoutUnitPrice)), discountAmount: "0.00" })
+      .where(eq(checkoutItems.checkoutItemId, row.id));
+    currentItems.delete(row.orderItemId);
+  }
+  if (currentItems.size) await tx.insert(checkoutItems).values([...currentItems.values()].map(item => ({
+    checkoutId, orderItemId: item.orderItemId, qty: item.effectiveQty, unitPrice: item.checkoutUnitPrice,
+    amount: decimal(item.effectiveQty * Number(item.checkoutUnitPrice)), discountAmount: "0.00",
+  })));
+}
+
+async function ensureCheckoutScope(tx: Parameters<Parameters<typeof db.transaction>[0]>[0], checkoutId: number, sessionIds: number[]) {
   const [outside] = await tx.select({ sessionId: paymentSessionAllocations.sessionId })
     .from(paymentSessionAllocations).innerJoin(payments, eq(payments.paymentId, paymentSessionAllocations.paymentId))
     .where(and(eq(payments.checkoutId, checkoutId), eq(payments.status, "APPROVED"),
@@ -262,7 +302,7 @@ async function finalizeVisitCoupons(tx: Parameters<Parameters<typeof db.transact
     throw new CheckoutError("여러 판매 거래에 결제가 나뉘어 있습니다. 결제 내역을 확인한 뒤 정산해 주세요.");
   }
   const checkoutId = checkoutIds[0];
-  await ensureCouponCheckoutScope(tx, checkoutId, bill.sessionIds);
+  await ensureCheckoutScope(tx, checkoutId, bill.sessionIds);
   for (const entry of coupons) {
     await tx.update(payments).set({ appliedAmount: decimal(entry.applied) }).where(eq(payments.paymentId, entry.paymentId));
     await tx.update(paymentSessionAllocations).set({ appliedAmount: decimal(entry.applied) })
@@ -270,20 +310,7 @@ async function finalizeVisitCoupons(tx: Parameters<Parameters<typeof db.transact
     await tx.insert(auditLogs).values({ staffId, actionType: VISIT_COUPON_FINALIZED, entityType: "PAYMENT", entityId: entry.paymentId,
       description: JSON.stringify({ sessionId: entry.sessionId, face: entry.face, applied: entry.applied, forfeited: entry.unused }) });
   }
-  const billItems = new Map(bill.items.map(item => [item.orderItemId, item]));
-  const existing = await tx.select({ id: checkoutItems.checkoutItemId, orderItemId: checkoutItems.orderItemId })
-    .from(checkoutItems).where(eq(checkoutItems.checkoutId, checkoutId)).for("update");
-  for (const row of existing) {
-    const item = billItems.get(row.orderItemId);
-    await tx.update(checkoutItems).set(item ? {
-      qty: item.effectiveQty, unitPrice: item.checkoutUnitPrice, amount: decimal(item.effectiveQty * Number(item.checkoutUnitPrice)),
-    } : { unitPrice: "0.00", amount: "0.00", discountAmount: "0.00" }).where(eq(checkoutItems.checkoutItemId, row.id));
-    billItems.delete(row.orderItemId);
-  }
-  if (billItems.size) await tx.insert(checkoutItems).values([...billItems.values()].map(item => ({
-    checkoutId, orderItemId: item.orderItemId, qty: item.effectiveQty, unitPrice: item.checkoutUnitPrice,
-    amount: decimal(item.effectiveQty * Number(item.checkoutUnitPrice)),
-  })));
+  await syncCheckoutItems(tx, checkoutId, bill);
   await tx.update(checkouts).set({ subtotalAmount: decimal(bill.gross), discountAmount: decimal(bill.discount),
     totalAmount: decimal(bill.total), paidAmount: decimal(paid), status: "PAID", completedAt: sql`CURRENT_TIMESTAMP` })
     .where(eq(checkouts.checkoutId, checkoutId));
@@ -463,7 +490,7 @@ export async function POST(request: Request) {
         return { completed: false, change: 0, tableId };
       }
       if (action === "COMPLETE") {
-        let checkoutIds = await activeCheckoutIds(tx, bill.items.map(item => item.orderItemId));
+        let checkoutIds = await relatedCheckoutIds(tx, bill);
         const { paid, coupon } = bill.settlement;
         const total = bill.total;
         const overpaid = coupon.face ? bill.settlement.overpaid : won(paid - total);
@@ -476,7 +503,13 @@ export async function POST(request: Request) {
           checkoutIds = [finalized.checkoutId];
           forfeited = finalized.forfeited;
         } else if (checkoutIds.length) {
-          await tx.update(checkouts).set({ status: "PAID", completedAt: sql`CURRENT_TIMESTAMP` }).where(inArray(checkouts.checkoutId, checkoutIds));
+          for (const checkoutId of checkoutIds) {
+            await ensureCheckoutScope(tx, checkoutId, bill.sessionIds);
+            await syncCheckoutItems(tx, checkoutId, bill);
+          }
+          const totals = checkoutIds.length === 1 ? { subtotalAmount: decimal(bill.gross),
+            discountAmount: decimal(bill.discount), totalAmount: decimal(total), paidAmount: decimal(paid) } : {};
+          await tx.update(checkouts).set({ ...totals, status: "PAID", completedAt: sql`CURRENT_TIMESTAMP` }).where(inArray(checkouts.checkoutId, checkoutIds));
         }
         if (checkoutIds.length) {
           requestPhase = "assign receipt lookup codes on completion";
@@ -585,20 +618,14 @@ export async function POST(request: Request) {
         const deferCompletion = carryCoupon || bill.settlement.coupon.face > 0;
         if (deferCompletion && bill.settlement.checkoutIds.length > 1)
           throw new CheckoutError("여러 판매 거래에 결제가 나뉘어 있습니다. 결제 내역을 확인한 뒤 정산해 주세요.");
-        let checkoutId = deferCompletion && bill.settlement.checkoutIds.length === 1 ? bill.settlement.checkoutIds[0] : checkout?.checkoutId;
-        if (deferCompletion && checkoutId) await ensureCouponCheckoutScope(tx, checkoutId, bill.sessionIds);
+        let checkoutId = bill.settlement.checkoutIds.length === 1 ? bill.settlement.checkoutIds[0] : checkout?.checkoutId;
+        if (checkoutId) await ensureCheckoutScope(tx, checkoutId, bill.sessionIds);
         const checkoutPaid = checkoutId ? won((await paymentState(tx, checkoutId)).reduce((sum, row) => sum + row.appliedAmount, 0)) : 0;
         if (!checkoutId) {
           const [created] = await tx.insert(checkouts).values({ subtotalAmount: decimal(bill.gross), discountAmount: decimal(bill.discount), totalAmount: decimal(total), paidAmount: "0.00", status: "OPEN", createdByStaffId: processedByStaffId }).$returningId();
           checkoutId = created.checkoutId;
-          if (bill.items.length) await tx.insert(checkoutItems).values(bill.items.map(item => ({ checkoutId: checkoutId!, orderItemId: item.orderItemId, qty: item.effectiveQty, unitPrice: item.checkoutUnitPrice, discountAmount: "0.00", amount: decimal(item.effectiveQty * Number(item.checkoutUnitPrice)) })));
-        } else {
-          const linkedItems = await tx.select({ orderItemId: checkoutItems.orderItemId })
-            .from(checkoutItems).where(eq(checkoutItems.checkoutId, checkoutId)).for("update");
-          const linkedIds = new Set(linkedItems.map(item => item.orderItemId));
-          const addedItems = bill.items.filter(item => !linkedIds.has(item.orderItemId));
-          if (addedItems.length) await tx.insert(checkoutItems).values(addedItems.map(item => ({ checkoutId: checkoutId!, orderItemId: item.orderItemId, qty: item.effectiveQty, unitPrice: item.checkoutUnitPrice, discountAmount: "0.00", amount: decimal(item.effectiveQty * Number(item.checkoutUnitPrice)) })));
         }
+        await syncCheckoutItems(tx, checkoutId!, bill);
         const tableDescription = bill.isTakeout ? bill.tableNos[0] : bill.tableNos.length === 1 ? `${bill.tableNos[0]}번 테이블 식사` : `${bill.tableNos.join(", ")}번 테이블 식사`;
         requestPhase = "insert customer payment and ledger";
         const couponMemo = couponQuantity === null ? "" : ` · 정액쿠폰 ${couponQuantity}장`;
@@ -659,13 +686,12 @@ export async function POST(request: Request) {
       const checkoutIds = await activeCheckoutIds(tx, bill.items.map(item => item.orderItemId));
       const { paid, coupon } = bill.settlement;
       const deferCompletion = coupon.face > 0;
-      const couponCheckout = deferCompletion && bill.settlement.checkoutIds.length === 1 ? bill.settlement.checkoutIds[0] : undefined;
-      const previousCheckoutId = couponCheckout ?? checkout?.checkoutId;
+      const previousCheckoutId = bill.settlement.checkoutIds.length === 1 ? bill.settlement.checkoutIds[0] : checkout?.checkoutId;
       const checkoutPaid = previousCheckoutId ? won((await paymentState(tx, previousCheckoutId)).reduce((sum, row) => sum + row.appliedAmount, 0)) : 0;
       const total = bill.total; const remaining = billRemaining(bill);
       if (deferCompletion && bill.settlement.checkoutIds.length > 1)
         throw new CheckoutError("여러 판매 거래에 결제가 나뉘어 있습니다. 결제 내역을 확인한 뒤 정산해 주세요.");
-      if (deferCompletion && previousCheckoutId) await ensureCouponCheckoutScope(tx, previousCheckoutId, bill.sessionIds);
+      if (previousCheckoutId) await ensureCheckoutScope(tx, previousCheckoutId, bill.sessionIds);
       const customerId = body.customerId === undefined || body.customerId === null ? null : Number(body.customerId);
       if (customerId !== null) {
         if (!Number.isSafeInteger(customerId) || customerId <= 0) throw new CheckoutError("\uACE0\uAC1D \uC815\uBCF4\uB97C \uD655\uC778\uD574 \uC8FC\uC138\uC694.", 400);
@@ -712,16 +738,8 @@ export async function POST(request: Request) {
       if (!checkoutId) {
         const [created] = await tx.insert(checkouts).values({ subtotalAmount: decimal(bill.gross), discountAmount: decimal(bill.discount), totalAmount: decimal(total), paidAmount: "0.00", status: "OPEN", createdByStaffId: processedByStaffId }).$returningId();
         checkoutId = created.checkoutId;
-        if (bill.items.length) await tx.insert(checkoutItems).values(bill.items.map(item => ({ checkoutId: checkoutId!, orderItemId: item.orderItemId, qty: item.effectiveQty, unitPrice: item.checkoutUnitPrice, discountAmount: "0.00", amount: decimal(item.effectiveQty * Number(item.checkoutUnitPrice)) })));
-      } else {
-        // A new order can be added after a partial payment. Keep its receipt item
-        // linked to the existing checkout when the bill amount is updated below.
-        const linkedItems = await tx.select({ orderItemId: checkoutItems.orderItemId })
-          .from(checkoutItems).where(eq(checkoutItems.checkoutId, checkoutId)).for("update");
-        const linkedIds = new Set(linkedItems.map(item => item.orderItemId));
-        const addedItems = bill.items.filter(item => !linkedIds.has(item.orderItemId));
-        if (addedItems.length) await tx.insert(checkoutItems).values(addedItems.map(item => ({ checkoutId: checkoutId!, orderItemId: item.orderItemId, qty: item.effectiveQty, unitPrice: item.checkoutUnitPrice, discountAmount: "0.00", amount: decimal(item.effectiveQty * Number(item.checkoutUnitPrice)) })));
       }
+      await syncCheckoutItems(tx, checkoutId, bill);
       const change = !isOther && method.type === "CASH" && prepaidCredit === 0 ? Math.max(0, tendered - applied) : 0;
       const label = body.otherLabel === "식권" ? "식권" : undefined;
       const cardResult = !isOther && method.type === "CARD" ? await captureCardPayment() : null;
@@ -780,9 +798,14 @@ export async function POST(request: Request) {
   } catch (error) {
     if (error instanceof DailyOpeningRequiredError)
       return Response.json({ success: false, openingRequired: true, message: error.message }, { status: 428 });
+    const databaseCode = checkoutErrorCode(error);
+    if (requestPhase !== "refresh checkout snapshot after payment" && requestPhase !== "load payment history after payment" &&
+      (databaseCode === "ER_LOCK_DEADLOCK" || databaseCode === "ER_LOCK_WAIT_TIMEOUT")) {
+      return Response.json({ success: false, message: "다른 계산 또는 주문이 처리 중입니다. 최신 결제 정보를 확인해 주세요." }, { status: 409 });
+    }
     const knownError = error instanceof CheckoutError;
     const e = knownError ? error : new CheckoutError("결제를 처리할 수 없습니다.", 500);
-    const code = knownError ? "CHECKOUT_REJECTED" : checkoutErrorCode(error);
+    const code = knownError ? "CHECKOUT_REJECTED" : databaseCode;
     console.error("[POST /api/checkouts] request failed", { phase: requestPhase, code, status: e.status });
     const debugMessage = !knownError && process.env.NODE_ENV !== "production" ? code : undefined;
     return Response.json({ success: false, message: e.message, ...(debugMessage ? { debugPhase: requestPhase, debugMessage } : {}) }, { status: e.status });

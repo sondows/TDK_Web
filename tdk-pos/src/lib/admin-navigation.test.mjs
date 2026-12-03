@@ -7,6 +7,8 @@ const groupIds = items => items.filter(isNavigationGroup).map(item => item.id);
 test("OWNER navigation keeps every authorized management group", () => {
   const items = getAdminNavigationItems({ canAccessSecurity: true, canManageHosLayout: true, canManageMenu: true });
   assert.deepEqual(groupIds(items), ["sales", "menus", "qr-settings", "pos-settings", "kds-settings", "hos-settings", "tdktv", "printing", "security"]);
+  const hos = items.find(item => item.id === "hos-settings");
+  assert.deepEqual(hos.children.map(child => child.href), ["/tdkadm/hos/table-layout", "/tdkadm/hos/person-settings"]);
   assert.ok(items.find(item => item.id === "security").children.some(child => child.href === "/tdkadm/security/devices"));
   assert.ok(items.some(item => !isNavigationGroup(item) && item.href === "/tdkadm/business-hours"));
 });

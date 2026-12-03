@@ -66,7 +66,10 @@ export const adminNavigation: NavigationItem[] = [
     id: "hos-settings",
     label: "HOS",
     href: "/tdkadm/hos/table-layout",
-    children: [{ label: "테이블 배치", href: "/tdkadm/hos/table-layout" }],
+    children: [
+      { label: "테이블 배치", href: "/tdkadm/hos/table-layout" },
+      { label: "인원설정", href: "/tdkadm/hos/person-settings" },
+    ],
   },
   {
     id: "tdktv",

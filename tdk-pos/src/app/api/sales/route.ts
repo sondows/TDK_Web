@@ -29,6 +29,7 @@ import { isSaleLookupCode } from "@/lib/lookup-code";
 import { salePlaceLabel } from "@/lib/sale-place-label";
 import { hasApprovedCardPayment } from "@/lib/sales-types";
 import { isVisitCoupon, VISIT_COUPON_FINALIZED } from "@/lib/visit-coupon";
+import { readSessionPromotionSummary } from "@/lib/promotion-store";
 import type { SaleDetail, SaleDisplayStatus, SaleListItem } from "@/lib/sales-types";
 
 const finishedStatuses = new Set(["PAID", "CANCELLED", "REFUNDED"]);
@@ -440,7 +441,7 @@ async function loadSaleDetail(checkoutId: number): Promise<(SaleDetail & { coupo
     .where(eq(checkoutItems.checkoutId, checkoutId));
   const sessionIds = [...new Set(itemRows.map((item) => item.sessionId))];
   const itemIds = [...new Set(itemRows.map((item) => item.orderItemId))];
-  const [discountRows, paymentRows, cancellationRows] = await Promise.all([
+  const [discountRows, paymentRows, cancellationRows, promotionSummaries] = await Promise.all([
     sessionIds.length ? db.select({
       label: tableSessionDiscounts.label,
       amount: tableSessionDiscounts.discountAmount,
@@ -487,6 +488,7 @@ async function loadSaleDetail(checkoutId: number): Promise<(SaleDetail & { coupo
     }).from(orderItemCancellations)
       .innerJoin(orderItems, eq(orderItems.orderItemId, orderItemCancellations.orderItemId))
       .where(inArray(orderItemCancellations.orderItemId, itemIds)) : [],
+    Promise.all(sessionIds.map(sessionId => db.transaction(tx => readSessionPromotionSummary(tx, sessionId)))),
   ]);
   const ledgerRows = paymentRows.length ? await db.select({ paymentId: customerPrepaidLedger.paymentId, entryType: customerPrepaidLedger.entryType, amount: customerPrepaidLedger.amount })
     .from(customerPrepaidLedger).where(inArray(customerPrepaidLedger.paymentId, paymentRows.map(payment => payment.paymentId))) : [];
@@ -529,9 +531,14 @@ async function loadSaleDetail(checkoutId: number): Promise<(SaleDetail & { coupo
     items: itemRows.filter(item => !finalizedCouponIds.size || Number(item.amount) !== 0 ||
       (item.itemStatus !== "CANCELLED" && item.orderStatus !== "CANCELLED"))
       .sort((a, b) => a.checkoutItemId - b.checkoutItemId).map((item) => ({ orderItemId: item.orderItemId, menuId: item.menuId, itemName: item.itemName, unitPrice: won(item.unitPrice), originalUnitPrice: won(item.originalUnitPrice), qty: item.qty, amount: won(item.amount), itemType: item.itemType, printOnReceipt: item.printOnReceipt === 1 })),
-    discounts: discountRows
-      .filter(discount => !checkout.completedAt || discount.createdAt <= checkout.completedAt)
-      .map(discount => ({ label: discount.label, amount: won(discount.amount) })),
+    discounts: [
+      ...discountRows
+        .filter(discount => !checkout.completedAt || discount.createdAt <= checkout.completedAt)
+        .map(discount => ({ label: discount.label, amount: won(discount.amount) })),
+      ...promotionSummaries.flatMap(summary => summary.rules
+        .filter(rule => rule.discount > 0)
+        .map(rule => ({ label: rule.name, amount: won(rule.discount) }))),
+    ],
     payments: relevantPayments.map((payment) => ({
       paymentId: payment.paymentId,
       paymentMethodId: payment.paymentMethodId,

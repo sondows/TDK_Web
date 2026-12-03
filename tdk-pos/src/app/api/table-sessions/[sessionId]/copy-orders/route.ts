@@ -15,7 +15,7 @@ import { getCurrentStaff } from "@/lib/auth";
 import { getPosLoginMode } from "@/lib/pos-login-mode";
 import { DailyOpeningRequiredError, ensureDailyOpeningCash } from "@/lib/daily-opening-cash";
 import { syncRiceOrderItemStock } from "@/lib/rice-stock";
-import { createPartyGroup } from "@/lib/party-group-store";
+import { createPartyGroup, preparePartyMembershipChange } from "@/lib/party-group-store";
 import { lockOrderMenus, recordOrderPromotions } from "@/lib/promotion-store";
 
 const CENTS = BigInt(100);
@@ -117,6 +117,11 @@ export async function POST(request: Request, { params }: { params: Promise<{ ses
       sourceOptions.forEach(option => optionsByItem.set(option.orderItemId, [...(optionsByItem.get(option.orderItemId) ?? []), option]));
 
       let groupId = source.groupId;
+      const memberIds = groupId === null ? [sourceSessionId] : (await tx.select({ id: tableSessions.sessionId })
+        .from(tableSessions).where(and(eq(tableSessions.groupId, groupId), eq(tableSessions.status, "OPEN")))).map(row => row.id);
+      if (!await preparePartyMembershipChange(tx, memberIds)) {
+        throw new CopyValidationError("일행에 승인된 결제가 있습니다. 기존 결제를 취소한 뒤 주문을 복사해 주세요.");
+      }
       if (groupId === null) {
         groupId = await createPartyGroup(tx, currentStaff?.staffId ?? null);
         await tx.update(tableSessions).set({ groupId }).where(and(eq(tableSessions.sessionId, sourceSessionId), eq(tableSessions.status, "OPEN")));
@@ -198,6 +203,11 @@ export async function POST(request: Request, { params }: { params: Promise<{ ses
   } catch (error) {
     if (error instanceof DailyOpeningRequiredError) return Response.json({ success: false, openingRequired: true, message: error.message }, { status: 428 });
     if (error instanceof CopyValidationError) return Response.json({ success: false, message: error.message }, { status: error.status });
+    const failure = error as { code?: string; cause?: { code?: string } };
+    const code = failure.cause?.code ?? failure.code;
+    if (code === "ER_LOCK_DEADLOCK" || code === "ER_LOCK_WAIT_TIMEOUT") {
+      return Response.json({ success: false, message: "일행 또는 결제가 변경되었습니다. 다시 확인해 주세요." }, { status: 409 });
+    }
     console.error("order copy failed", error);
     return Response.json({ success: false, message: "주문 복사 처리에 실패했습니다." }, { status: 500 });
   }

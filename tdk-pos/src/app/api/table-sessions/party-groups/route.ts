@@ -3,7 +3,7 @@ import { and, eq, inArray } from "drizzle-orm";
 import { db } from "@/db";
 import { diningTables, tableSessions } from "@/db/schema";
 import { getCurrentStaff } from "@/lib/auth";
-import { createPartyGroup } from "@/lib/party-group-store";
+import { createPartyGroup, preparePartyMembershipChange } from "@/lib/party-group-store";
 import { getPosLoginMode } from "@/lib/pos-login-mode";
 
 export async function POST(request: Request) {
@@ -36,6 +36,9 @@ export async function POST(request: Request) {
         return { error: "기존 일행 테이블은 선택할 수 없습니다.", status: 409 as const };
       }
 
+      if (!await preparePartyMembershipChange(tx, sessions.map(session => session.sessionId))) {
+        return { error: "승인된 결제가 있습니다. 기존 결제를 취소한 뒤 일행을 지정해 주세요.", status: 409 as const };
+      }
       const groupId = await createPartyGroup(tx, currentStaff?.staffId ?? null);
       const updated = await tx.update(tableSessions)
         .set({ groupId })
@@ -43,11 +46,16 @@ export async function POST(request: Request) {
       if (updated[0].affectedRows !== sessions.length) throw new Error("OPEN_SESSION_CHANGED");
 
       return { groupId, tableNos: uniqueTableIds.map(tableId => tableNoById.get(tableId) ?? String(tableId)) };
-    });
+    }, { isolationLevel: "read committed" });
 
     if ("error" in result) return Response.json({ success: false, message: result.error }, { status: result.status });
     return Response.json({ success: true, ...result });
   } catch (error) {
+    const failure = error as { code?: string; cause?: { code?: string } };
+    const code = failure.cause?.code ?? failure.code;
+    if (code === "ER_LOCK_DEADLOCK" || code === "ER_LOCK_WAIT_TIMEOUT") {
+      return Response.json({ success: false, message: "일행 또는 결제가 변경되었습니다. 다시 확인해 주세요." }, { status: 409 });
+    }
     if (error instanceof Error && error.message === "OPEN_SESSION_CHANGED") {
       return Response.json({ success: false, message: "선택된 테이블의 이용 상태가 변경되었습니다. 다시 확인해 주세요." }, { status: 409 });
     }

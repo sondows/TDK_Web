@@ -3,7 +3,7 @@ import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { auditLogs, customers, diningTables, partyGroups, tableSessions } from "@/db/schema";
 import { getCurrentStaff } from "@/lib/auth";
-import { readPartyGroup } from "@/lib/party-group-store";
+import { preparePartyMembershipChange, readPartyGroup } from "@/lib/party-group-store";
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Context = { params: Promise<{ groupId: string }> };
@@ -28,7 +28,7 @@ async function loadParty(tx: Tx, groupId: number, lock: boolean) {
     .from(diningTables).where(and(inArray(diningTables.tableId, tableIds), eq(diningTables.isActive, 1))) : [];
   const activeTableIds = new Set(tables.map(table => table.tableId));
   const sessionIds = sessions.filter(session => session.tableId !== null && activeTableIds.has(session.tableId)).map(session => session.sessionId);
-  return { group, customerId: group?.customerId ?? null, sessionIds, tables, consistent };
+  return { group, customerId: group?.customerId ?? null, sessionIds, tables, consistent, sessions };
 }
 
 async function recordChange(tx: Tx, staffId: number, groupId: number, previousCustomerId: number | null, customerId: number | null, reason: "SELECTION" | "PARTY_RELEASE") {
@@ -62,6 +62,9 @@ async function manage(request: Request, { params }: Context) {
       if (!party.consistent || party.group.status !== "ACTIVE" || party.sessionIds.length < 2) return changed();
 
       if (action === "DELETE") {
+        if (!await preparePartyMembershipChange(tx, party.sessions.map(session => session.sessionId))) {
+          return failure("일행에 승인된 결제가 있습니다. 기존 결제를 취소한 뒤 일행을 해제해 주세요.", 409);
+        }
         await tx.update(tableSessions).set({ groupId: null })
           .where(and(eq(tableSessions.groupId, groupId), eq(tableSessions.status, "OPEN")));
         await tx.update(partyGroups).set({ status: "RELEASED", releasedAt: sql`CURRENT_TIMESTAMP`,

@@ -1,8 +1,8 @@
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, like, sql } from "drizzle-orm";
 import type { RowDataPacket } from "mysql2";
 import { redirect } from "next/navigation";
 import { db, pool } from "@/db";
-import { customers, diningTables, discountRules, inventoryItems, modifierGroups, modifierOptions, orderItemCancellations, orderItemOptions, orderItems, orders, systemSettings, tableSessionDiscounts, tableSessionMerges, tableSessions } from "@/db/schema";
+import { customers, diningTables, discountRules, inventoryItems, modifierGroups, modifierOptions, orderItemCancellations, orderItemOptions, orderItems, orders, promotionEvents, systemSettings, tableSessionDiscounts, tableSessionMerges, tableSessions } from "@/db/schema";
 import { getCurrentStaff } from "@/lib/auth";
 import { maskEmployeeLoginId } from "@/lib/employee-login-id";
 import PosShell from "./PosShell";
@@ -14,6 +14,7 @@ import { toQrLanguageDisplayCode } from "@/lib/qr-language-code";
 import { loadPosMenuCatalog } from "@/lib/pos-menu-catalog";
 import { isQrMenuAddonGroupName } from "@/lib/qr-menu-addon-model";
 import { loadQrOrderNotificationCursor, loadQrTableIndicators } from "@/lib/qr-table-indicators";
+import { readSessionPromotionSummary } from "@/lib/promotion-store";
 
 type QrOrderLocaleRow = RowDataPacket & { sessionId: number; languageCode: string | null };
 
@@ -108,6 +109,12 @@ export default async function PosPage() {
   });
   const discountBySessionId = new Map<number, number>();
   discounts.forEach(discount => discountBySessionId.set(discount.sessionId, (discountBySessionId.get(discount.sessionId) ?? 0) + Number(discount.discountAmount)));
+  const promotionSessionRows = sessionIds.length ? await db.selectDistinct({ sessionId: promotionEvents.sessionId })
+    .from(promotionEvents).where(and(inArray(promotionEvents.sessionId, sessionIds), like(promotionEvents.requestKey, "promo:order:%"))) : [];
+  const promotionSummaries = await Promise.all(promotionSessionRows.map(({ sessionId }) =>
+    db.transaction(tx => readSessionPromotionSummary(tx, sessionId))));
+  promotionSummaries.forEach(summary => discountBySessionId.set(summary.sessionId,
+    (discountBySessionId.get(summary.sessionId) ?? 0) + summary.discount));
   const balances = new Map(sessionIds.map(sessionId =>
     [sessionId, Math.max(0, Math.floor((amountDueBySession.get(sessionId) ?? 0) - (discountBySessionId.get(sessionId) ?? 0)))]));
   const { paidBySession: prepaidBySessionId } = await readVisitSettlement(db, balances);

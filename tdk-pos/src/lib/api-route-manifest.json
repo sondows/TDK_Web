@@ -391,6 +391,13 @@
                     ]
     },
     {
+        "path":  "/api/admin-center/hos/person-settings",
+        "methods":  [
+                        "GET",
+                        "PUT"
+                    ]
+    },
+    {
         "path":  "/api/admin-center/login",
         "methods":  [
                         "POST"
@@ -579,6 +586,12 @@
     },
     {
         "path":  "/api/hos/menu-catalog",
+        "methods":  [
+                        "GET"
+                    ]
+    },
+    {
+        "path":  "/api/hos/person-settings",
         "methods":  [
                         "GET"
                     ]

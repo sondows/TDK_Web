@@ -862,8 +862,10 @@ try {
     }
     for (const visit of visits) {
       const bySession = `SELECT DISTINCT ci.checkout_id FROM checkout_items ci JOIN order_items oi USING (order_item_id)
-        JOIN orders o USING (order_id) WHERE o.session_id=?`;
-      const checkouts = await run(bySession, [visit.sessionId]);
+        JOIN orders o USING (order_id) WHERE o.session_id=?
+        UNION SELECT p.checkout_id FROM payments p JOIN payment_session_allocations a USING (payment_id)
+        WHERE a.session_id=?`;
+      const checkouts = await run(bySession, [visit.sessionId, visit.sessionId]);
       for (const { checkout_id: id } of checkouts) {
         const paymentIds = "SELECT payment_id FROM payments WHERE checkout_id=?";
         await run("DELETE FROM audit_logs WHERE entity_id=? AND entity_type='GENERAL_RECEIPT'", [id]);

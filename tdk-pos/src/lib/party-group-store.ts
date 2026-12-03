@@ -1,7 +1,7 @@
-import { sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import type { ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import type { db } from "@/db";
-import { partyGroups } from "@/db/schema";
+import { checkoutItems, checkouts, orderItems, orders, partyGroups, paymentSessionAllocations, payments } from "@/db/schema";
 
 type Executor = Pick<typeof db, "execute">;
 type PartyGroupRow = RowDataPacket & {
@@ -30,4 +30,31 @@ export async function createPartyGroup(executor: Executor, staffId: number | nul
     INSERT INTO ${partyGroups} (status, created_by_staff_id) VALUES ('ACTIVE', ${staffId})
   `);
   return Number(result.insertId);
+}
+
+type PartyTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+// Call while holding the affected visit locks. Checkout uses the same locks before collecting payment.
+export async function preparePartyMembershipChange(tx: PartyTx, sessionIds: number[]) {
+  if (!sessionIds.length) return true;
+  const allocated = await tx.select({ id: payments.paymentId }).from(paymentSessionAllocations)
+    .innerJoin(payments, eq(payments.paymentId, paymentSessionAllocations.paymentId))
+    .where(and(inArray(paymentSessionAllocations.sessionId, sessionIds), eq(payments.status, "APPROVED"))).limit(1);
+  if (allocated.length) return false;
+
+  const linked = await tx.selectDistinct({ id: checkouts.checkoutId }).from(orders)
+    .innerJoin(orderItems, eq(orderItems.orderId, orders.orderId))
+    .innerJoin(checkoutItems, eq(checkoutItems.orderItemId, orderItems.orderItemId))
+    .innerJoin(checkouts, eq(checkouts.checkoutId, checkoutItems.checkoutId))
+    .where(and(inArray(orders.sessionId, sessionIds), inArray(checkouts.status, ["OPEN", "PARTIALLY_PAID", "PAID"])));
+  if (!linked.length) return true;
+  const ids = linked.map(row => row.id);
+  const approved = await tx.select({ id: payments.paymentId }).from(payments)
+    .where(and(inArray(payments.checkoutId, ids), eq(payments.status, "APPROVED"))).limit(1);
+  if (approved.length) return false;
+
+  // Keep cancelled tender and line history, but prevent the old checkout from being reused with a new scope.
+  await tx.update(checkouts).set({ status: "CANCELLED" })
+    .where(and(inArray(checkouts.checkoutId, ids), eq(checkouts.status, "OPEN"), eq(checkouts.paidAmount, "0.00")));
+  return true;
 }

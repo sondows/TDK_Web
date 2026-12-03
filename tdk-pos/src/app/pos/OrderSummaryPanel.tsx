@@ -8,6 +8,7 @@ import PinInput from "@/components/PinInput";
 import { formatMoney } from "@/lib/format-money";
 import { salePlaceLabel } from "@/lib/sale-place-label";
 import type { TableFinancials } from "@/lib/table-session-financials";
+import { posPromotionDiscountLabels } from "@/lib/pos-promotion-discount-labels";
 import { buildPartyOrderRows, type SummaryRow } from "@/lib/pos-order-summary-rows";
 import { buildOrderSummaryRows } from "@/lib/pos-order-summary-rows";
 import { getMenuChoice, type MenuChoiceModifier } from "@/lib/menu-choice-selection";
@@ -248,6 +249,33 @@ export default function OrderSummaryPanel({
     return () => controller.abort();
   }, [promotionSessionId, promotionOrderVersion, selectionVersion]);
   const currentPromotion = promotion?.sessionId === promotionSessionId ? promotion : null;
+  const currentPromotionLabels = posPromotionDiscountLabels(currentPromotion?.rules ?? []);
+  const partyPromotionOrderVersion = orderDetails.filter(order => party?.sessionIds.includes(order.sessionId))
+    .flatMap(order => order.items.map(item => [order.orderId, item.orderItemId, item.effectiveQty])).join("|");
+  const [partyPromotionState, setPartyPromotionState] = useState<{ key: string; labels: string[] }>({ key: "", labels: [] });
+  const partyPromotionSessionIds = party?.sessionIds ?? [];
+  const partyPromotionSessionKey = partyPromotionSessionIds.join(",");
+  useEffect(() => {
+    if (!partyPromotionSessionKey) return;
+    const controller = new AbortController();
+    const sessionIds = partyPromotionSessionKey.split(",").map(Number);
+    void Promise.all(sessionIds.map(async sessionId => {
+      const response = await fetch(`/api/table-sessions/${sessionId}/orders`, {
+        cache: "no-store", signal: controller.signal,
+      });
+      const data = await readJsonResponse(response, response.url, "일행 행사 조회") as { promotion?: PromotionSummary };
+      return response.ok && data.promotion?.sessionId === sessionId ? data.promotion.rules : [];
+    })).then(ruleGroups => {
+      if (!controller.signal.aborted) setPartyPromotionState({
+        key: partyPromotionSessionKey,
+        labels: posPromotionDiscountLabels(ruleGroups.flat()),
+      });
+    }).catch(() => {
+      if (!controller.signal.aborted) setPartyPromotionState({ key: partyPromotionSessionKey, labels: [] });
+    });
+    return () => controller.abort();
+  }, [partyPromotionSessionKey, partyPromotionOrderVersion, selectionVersion]);
+  const partyPromotionLabels = partyPromotionState.key === partyPromotionSessionKey ? partyPromotionState.labels : [];
   const [spicyOverrides, setSpicyOverrides] = useState<Record<number, SpicyOverride>>({});
   const [spicyEdit, setSpicyEdit] = useState<{
     sourceOrderItemId: number; sessionId: number; selectionKey: string; title: string;
@@ -713,7 +741,7 @@ export default function OrderSummaryPanel({
   const billingDiscountTotal = billingDiscounts.reduce(
     (sum, discount) => sum + Math.max(0, Number(discount.discountAmount) || 0),
     0,
-  );
+  ) + Math.max(0, currentPromotion?.discount ?? 0);
   const hasBillingDiscount = billingDiscountTotal > 0;
   const prepaidAmount = selected?.prepaidAmount ?? 0;
   const receivableAmount = Math.max(
@@ -766,7 +794,10 @@ export default function OrderSummaryPanel({
         </div>
         <div className={`mt-3 space-y-1 border-t pt-3 text-sm ${viewTab === "detail" ? detailOrangeTheme.border : "border-violet-100"}`}>
           <div className="flex justify-between"><span>일행 주문금액</span><b>{money(partyGross)}</b></div>
-          {partyDiscountTotal > 0 && <div className="flex justify-between"><span>할인금액</span><b className="text-red-600">- {money(partyDiscountTotal)}</b></div>}
+          {partyDiscountTotal > 0 && <div>
+            <div className="flex justify-between"><span>할인금액</span><b className="text-red-600">- {money(partyDiscountTotal)}</b></div>
+            {partyPromotionLabels.map(label => <p className="pl-3 text-xs font-normal text-slate-500" data-pos-promotion-detail key={label}>└ {label}</p>)}
+          </div>}
           {partyPrepaidTotal > 0 && <div className="flex justify-between"><span>선불금액</span><b className="text-blue-600">- {money(partyPrepaidTotal)}</b></div>}
         </div>
         <div className={`mt-2 flex justify-between border-t pt-3 text-base font-extrabold ${viewTab === "detail" ? detailOrangeTheme.border : "border-violet-200"}`}>
@@ -797,19 +828,15 @@ export default function OrderSummaryPanel({
             <span>주문금액</span>
             <b>{money(billingGrossTotal)}</b>
           </div>
-          <div className="mt-2 flex justify-between text-sm text-slate-900">
-            <span>할인금액</span>
-            <b className="text-red-600">- {money(billingDiscountTotal)}</b>
+          <div className="mt-2 text-sm text-slate-900">
+            <div className="flex justify-between">
+              <span>할인금액</span>
+              <b className="text-red-600">- {money(billingDiscountTotal)}</b>
+            </div>
+            {currentPromotionLabels.map(label => <p className="pl-3 text-xs font-normal text-slate-500" data-pos-promotion-detail key={label}>└ {label}</p>)}
           </div>
         </>}
         {hasBillingDiscount && prepaidRow}
-        {currentPromotion && (currentPromotion.discount > 0 || currentPromotion.adjustmentDelta < 0) &&
-          <div data-pos-promotion-summary className="mt-3 space-y-1 rounded-lg bg-amber-50 p-2 text-xs font-semibold text-amber-950">
-            <p>할인 미반영 — 결제 연동 전</p>
-            <p>정상 주문금액 {money(currentPromotion.gross)}</p>
-            <p>예상 행사 할인 -{money(currentPromotion.discount)}</p>
-            <p>행사 적용 예상액 {money(currentPromotion.expectedAmount)}</p>
-          </div>}
         <div className={`mt-3 flex justify-between border-t ${viewTab === "summary" ? "border-blue-200" : detailOrangeTheme.border} pt-3 text-base font-bold text-slate-900`}>
           <span>받을금액</span>
           <b className="text-lg font-extrabold text-blue-700">{money(receivableAmount)}</b>

@@ -13,7 +13,7 @@ async function waitFor(check, description) {
   throw new Error(`Chrome timed out: ${description}`);
 }
 
-export async function withPromotionChrome({ base, cookie }, verify) {
+export async function withPromotionChrome({ base, cookie, viewport }, verify) {
   const chrome = process.env.CHROME_PATH ?? "C:/Program Files/Google/Chrome/Application/chrome.exe";
   const profileRoot = resolve(".codex-backups");
   const profile = await mkdtemp(join(profileRoot, "promotion-chrome-"));
@@ -81,14 +81,16 @@ export async function withPromotionChrome({ base, cookie }, verify) {
     })()`), true);
     await send("Runtime.enable");
     await send("Network.enable");
+    if (viewport) await send("Emulation.setDeviceMetricsOverride", viewport);
     const cookies = cookie.split("; ").map(pair => {
       const [name, value] = pair.split("=");
       return { url: base.origin, name, value, httpOnly: true };
     });
     await send("Network.setCookies", { cookies });
     const navigate = path => send("Page.navigate", { url: new URL(path, base).href });
+    const setViewport = viewport => send("Emulation.setDeviceMetricsOverride", viewport);
     const wait = (expression, label) => waitFor(() => evaluate(expression), label);
-    await verify({ navigate, evaluate, wait, button, click });
+    await verify({ navigate, evaluate, wait, button, click, setViewport });
   } catch (error) {
     const state = await send?.("Runtime.evaluate", { returnByValue: true, expression: `({
       path: location.pathname, ready: document.readyState,
