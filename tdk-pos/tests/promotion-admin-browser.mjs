@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -90,7 +90,11 @@ export async function withPromotionChrome({ base, cookie, viewport }, verify) {
     const navigate = path => send("Page.navigate", { url: new URL(path, base).href });
     const setViewport = viewport => send("Emulation.setDeviceMetricsOverride", viewport);
     const wait = (expression, label) => waitFor(() => evaluate(expression), label);
-    await verify({ navigate, evaluate, wait, button, click, setViewport });
+    const screenshot = async path => {
+      const { data } = await send("Page.captureScreenshot", { format: "png" });
+      await writeFile(path, Buffer.from(data, "base64"));
+    };
+    await verify({ navigate, evaluate, wait, button, click, setViewport, screenshot });
   } catch (error) {
     const state = await send?.("Runtime.evaluate", { returnByValue: true, expression: `({
       path: location.pathname, ready: document.readyState,

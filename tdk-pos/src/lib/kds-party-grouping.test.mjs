@@ -1,11 +1,63 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { activeKdsTableTasks, attachKdsOrderBundleAddons, buildKdsOrderBundleKeys, buildKdsTableOrderBundleKeys, completeKdsTableOrder, countKdsTablesByStatus, groupKdsKitchenTasks, groupKdsPotDisplayRows, groupKdsTasksByParty, moveKdsPartyTable, moveKdsTableGroup, moveKdsTableToBoundary, oldestKdsTableOrderedAtMs, partyHasActiveTask, preparingKdsPartyCards, reorderKdsPartyTableToTarget, reorderKdsTableGroupToTarget, reorderKdsTableIds, sortKdsPartyCardsByLatestOrder, sortKdsPartyMembers, sortKdsTableGroups, sortKdsTableIdsByReceivedOrder } from "./kds-party-grouping.ts";
-import { DEFAULT_KDS_ORDER_BUNDLE_SETTINGS, formatKdsTaskDisplay, isKdsOrderBundleSettings, matchesKdsTableStartBatch, transitionKdsLinkedAddonState } from "./kds-model.ts";
+import { activeKdsTableTasks, attachKdsOrderBundleAddons, buildKdsOrderBundleKeys, buildKdsTableOrderBundleKeys, completeKdsTableOrder, countKdsVisibleTables, groupKdsKitchenTasks, groupKdsPotDisplayRows, groupKdsTasksByParty, moveKdsPartyTable, moveKdsTableGroup, moveKdsTableToBoundary, oldestKdsTableOrderedAtMs, partyHasActiveTask, preparingKdsPartyCards, reorderKdsPartyTableToTarget, reorderKdsTableGroupToTarget, reorderKdsTableIds, sortKdsPartyCardsByLatestOrder, sortKdsPartyMembers, sortKdsTableGroups, sortKdsTableIdsByReceivedOrder } from "./kds-party-grouping.ts";
+import { DEFAULT_KDS_ORDER_BUNDLE_SETTINGS, formatKdsTaskDisplay, isKdsOrderBundleSettings, kdsCookOptionSignature, matchesKdsTableStartBatch, transitionKdsLinkedAddonState } from "./kds-model.ts";
+import { buildKdsCookingWindowKeys, selectKdsCookingUnit } from "./kds-party-grouping.ts";
+
+test("one-pot candidates preserve task identity and exclude other visits, windows and ordinary dishes", () => {
+  const base = { tableId: 9, sessionId: 100, cookingWindowKey: "window-a", cancelled: false };
+  const pot = (taskId, extra = {}) => ({ ...base, taskId, kind: "POT", items: [{ kind: "POT", kdsKind: "POT" }], ...extra });
+  const addon = (taskId, extra = {}) => ({ ...base, taskId, kind: "SOLO", items: [{ kind: "SOLO", kdsKind: "ADDON" }], ...extra });
+  const tasks = [pot(1), pot(2), addon(3), pot(4, { cookingWindowKey: "window-b" }),
+    addon(5, { sessionId: 101 }), addon(6, { tableId: 10 }), addon(7, { cancelled: true }),
+    { ...addon(8), items: [{ kind: "SOLO", kdsKind: "SOLO" }] }];
+  assert.deepEqual(selectKdsCookingUnit(tasks, 1).map(task => task.taskId), [1, 2, 3]);
+  assert.deepEqual(selectKdsCookingUnit(tasks, 3), []);
+  assert.deepEqual(selectKdsCookingUnit([{ ...pot(1), cookingWindowKey: null }], 1), []);
+});
+
+test("cooking windows use a fixed session-scoped anchor and retain the inclusive boundary", () => {
+  const make = (taskId, sessionId, orderId, time, tableId = 8) => ({
+    taskId, sessionId, orderId, tableId, orderedAtMs: time, confirmedAtMs: time,
+    groupId: null, sessionKind: "DINE_IN",
+  });
+  const tasks = [make(1, 10, 101, 1_000), make(2, 10, 102, 91_000),
+    make(3, 10, 103, 181_000), make(4, 10, 104, 181_001),
+    make(5, 11, 105, 2_000), make(6, 10, 106, 2_000, 9)];
+  const keys = buildKdsCookingWindowKeys(tasks, 180_000);
+  assert.equal(keys.get("8:10:101"), keys.get("8:10:102"));
+  assert.equal(keys.get("8:10:101"), keys.get("8:10:103"));
+  assert.notEqual(keys.get("8:10:101"), keys.get("8:10:104"));
+  assert.notEqual(keys.get("8:10:101"), keys.get("8:11:105"));
+  assert.notEqual(keys.get("8:10:101"), keys.get("9:10:106"));
+  assert.equal(buildKdsCookingWindowKeys(tasks, 0).size, 0);
+  assert.equal(buildKdsCookingWindowKeys([{ ...tasks[0], sessionId: null }], 180_000).size, 0);
+});
 
 const task = (taskId, sessionId, groupId, status = "WAITING", sessionKind = "DINE_IN") =>
   ({ taskId, orderId: sessionId, orderedAtMs: 1_000, completedAtMs: status === "DONE" ? 2_000 : null,
     sessionId, groupId, sessionKind, status, cancelled: false });
+
+test("shared cook option signatures preserve whitespace, deduplication and default Unicode sort", () => {
+  for (const [names, expected] of [
+    [[], ""], [["맵게"], "맵게"], [["맵게", "맵게"], "맵게"],
+    [[" 맵게 ", "덜맵게"], "덜맵게|맵게"], [["덜맵게", "맵게"], "덜맵게|맵게"],
+    [["", "맵게"], "맵게"], [[" ", "맵게"], "맵게"],
+    [["대파추가", "두부추가"], "대파추가|두부추가"], [["두부추가", "대파추가"], "대파추가|두부추가"],
+    [["a", "A", "a"], "A|a"], [["!", "|", "a|b"], "!|a|b||"], [["é", "e", "한글"], "e|é|한글"],
+  ]) {
+    const options = names.map(name => ({ name, qty: 99 })), before = structuredClone(options);
+    assert.equal(kdsCookOptionSignature(options), expected);
+    assert.deepEqual(options, before);
+  }
+});
+
+test("shared cook option signature keeps invalid input rejection instead of adding silent fallbacks", () => {
+  for (const options of [null, undefined, [null], [undefined], [{}], [{ name: null }], [{ name: undefined }], [{ name: 1 }], ["맵게"]]) {
+    assert.throws(() => kdsCookOptionSignature(options), TypeError);
+  }
+  assert.equal(kdsCookOptionSignature(new Array(3)), "");
+});
 
 test("same-order compatible stews share one row without crossing order boundaries", () => {
   const pot = (taskId, name, status = "WAITING", sessionKind = "DINE_IN") => ({
@@ -271,36 +323,64 @@ test("preparing table age follows the oldest unfinished order after additional o
   assert.equal(oldestKdsTableOrderedAtMs(tasks, false), 1_000);
 });
 
-test("both tabs share tables while counts reflect distinct unfinished and finished tables", () => {
+test("tab counts include every displayed context table and drop preparing only when the party is done", () => {
   const pending = task(1, 30, 7);
   const finished = task(2, 30, 7, "DONE");
   const otherTable = task(3, 50, 7, "DONE");
   const cards = groupKdsTasksByParty([pending, finished, otherTable]);
   assert.equal(cards.length, 1);
   assert.deepEqual(cards[0].tables.map(table => table.tasks.map(item => item.taskId)), [[1, 2], [3]]);
-  assert.equal(countKdsTablesByStatus(cards, "preparing"), 1);
-  assert.equal(countKdsTablesByStatus(cards, "completed"), 2);
+  assert.equal(countKdsVisibleTables(preparingKdsPartyCards(cards)), 2);
+  assert.equal(countKdsVisibleTables(cards), 2);
   pending.status = "DONE";
-  assert.equal(countKdsTablesByStatus(cards, "preparing"), 0);
-  assert.equal(countKdsTablesByStatus(cards, "completed"), 2);
+  assert.equal(countKdsVisibleTables(preparingKdsPartyCards(cards)), 0);
+  assert.equal(countKdsVisibleTables(cards), 2);
   const additionalOrder = task(4, 30, 7);
   cards[0].tables[0].tasks.push(additionalOrder);
-  assert.equal(countKdsTablesByStatus(cards, "preparing"), 1);
-  assert.equal(countKdsTablesByStatus(cards, "completed"), 2);
+  assert.equal(countKdsVisibleTables(preparingKdsPartyCards(cards)), 2);
+  assert.equal(countKdsVisibleTables(cards), 2);
 });
 
-test("a cooking completion request counts as unfinished until server confirmation", () => {
+test("a pending completion stays in preparing and store until confirmation then only store", () => {
   const current = task(5, 90, null, "WAITING");
   const cards = groupKdsTasksByParty([current]);
-  assert.equal(countKdsTablesByStatus(cards, "preparing"), 1);
-  assert.equal(countKdsTablesByStatus(cards, "completed"), 0);
+  assert.equal(countKdsVisibleTables(preparingKdsPartyCards(cards)), 1);
+  assert.equal(countKdsVisibleTables(cards), 1);
   current.status = "COOKING";
   current.completionRequestedAtMs = 123_000;
-  assert.equal(countKdsTablesByStatus(cards, "preparing"), 1);
-  assert.equal(countKdsTablesByStatus(cards, "completed"), 0);
+  assert.equal(countKdsVisibleTables(preparingKdsPartyCards(cards)), 1);
+  assert.equal(countKdsVisibleTables(cards), 1);
   current.status = "DONE";
-  assert.equal(countKdsTablesByStatus(cards, "preparing"), 0);
-  assert.equal(countKdsTablesByStatus(cards, "completed"), 1);
+  assert.equal(countKdsVisibleTables(preparingKdsPartyCards(cards)), 0);
+  assert.equal(countKdsVisibleTables(cards), 1);
+});
+
+test("tables 1/5/9 with cooking/waiting/done match kitchen 2 and store 3", () => {
+  const tasks = [
+    { ...task(1, 10, null, "COOKING"), tableId: 1 }, { ...task(2, 10, null), tableId: 1 },
+    { ...task(3, 50, null, "DONE"), tableId: 5 }, { ...task(4, 50, null, "COOKING"), tableId: 5 },
+    { ...task(5, 90, null, "DONE"), tableId: 9 }, { ...task(6, 90, null, "DONE"), tableId: 9 },
+  ];
+  const before = structuredClone(tasks), cards = groupKdsKitchenTasks(tasks);
+  assert.equal(countKdsVisibleTables(preparingKdsPartyCards(cards)), 2);
+  assert.equal(countKdsVisibleTables(sortKdsPartyCardsByLatestOrder(cards)), 3);
+  assert.deepEqual(tasks, before);
+});
+
+test("multiple menus and open visits count a physical table once without colliding with takeout sessions", () => {
+  const tasks = [task(1, 10, null), task(2, 10, null), task(3, 20, null, "DONE")].map(item => ({ ...item, tableId: 1 }));
+  tasks.push({ ...task(4, 1, null, "WAITING", "TAKEOUT_PHONE"), tableId: null });
+  assert.equal(countKdsVisibleTables(groupKdsKitchenTasks(tasks)), 2);
+  assert.equal(countKdsVisibleTables(preparingKdsPartyCards(groupKdsKitchenTasks(tasks))), 2);
+});
+
+test("hidden subordinate rows do not add tables while visible cancellation context still counts", () => {
+  const cards = groupKdsKitchenTasks([
+    { ...task(1, 10, null), tableId: 1, displayOnlyAsAddon: true },
+    { ...task(2, 20, null, "DONE"), tableId: 2, cancelled: true },
+  ]);
+  assert.equal(countKdsVisibleTables(cards), 1);
+  assert.equal(countKdsVisibleTables(preparingKdsPartyCards(cards)), 1);
 });
 
 test("preparing keeps completed context while current-session work remains", () => {
@@ -507,7 +587,7 @@ test("a separately confirmed addon in the same table bundle is display-only unde
     confirmedAtMs: 1_000, completedAtMs: null, kind: "POT", compatibilityKey: "STEW", startedAtMs: null,
     completionRequestScope: null, completionRequestId: null, completionRequestedAtMs: null,
     items: [{ itemId: 1, name: "김치찌개", qty: 1, kind: "POT", kdsKind: "POT", kdsGroupKey: "STEW", completionTimer: false, note: null, options: [] }] };
-  const addon = { ...task(2, 102, 88), taskId: 2, orderId: 502, tableId: 8, orderBundleKey: "party:88",
+  const addon = { ...task(2, 101, 88), taskId: 2, orderId: 502, tableId: 8, orderBundleKey: "party:88",
     confirmedAtMs: 60_000, completedAtMs: null, kind: "SOLO", compatibilityKey: "MENU:old", startedAtMs: null,
     completionRequestScope: null, completionRequestId: null, completionRequestedAtMs: null,
     items: [{ itemId: 2, name: "꽁치추가", qty: 1, kind: "SOLO", kdsKind: "ADDON", kdsGroupKey: "STEW", completionTimer: false, note: null, options: [] }] };
@@ -522,7 +602,7 @@ test("a separately confirmed addon in the same table bundle is display-only unde
   assert.equal(preparingKdsPartyCards(groupKdsTasksByParty(linked)).length, 0);
 });
 
-test("cross-session bundle renders one pot control and keeps both task states in lockstep", () => {
+test("same-session bundle renders one pot control and keeps both task states in lockstep", () => {
   const make = ({ taskId, orderId, sessionId, at, kind, status = "WAITING", changedAtMs = null }) => ({
     ...task(taskId, sessionId, null, status), taskId, orderId, tableId: 2, orderedAtMs: at, confirmedAtMs: at,
     completedAtMs: status === "DONE" ? changedAtMs : null, kind,
@@ -534,7 +614,15 @@ test("cross-session bundle renders one pot control and keeps both task states in
       kdsGroupKey: "STEW", completionTimer: false, note: null, options: [] }],
   });
   const pot = make({ taskId: 21, orderId: 201, sessionId: 20, at: 1_000, kind: "POT" });
-  const addon = make({ taskId: 22, orderId: 202, sessionId: 21, at: 60_000, kind: "SOLO" });
+  const addon = make({ taskId: 22, orderId: 202, sessionId: 20, at: 60_000, kind: "SOLO" });
+  for (const sessionId of [21, undefined, null, 0]) {
+    const separate = attachKdsOrderBundleAddons([pot, { ...addon, sessionId }], 180_000);
+    assert.equal(separate[1].displayOnlyAsAddon, false);
+    assert.deepEqual(separate[0].displayAddonTaskIds, []);
+    assert.equal(separate[1].status, "WAITING");
+  }
+  const crossSessionPot = { ...pot, sessionId: undefined };
+  assert.equal(attachKdsOrderBundleAddons([crossSessionPot, addon], 180_000)[1].displayOnlyAsAddon, false);
   const linked = attachKdsOrderBundleAddons([pot, addon], 180_000);
   const cards = preparingKdsPartyCards(groupKdsTasksByParty(linked, 180_000));
   const renderedTables = cards.flatMap(card => card.tables.filter(table => table.tasks.some(item => !item.displayOnlyAsAddon)));
@@ -589,7 +677,7 @@ test("stew addon matching uses the fixed table-time bundle, not party-promoted c
       kdsGroupKey: "STEW", completionTimer: false, note: null, options: [] }],
   });
   const pot = make({ taskId: 1, orderId: 501, sessionId: 100, groupId: 71, at: 1_000, kind: "POT", status: "COOKING" });
-  const addon = make({ taskId: 2, orderId: 502, sessionId: 101, groupId: 72, at: 60_000, kind: "SOLO" });
+  const addon = make({ taskId: 2, orderId: 502, sessionId: 100, groupId: 72, at: 60_000, kind: "SOLO" });
   const timeKeys = buildKdsTableOrderBundleKeys([pot, addon], 180_000);
   assert.equal(timeKeys.get("10:501"), timeKeys.get("10:502"));
   const linked = attachKdsOrderBundleAddons([pot, addon], 180_000);
@@ -612,7 +700,7 @@ test("order bundle settings default to OFF with a three-minute value and validat
   assert.equal(isKdsOrderBundleSettings({ enabled: "ON", minutes: 3 }), false);
 });
 
-test("linked cross-session addon follows start, undo, and completion without replacing its own history", () => {
+test("linked addon follows start, undo, and completion without replacing its own history", () => {
   const waiting = { status: "WAITING", cookingGroupId: null, cookingStartedAtMs: null,
     cookingCompletedAtMs: null, previousState: null, changedAtMs: 100 };
   const started = transitionKdsLinkedAddonState(waiting, "START", 200);
@@ -639,7 +727,7 @@ test("linked cross-session addon follows start, undo, and completion without rep
 
 test("a separately completed add-on remains hidden under its completed pot only when completion follows arrival", () => {
   const make = (taskId, orderId, confirmedAtMs, kind, status, completedAtMs) => ({
-    ...task(taskId, orderId, null, status), taskId, orderId, tableId: 10,
+    ...task(taskId, 100, null, status), taskId, orderId, tableId: 10,
     orderedAtMs: confirmedAtMs, confirmedAtMs, completedAtMs,
     kind, compatibilityKey: kind === "POT" ? "STEW" : "MENU:old", startedAtMs: confirmedAtMs,
     orderBundleKey: "table:10:bundle:100",

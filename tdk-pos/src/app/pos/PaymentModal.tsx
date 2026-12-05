@@ -2,7 +2,6 @@
 
 import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import NumericInputKeypad from "@/components/NumericInputKeypad";
-import { useHorizontalScroll } from "@/hooks/useHorizontalScroll";
 import { formatMoney } from "@/lib/format-money";
 import { createRequestId } from "@/lib/request-id";
 import { openCashDrawer } from "@/lib/cash-drawer";
@@ -89,6 +88,8 @@ const paymentInfoAmountStyle = "text-[20px] font-bold";
 const paymentInfoSmallLabelStyle = "text-[20px] font-normal";
 const paymentInfoSmallAmountStyle = "text-[20px] font-bold";
 const paymentInfoRowStyle = "flex justify-between leading-7";
+// Order tabs measure 33px: 15px line height + 16px vertical padding + 2px border.
+const paymentUtilityButtonStyle = "h-[33px] min-w-0 touch-manipulation whitespace-nowrap rounded-md border border-slate-300 bg-white px-2 py-0 text-[14px] font-medium text-slate-700 shadow-sm transition-colors enabled:hover:bg-slate-100 enabled:active:bg-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-50 disabled:text-slate-400 disabled:shadow-none";
 const paymentFooterButtonStyle = "min-h-[72px] w-full rounded-lg border border-slate-300 bg-white text-lg font-bold text-slate-900 transition-colors hover:bg-slate-50 active:bg-slate-100 disabled:opacity-40";
 export default function PaymentModal({
   tableId,
@@ -164,7 +165,6 @@ export default function PaymentModal({
   const [overpaymentPrompt, setOverpaymentPrompt] = useState<OverpaymentPrompt | null>(null);
   const [cardErrorDialog, setCardErrorDialog] = useState<{ message: string; resetInputOnClose?: boolean } | null>(null);
   const [initialPaymentIds, setInitialPaymentIds] = useState<number[]>([]);
-  const { ref: paymentMethodsRef, hints: scrollHints, handlers: paymentScrollHandlers } = useHorizontalScroll(state !== null);
   useEffect(() => {
     if (busy) return;
     let active = true;
@@ -259,6 +259,11 @@ export default function PaymentModal({
   }, []);
   const entered = Number(input || 0);
   const displayRemaining = Math.max(0, (state?.remaining ?? 0) - (stagedCustomerPayment?.amount ?? 0));
+  const confirmedReceivedAmount = state?.payments.reduce((total, payment) => {
+    const receivedAmount = payment.receivedAmount;
+    return Number.isSafeInteger(receivedAmount) && receivedAmount > 0 ? total + receivedAmount : total;
+  }, 0) ?? 0;
+  const canPrepay = Number.isSafeInteger(confirmedReceivedAmount) && confirmedReceivedAmount >= 1 && !busy;
   const displayOverpayment = Math.max(0, (state?.paid ?? 0) - (state?.total ?? 0));
   const append = (key: string) => {
     if (busy) return;
@@ -655,6 +660,10 @@ export default function PaymentModal({
     setSecondsUntilClose(null);
     close();
   };
+  const handlePrepaidClick = () => {
+    if (!canPrepay || requestInFlight.current) return;
+    requestClose();
+  };
   if (!state || lookupError)
     return (
       <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/55">
@@ -763,7 +772,7 @@ export default function PaymentModal({
         className="flex max-h-[calc(100dvh-32px)] w-[988px] shrink-0 flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"
         role="dialog"
       >
-        <PosSubHeader backLabel="결제창 닫기" disabled={busy} level={1} onBack={requestClose} title="결제" trailing={<div className="flex items-center gap-4">
+        <PosSubHeader backLabel="결제창 닫기" className="!grid !grid-cols-[350px_minmax(0,1fr)_320px] !gap-0 !pl-1 !pr-1" disabled={busy} level={1} onBack={requestClose} title="결제" trailingClassName="col-start-3 justify-end pr-4" trailing={<div className="flex items-center gap-4">
           {state.party && partySessionId && <PartyCustomerControl key={state.party.groupId}
             groupId={state.party.groupId} sessionId={partySessionId} party={state.party} disabled={busy}
             className={POS_HEADER_ACTION_CLASS_NAME} onSaved={() => setPartyRefresh(current => current + 1)} />}
@@ -814,16 +823,27 @@ export default function PaymentModal({
               </div>
             </div>
           </section>
-          <section className="flex min-h-0 flex-col border-r border-slate-200 px-[18px] py-6" style={{ fontFamily: "Arial, Helvetica, sans-serif" }}>
+          <section className="flex min-h-0 flex-col border-r border-slate-200 px-[18px] pt-6 pb-4" style={{ fontFamily: "Arial, Helvetica, sans-serif" }}>
             <div className="flex min-h-0 flex-1 flex-col">
               <div className="shrink-0 pt-2 text-center">
+                <div className="mx-auto h-11 w-full max-w-[286.45px]">
+                <div className="grid -translate-y-4 grid-cols-2 gap-2" data-payment-utility-actions>
+                <button
+                  aria-label="선불결제"
+                  className={paymentUtilityButtonStyle}
+                  disabled={!canPrepay}
+                  onClick={handlePrepaidClick}
+                  type="button"
+                >선불결제</button>
                 <button
                   aria-label="CashBox: 현금서랍 열기"
-                  className="min-h-11 -translate-y-2 touch-manipulation px-4 py-2 text-[15px] font-semibold text-slate-700 transition-colors hover:text-blue-600 active:text-blue-700 disabled:cursor-wait disabled:text-slate-400"
+                  className={paymentUtilityButtonStyle}
                   disabled={cashDrawerBusy}
                   onClick={() => void handleCashBoxClick()}
                   type="button"
                 >CashBox</button>
+                </div>
+                </div>
                 {cashDrawerError && <p aria-live="polite" className="mx-auto max-w-full text-xs text-red-600" role="alert">{cashDrawerError}</p>}
                 <div className="text-base font-medium text-slate-700">총 결제금액</div>
                 <div className="mt-1 text-[30px] font-bold leading-tight text-blue-700">{money(state.total)}원</div>
@@ -904,20 +924,35 @@ export default function PaymentModal({
                   </div>
                 </div>
               )}
-            </div>
-            <div className="mt-3 grid w-full shrink-0 grid-cols-2 gap-2">
-              <button
-                className={paymentFooterButtonStyle}
-                disabled={busy || (!state.payments.length && !stagedCustomerPayment)}
-                onClick={openPaymentResetConfirm}
-                type="button"
-              >결제 초기화</button>
-              <button
-                className={paymentFooterButtonStyle}
-                disabled={availableReceiptTypes.length === 0 || busy || receiptPrinting || autoPrintPending || signReceiptPrinting || transferNoticePrinting}
-                onClick={handleReceiptClick}
-                type="button"
-              >{availableReceiptTypes.length > 0 ? `영수증(${availableReceiptTypes.length})` : "영수증"}</button>
+              <div className="mx-auto mt-auto w-full max-w-[286.45px] pt-4" data-payment-primary-actions>
+                <div aria-label="결제수단 선택" className="grid w-full grid-cols-3 gap-2">
+                  <button
+                    className="min-h-[76px] min-w-0 rounded-xl border border-[#D5DCE5] bg-white text-lg font-bold text-slate-900 transition-colors hover:bg-slate-50 active:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#D5DCE5]"
+                    disabled={busy || transactionCompleted}
+                    onClick={() => pay("CARD")}
+                    type="button"
+                  >카드</button>
+                  <button
+                    className="min-h-[76px] min-w-0 rounded-xl border border-[#D5DCE5] bg-white text-lg font-bold text-slate-900 transition-colors hover:bg-slate-50 active:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#D5DCE5]"
+                    disabled={busy || transactionCompleted}
+                    onClick={() => pay("CASH")}
+                    type="button"
+                  >현금</button>
+                  <button
+                    aria-label="기타"
+                    className="min-h-[76px] min-w-0 rounded-xl border border-[#D5DCE5] bg-white text-lg font-bold text-slate-900 transition-colors hover:bg-slate-50 active:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#D5DCE5]"
+                    disabled={busy || transactionCompleted}
+                    onClick={() => { if (displayRemaining <= 0) { setError(""); setCardErrorDialog({ message: "받을 금액이 없습니다." }); return; } setError(""); setOtherOpen(true); }}
+                    type="button"
+                  >기타</button>
+                </div>
+                <button
+                  className="mt-3 min-h-[72px] w-full rounded-xl bg-blue-600 text-xl font-extrabold text-white disabled:bg-slate-200 disabled:text-slate-400"
+                  disabled={busy || !transactionCompleted || state.remaining !== 0 || state.couponReview}
+                  onClick={() => void complete()}
+                  type="button"
+                >{transactionCompleted && state.remaining === 0 && lastPaymentAutoCompleteEnabled && autoCompleteSeconds !== null && autoCompleteSeconds > 0 && secondsUntilClose !== null ? `결제완료 (${secondsUntilClose}초후)` : "결제완료"}</button>
+              </div>
             </div>
           </section>
           {receiptChooserOpen && <div className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/50 p-4" onClick={() => setReceiptChooserOpen(false)}>
@@ -933,53 +968,20 @@ export default function PaymentModal({
           <section className="flex min-h-0 flex-col px-4 pt-6 pb-4">
             <NumericInputKeypad className="h-[395.25px]" disabled={busy || transactionCompleted} inputEdgeToEdge inputLabel="" inputOffset={-2} onKey={append} scale={0.85} value={money(entered)} />
             {error && <p className="mt-2 text-center text-base font-bold text-red-600">{error}</p>}
-            <div className="relative z-10 mt-4 w-[286.45px] max-w-full self-center bg-white">
-              <div
-                aria-label="결제수단 선택"
-                className="horizontal-select-scroll payment-method-scroll flex w-full flex-nowrap gap-2 overflow-x-auto overflow-y-hidden overscroll-x-contain bg-white [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden [touch-action:pan-x]"
-                {...paymentScrollHandlers}
-                ref={paymentMethodsRef}
-                role="group"
-              >
+            <div className="mt-auto grid w-full shrink-0 grid-cols-2 gap-2 pt-4">
               <button
-                className="min-h-[76px] min-w-0 w-auto flex-1 shrink-0 rounded-xl border border-[#D5DCE5] bg-white text-lg font-bold text-slate-900 transition-colors hover:bg-slate-50 active:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#D5DCE5]"
-                disabled={busy || transactionCompleted}
-                onClick={() => pay("CARD")}
+                className={paymentFooterButtonStyle}
+                disabled={busy || (!state.payments.length && !stagedCustomerPayment)}
+                onClick={openPaymentResetConfirm}
                 type="button"
-              >
-                카드
-              </button>
+              >결제 초기화</button>
               <button
-                className="min-h-[76px] min-w-0 w-auto flex-1 shrink-0 rounded-xl border border-[#D5DCE5] bg-white text-lg font-bold text-slate-900 transition-colors hover:bg-slate-50 active:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#D5DCE5]"
-                disabled={busy || transactionCompleted}
-                onClick={() => pay("CASH")}
+                className={paymentFooterButtonStyle}
+                disabled={availableReceiptTypes.length === 0 || busy || receiptPrinting || autoPrintPending || signReceiptPrinting || transferNoticePrinting}
+                onClick={handleReceiptClick}
                 type="button"
-              >
-                현금
-              </button>
-              <button
-                aria-label="기타"
-                className="min-h-[76px] min-w-0 w-auto flex-1 shrink-0 rounded-xl border border-[#D5DCE5] bg-white text-lg font-bold text-slate-900 transition-colors hover:bg-slate-50 active:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#D5DCE5]"
-                disabled={busy || transactionCompleted}
-                onClick={() => { if (displayRemaining <= 0) { setError(""); setCardErrorDialog({ message: "받을 금액이 없습니다." }); return; } setError(""); setOtherOpen(true); }}
-                type="button"
-              >
-                기타
-              </button>
-              </div>
-              {scrollHints.left && (
-                <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-0 flex w-[14px] items-center justify-center text-[32px] leading-none text-slate-500">⋮</span>
-              )}
-              {scrollHints.right && (
-                <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 right-0 flex w-[14px] items-center justify-center text-[32px] leading-none text-slate-500">⋮</span>
-              )}
+              >{availableReceiptTypes.length > 0 ? `영수증(${availableReceiptTypes.length})` : "영수증"}</button>
             </div>
-            <button
-              className="mt-3 min-h-[72px] w-[286.45px] max-w-full self-center rounded-xl bg-blue-600 text-xl font-extrabold text-white disabled:bg-slate-200 disabled:text-slate-400"
-              disabled={busy || !transactionCompleted || state.remaining !== 0 || state.couponReview}
-              onClick={() => void complete()}
-              type="button"
-            >{transactionCompleted && state.remaining === 0 && lastPaymentAutoCompleteEnabled && autoCompleteSeconds !== null && autoCompleteSeconds > 0 && secondsUntilClose !== null ? `결제완료 (${secondsUntilClose}초후)` : "결제완료"}</button>
           </section>
         </div>
       </section>

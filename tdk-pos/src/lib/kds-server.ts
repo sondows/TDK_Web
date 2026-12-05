@@ -4,12 +4,12 @@ import { randomUUID } from "node:crypto";
 import type { PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import { pool } from "@/db";
 import { isQrMenuAddonGroupName } from "@/lib/qr-menu-addon-model";
-import { attachKdsOrderBundleAddons, buildKdsOrderBundleKeys, buildKdsTableOrderBundleKeys, groupKdsPotDisplayRows } from "@/lib/kds-party-grouping";
+import { attachKdsOrderBundleAddons, buildKdsCookingWindowKeys, buildKdsOrderBundleKeys, groupKdsPotDisplayRows, sameKdsSession } from "@/lib/kds-party-grouping";
 import {
   buildKdsTaskDrafts, findKdsRecentMenuGroup, isKdsMenuEligible, kdsCookOptionSignature, needsNewCookingGroup, remainingKdsQuantity, transitionKdsState, transitionKdsLinkedAddonState,
   isKdsPostCookTimerMinutes, matchesKdsTableStartBatch, type KdsPostCookTimerMinutes, type KdsMember, type KdsMenuKind, type KdsState, type KdsStateSnapshot, type KdsTaskStatus,
   canAcceptKdsQueuedUndo, canRequestKdsTaskCompletionDuringStartWindow, customerFacingKdsOrderNote, DEFAULT_KDS_COMPLETION_COUNTDOWN_SECONDS, isKdsAddonOnly,
-  DEFAULT_KDS_ORDER_BUNDLE_SETTINGS, isKdsCompletionCountdownSeconds, isKdsStartUndoWindowMs,
+  parseKdsOrderBundleSettings, isKdsCompletionCountdownSeconds, isKdsStartUndoWindowMs,
   kdsCompletionCountdownMs, kdsStartUndoWindowMs, kdsTableCompletionFinalizeAtMs, KDS_POT_COMPLETION_COUNTDOWN_SECONDS, KDS_WINDOW_MS,
   canCancelKdsTableCompletion, canRecoverKdsTableCompletionCancellation,
 } from "@/lib/kds-model";
@@ -51,14 +51,18 @@ type BundleTaskRow = RowDataPacket & {
   orderedAtMs: number; confirmedAtMs: number;
 };
 
-/** Resolve active cross-session add-on tasks from persisted table/time/menu facts. Caller holds a transaction. */
-async function linkedOrderBundleAddonTaskIds(connection: PoolConnection, potTaskId: number) {
-  const [enabledRows] = await connection.query<Array<RowDataPacket & { settingKey: string; settingValue: string }>>(
+async function readKdsOrderBundleWindowMs(connection: PoolConnection): Promise<number> {
+  const [rows] = await connection.query<Array<RowDataPacket & { settingKey: string; settingValue: string }>>(
     "SELECT setting_key AS settingKey,setting_value AS settingValue FROM system_settings WHERE setting_key IN ('kds_order_bundle_enabled','kds_order_bundle_minutes')",
   );
-  const settings = new Map(enabledRows.map(row => [row.settingKey, row.settingValue]));
-  const minutes = Number(settings.get("kds_order_bundle_minutes") ?? 3);
-  if (settings.get("kds_order_bundle_enabled") !== "1" || !Number.isInteger(minutes) || minutes < 1 || minutes > 60) return [];
+  const settings = new Map(rows.map(row => [row.settingKey, row.settingValue]));
+  const parsed = parseKdsOrderBundleSettings(settings);
+  return parsed.enabled ? parsed.minutes * 60_000 : 0;
+}
+
+/** Resolve add-ons in the same session from persisted table/time/menu facts. Caller holds a transaction. */
+async function linkedOrderBundleAddonTaskIds(connection: PoolConnection, potTaskId: number) {
+  const bundleWindowMs = await readKdsOrderBundleWindowMs(connection);
 
   const [rows] = await connection.query<BundleTaskRow[]>(`
     SELECT k.task_id AS taskId,k.order_id AS orderId,k.member_items AS memberItems,k.kind,k.compatibility_key AS compatibilityKey,
@@ -74,14 +78,14 @@ async function linkedOrderBundleAddonTaskIds(connection: PoolConnection, potTask
       AND s.session_kind='DINE_IN' AND s.status='OPEN'
     ORDER BY confirmedAtMs,k.task_id FOR UPDATE`, [potTaskId]);
   const pot = rows.find(row => Number(row.taskId) === potTaskId);
-  if (!pot || pot.kind !== "POT" || pot.sessionKind !== "DINE_IN" || pot.sessionStatus !== "OPEN") return [];
-  const orderBundles = buildKdsTableOrderBundleKeys(rows.map(row => ({
+  if (!pot || !Number.isSafeInteger(Number(pot.sessionId)) || Number(pot.sessionId) <= 0 || pot.kind !== "POT" || pot.sessionKind !== "DINE_IN" || pot.sessionStatus !== "OPEN") return [];
+  const orderBundles = buildKdsCookingWindowKeys(rows.map(row => ({
     sessionId: Number(row.sessionId), tableId: Number(row.tableId), orderId: Number(row.orderId),
     groupId: row.groupId === null ? null : Number(row.groupId), sessionKind: row.sessionKind,
     orderedAtMs: Number(row.orderedAtMs), confirmedAtMs: Number(row.confirmedAtMs),
-  })), minutes * 60_000);
-  const potBundle = orderBundles.get(`${pot.tableId}:${pot.orderId}`);
-  if (!potBundle) return [];
+  })), bundleWindowMs);
+  const potBundle = orderBundles.get(`${pot.tableId}:${pot.sessionId}:${pot.orderId}`);
+  if (bundleWindowMs && !potBundle) return [];
 
   const memberIds = [...new Set(rows.flatMap(row => (JSON.parse(row.memberItems) as KdsMember[]).map(member => member.itemId)))];
   if (!memberIds.length) return [];
@@ -105,31 +109,34 @@ async function linkedOrderBundleAddonTaskIds(connection: PoolConnection, potTask
   };
   const addonTaskIds: number[] = [];
   for (const addon of rows) {
-    if (addon.kind !== "SOLO" || Number(addon.taskId) === potTaskId || addon.orderStatus === "CANCELLED") continue;
-    const addonBundle = orderBundles.get(`${addon.tableId}:${addon.orderId}`);
-    if (!addonBundle || addonBundle !== potBundle || Number(pot.confirmedAtMs) > Number(addon.confirmedAtMs)) continue;
-    const members = (JSON.parse(addon.memberItems) as KdsMember[]).filter(member => member.kind !== "COMPONENT");
-    if (!members.length || members.some(member => member.simpleCook) || !members.every(member => liveMember(member.itemId) && configById.get(member.itemId)?.kdsKind === "ADDON")) continue;
-    const groupKeys = [...new Set(members.map(member => configById.get(member.itemId)?.kdsGroupKey?.trim() || null))];
-    if (groupKeys.length !== 1) continue;
-    const groupKey = groupKeys[0];
-    let candidates = rows.filter(candidate => candidate.kind === "POT" && candidate.tableId === addon.tableId &&
+    if (addon.kind !== "SOLO" || Number(addon.taskId) === potTaskId || addon.orderStatus === "CANCELLED" || !sameKdsSession(Number(addon.sessionId), Number(pot.sessionId))) continue;
+    const addonBundle = orderBundles.get(`${addon.tableId}:${addon.sessionId}:${addon.orderId}`);
+    if (bundleWindowMs ? !addonBundle || addonBundle !== potBundle : Number(addon.orderId) !== Number(pot.orderId)) continue;
+    const allMembers = JSON.parse(addon.memberItems) as KdsMember[];
+    if (allMembers.some(member => member.kind === "COMPONENT" && liveMember(member.itemId))) continue;
+    const members = allMembers.filter(member => member.kind !== "COMPONENT" && liveMember(member.itemId));
+    if (!members.length || !members.every(member => configById.get(member.itemId)?.kdsKind === "ADDON")) continue;
+    const addonRequest = pendingCompletion(parseKdsPreviousState(addon.previousState));
+    const candidates = rows.filter(candidate => candidate.kind === "POT" && candidate.tableId === addon.tableId && sameKdsSession(Number(candidate.sessionId), Number(addon.sessionId)) &&
       candidate.sessionStatus === "OPEN" && candidate.orderStatus !== "CANCELLED" &&
-      orderBundles.get(`${candidate.tableId}:${candidate.orderId}`) === addonBundle &&
-      Number(candidate.confirmedAtMs) <= Number(addon.confirmedAtMs) &&
+      (bundleWindowMs ? orderBundles.get(`${candidate.tableId}:${candidate.sessionId}:${candidate.orderId}`) === addonBundle : Number(candidate.orderId) === Number(addon.orderId)) &&
+      (candidate.status === addon.status || (candidate.status === "COOKING" && addon.status === "WAITING" &&
+        Number(candidate.confirmedAtMs) <= Number(addon.confirmedAtMs))) &&
+      (() => {
+        const request = pendingCompletion(parseKdsPreviousState(candidate.previousState));
+        return (request?.requestedAtMs ?? null) === (addonRequest?.requestedAtMs ?? null) &&
+          (request?.scope ?? null) === (addonRequest?.scope ?? null) &&
+          (request?.requestId ?? null) === (addonRequest?.requestId ?? null);
+      })() &&
       (addon.status === "DONE"
         ? candidate.status === "DONE" && candidate.cookingCompletedAtMs !== null &&
           Number(candidate.cookingCompletedAtMs) >= Number(addon.confirmedAtMs) &&
           addon.cookingCompletedAtMs !== null && Number(candidate.cookingCompletedAtMs) >= Number(addon.cookingCompletedAtMs)
         : candidate.status !== "DONE") &&
-      (JSON.parse(candidate.memberItems) as KdsMember[]).some(member => member.kind !== "COMPONENT" && liveMember(member.itemId)));
-    if (groupKey !== null) candidates = candidates.filter(candidate => candidate.compatibilityKey === groupKey);
-    else {
-      candidates = candidates.some(candidate => candidate.compatibilityKey === "POT")
-        ? candidates.filter(candidate => candidate.compatibilityKey === "POT")
-        : new Set(candidates.map(candidate => candidate.compatibilityKey)).size === 1 ? candidates : [];
-    }
-    if (candidates.length === 1 && Number(candidates[0].taskId) === potTaskId) addonTaskIds.push(Number(addon.taskId));
+      (JSON.parse(candidate.memberItems) as KdsMember[]).some(member => member.kind !== "COMPONENT" && !member.simpleCook && liveMember(member.itemId)))
+      .sort((a, b) => Number(b.status === addon.status) - Number(a.status === addon.status) ||
+        Number(a.confirmedAtMs) - Number(b.confirmedAtMs) || Number(a.orderId) - Number(b.orderId) || Number(a.taskId) - Number(b.taskId));
+    if (candidates.length && Number(candidates[0].taskId) === potTaskId) addonTaskIds.push(Number(addon.taskId));
   }
   return addonTaskIds;
 }
@@ -217,10 +224,47 @@ async function syncKdsOrdersOnce() {
         AND EXISTS (SELECT 1 FROM order_items oi INNER JOIN menus m ON m.menu_id=oi.menu_id
           WHERE oi.order_id=o.order_id AND oi.parent_order_item_id IS NULL AND m.kds_kind<>'NONE' AND m.kds_visible=1)
       ORDER BY o.order_id`, [cursor.initialOrderId]);
-    for (const orderId of new Set([...openOldOrders, ...newOrders].map(row => Number(row.orderId)))) {
+    const materializedOrderIds = [...new Set([...openOldOrders, ...newOrders].map(row => Number(row.orderId)))];
+    for (const orderId of materializedOrderIds) {
       await materializeKdsOrder(connection, orderId);
     }
-    // A newly materialized cross-session add-on may arrive while its unique pot
+    if (materializedOrderIds.length) {
+      const [visits] = await connection.query<Array<RowDataPacket & { sessionId: number }>>(
+        "SELECT DISTINCT session_id AS sessionId FROM orders WHERE order_id IN (?) ORDER BY session_id", [materializedOrderIds]);
+      const newOrderIds = new Set(materializedOrderIds);
+      for (const { sessionId: rawSessionId } of visits) {
+        const sessionId = Number(rawSessionId);
+        const [lockedVisits] = await connection.query<Array<RowDataPacket & { status: string; sessionKind: string }>>(
+          "SELECT status,session_kind AS sessionKind FROM table_sessions WHERE session_id=? FOR UPDATE", [sessionId]);
+        if (lockedVisits[0]?.status !== "OPEN" || lockedVisits[0]?.sessionKind !== "DINE_IN") continue;
+        const displayGroups = await kdsPotDisplayGroupsForSession(connection, sessionId);
+        const pots = displayGroups.flat().filter(task => task.sessionId === sessionId && task.kind === "POT" &&
+          !task.cancelled && !task.simpleCook && task.cookingWindowKey);
+        for (const joining of pots.filter(task => task.status === "WAITING" && newOrderIds.has(task.orderId))) {
+          const sameWindow = pots.filter(task => task.cookingWindowKey === joining.cookingWindowKey)
+            .sort((a, b) => a.confirmedAtMs - b.confirmedAtMs || a.orderId - b.orderId || a.taskId - b.taskId);
+          const representative = sameWindow[0];
+          if (!representative || representative.status !== "COOKING" || representative.completionRequestedAtMs !== null) continue;
+          const representativeRow = await lockCompletionTask(connection, representative.taskId);
+          const joiningRow = await lockCompletionTask(connection, joining.taskId);
+          if (!representativeRow || representativeRow.status !== "COOKING" || pendingCompletion(parseKdsPreviousState(representativeRow.previousState)) ||
+            !joiningRow || joiningRow.status !== "WAITING" || pendingCompletion(parseKdsPreviousState(joiningRow.previousState))) continue;
+          const eligibility = await taskCookingEligibility(connection, joiningRow.memberItems);
+          if (!eligibility.hasActivePrimary) continue;
+          const state = completionState(joiningRow);
+          const startedAt = Math.max(Date.now(), (state.changedAtMs ?? 0) + 1);
+          const next = transitionKdsState(state, "MENU", startedAt, { groupId: null, startedAtMs: startedAt });
+          if (!next || !next.previousState) continue;
+          const previous = { ...next.previousState, joinedPotTaskId: representative.taskId };
+          const [updated] = await connection.execute<ResultSetHeader>(`UPDATE kds_tasks SET status='COOKING',cooking_group_id=?,
+            cooking_started_at_ms=?,cooking_completed_at_ms=NULL,previous_state=?,changed_at_ms=?,
+            post_cook_timer_minutes=NULL,post_cook_timer_started_at_ms=NULL WHERE task_id=? AND status='WAITING' AND changed_at_ms <=> ?`,
+          [next.cookingGroupId, next.cookingStartedAtMs, JSON.stringify(previous), next.changedAtMs, joining.taskId, joiningRow.changedAtMs]);
+          if (updated.affectedRows !== 1) throw new KdsActionError("New pot task changed during order synchronization.", 409);
+        }
+      }
+    }
+    // A newly materialized same-session add-on may arrive while its unique pot
     // is already cooking. Start that SOLO task in the same persisted state so
     // it never remains hidden as WAITING behind the pot's single status button.
     const [cookingPots] = await connection.query<Array<RowDataPacket & { taskId: number }>>(
@@ -266,7 +310,8 @@ async function syncKdsOrdersOnce() {
 
 export type KdsViewTask = {
   taskId: number; orderId: number; sessionId: number; tableId: number | null; groupId: number | null;
-  label: string; sessionKind: TaskRow["sessionKind"]; orderedAtMs: number; confirmedAtMs: number; orderBundleKey: string | null;
+  tableNo: string | null; label: string; sessionKind: TaskRow["sessionKind"]; orderedAtMs: number; confirmedAtMs: number; orderBundleKey: string | null;
+  cookingWindowKey: string | null;
   kind: "POT" | "SOLO"; compatibilityKey: string; cookSignature: string; status: KdsTaskStatus; completionTimer: boolean;
   simpleCook: boolean; simpleCookUndoUntilMs: number | null;
   boilTimeMinutes?: KdsPostCookTimerMinutes | null;
@@ -277,7 +322,7 @@ export type KdsViewTask = {
   completionCountdownSeconds: number | null;
   pendingPostCookTimerMinutes: KdsPostCookTimerMinutes | null;
   startedAtMs: number | null; completedAtMs: number | null; changedAtMs: number | null;
-  previousStatus: KdsTaskStatus | null; bulkStartId: string | null;
+  previousStatus: KdsTaskStatus | null; bulkStartId: string | null; joinedPotTaskId: number | null;
   startSource: "MENU" | "STATUS" | "TABLE" | null;
   startUndoWindowMs: number | null;
   cancelled: boolean; partiallyCancelled: boolean;
@@ -291,6 +336,7 @@ export type KdsViewTask = {
 
 type KdsPreviousState = KdsStateSnapshot & {
   bulkStartId?: string;
+  joinedPotTaskId?: number;
   startSource?: "MENU" | "STATUS" | "TABLE";
   startUndoWindowMs?: number;
   boilTimeMinutes?: KdsPostCookTimerMinutes;
@@ -348,11 +394,13 @@ export async function listKdsTasks(bundleWindowMs = 0): Promise<KdsViewTask[]> {
     WHERE s.status='OPEN'
     ORDER BY orderedAtMs,k.task_id`);
   if (!tasks.length) return [];
-  const orderBundleKeys = bundleWindowMs > 0 ? buildKdsOrderBundleKeys(tasks.map(task => ({
+  const orderBundleSources = tasks.map(task => ({
     sessionId: Number(task.sessionId), tableId: number(task.tableId), orderId: Number(task.orderId),
     groupId: number(task.groupId), sessionKind: task.sessionKind,
     orderedAtMs: Number(task.orderedAtMs), confirmedAtMs: Number(task.confirmedAtMs),
-  })), bundleWindowMs) : new Map<string, string>();
+  }));
+  const orderBundleKeys = bundleWindowMs > 0 ? buildKdsOrderBundleKeys(orderBundleSources, bundleWindowMs) : new Map<string, string>();
+  const cookingWindowKeys = buildKdsCookingWindowKeys(orderBundleSources, bundleWindowMs);
   const membersByTask = new Map<number, KdsMember[]>();
   const itemIds = new Set<number>();
   for (const task of tasks) {
@@ -436,9 +484,11 @@ export async function listKdsTasks(bundleWindowMs = 0): Promise<KdsViewTask[]> {
     result.push({
       taskId: Number(task.taskId), orderId: Number(task.orderId), sessionId: Number(task.sessionId),
       tableId: number(task.tableId), groupId: number(task.groupId),
+      tableNo: task.sessionKind === "DINE_IN" ? task.tableNo : null,
       label: task.sessionKind === "DINE_IN" ? String(task.tableNo ?? task.tableId ?? "?") : task.displayName ?? (task.sessionKind === "TAKEOUT_PHONE" ? "전화포장" : "방문포장"),
       sessionKind: task.sessionKind, orderedAtMs: Number(task.orderedAtMs), confirmedAtMs: Number(task.confirmedAtMs),
-      orderBundleKey: orderBundleKeys.get(`${task.tableId}:${task.orderId}`) ?? null, kind: task.kind,
+      orderBundleKey: orderBundleKeys.get(`${task.tableId}:${task.orderId}`) ?? null,
+      cookingWindowKey: cookingWindowKeys.get(`${task.tableId}:${task.sessionId}:${task.orderId}`) ?? null, kind: task.kind,
       compatibilityKey: task.compatibilityKey,
       cookSignature: task.kind === "POT" ? kdsCookOptionSignature(active
         .filter(item => item.kind === "POT").flatMap(item => item.options.map(option => ({ name: option.name })))) : "",
@@ -464,6 +514,7 @@ export async function listKdsTasks(bundleWindowMs = 0): Promise<KdsViewTask[]> {
       changedAtMs: number(task.changedAtMs),
       previousStatus: previousState?.status ?? null,
       bulkStartId: previousState?.bulkStartId ?? null,
+      joinedPotTaskId: previousState?.joinedPotTaskId ?? null,
       startSource: previousState?.startSource ?? null,
       startUndoWindowMs: isKdsStartUndoWindowMs(previousState?.startUndoWindowMs) ? previousState.startUndoWindowMs : null,
       cancelled,
@@ -921,7 +972,7 @@ export async function requestKdsTaskCompletion(
     if (pendingCompletion(previous)) throw new KdsActionError("완료 요청이 이미 진행 중입니다.");
     const eligibility = await taskCookingEligibility(connection, row.memberItems);
     if (!eligibility.hasActivePrimary) throw new KdsActionError("POS에서 취소되었거나 종료된 주문입니다.");
-    const linkedAddonIds = await linkedOrderBundleAddonTaskIds(connection, taskId);
+    const linkedAddonIds = row.kind === "POT" ? await linkedOrderBundleAddonTaskIds(connection, taskId) : [];
     const linkedRows: CompletionLockedTask[] = [];
     for (const addonId of linkedAddonIds) {
       const addon = await lockCompletionTask(connection, addonId);
@@ -1216,18 +1267,14 @@ async function kdsPotDisplayGroupsForSession(connection: PoolConnection, session
     for (const option of options) optionsByItem.set(Number(option.itemId), [...(optionsByItem.get(Number(option.itemId)) ?? []), option.optionName]);
   }
 
-  const [bundleSettingRows] = await connection.query<Array<RowDataPacket & { settingKey: string; settingValue: string }>>(
-    "SELECT setting_key AS settingKey,setting_value AS settingValue FROM system_settings WHERE setting_key IN ('kds_order_bundle_enabled','kds_order_bundle_minutes')",
-  );
-  const bundleSettings = new Map(bundleSettingRows.map(row => [row.settingKey, row.settingValue]));
-  const bundleMinutes = Number(bundleSettings.get("kds_order_bundle_minutes") ?? DEFAULT_KDS_ORDER_BUNDLE_SETTINGS.minutes);
-  const bundleWindowMs = bundleSettings.get("kds_order_bundle_enabled") === "1" && Number.isInteger(bundleMinutes) && bundleMinutes >= 1 && bundleMinutes <= 60
-    ? bundleMinutes * 60_000 : 0;
-  const orderBundleKeys = bundleWindowMs > 0 ? buildKdsOrderBundleKeys(rows.map(row => ({
+  const bundleWindowMs = await readKdsOrderBundleWindowMs(connection);
+  const bundleSources = rows.map(row => ({
     sessionId: Number(row.sessionId), tableId: Number(row.tableId), orderId: Number(row.orderId),
     groupId: row.groupId === null ? null : Number(row.groupId), sessionKind: row.sessionKind,
     orderedAtMs: Number(row.orderedAtMs), confirmedAtMs: Number(row.confirmedAtMs),
-  })), bundleWindowMs) : new Map<string, string>();
+  }));
+  const orderBundleKeys = bundleWindowMs > 0 ? buildKdsOrderBundleKeys(bundleSources, bundleWindowMs) : new Map<string, string>();
+  const cookingWindowKeys = buildKdsCookingWindowKeys(bundleSources, bundleWindowMs);
 
   const displayTasks = rows.map(row => {
     const members = JSON.parse(row.memberItems) as KdsMember[];
@@ -1246,11 +1293,14 @@ async function kdsPotDisplayGroupsForSession(connection: PoolConnection, session
       taskId: Number(row.taskId), orderId: Number(row.orderId), sessionId: Number(row.sessionId),
       tableId: Number(row.tableId), groupId: row.groupId === null ? null : Number(row.groupId),
       orderBundleKey: orderBundleKeys.get(`${row.tableId}:${row.orderId}`) ?? null,
+      cookingWindowKey: cookingWindowKeys.get(`${row.tableId}:${row.sessionId}:${row.orderId}`) ?? null,
       orderedAtMs: Number(row.orderedAtMs), confirmedAtMs: Number(row.confirmedAtMs), sessionKind: row.sessionKind,
       kind: row.kind, compatibilityKey: row.compatibilityKey,
       cookSignature: row.kind === "POT" ? kdsCookOptionSignature(items
         .filter(item => item.kind === "POT").flatMap(item => item.options.map(option => ({ name: option.name })))) : "",
       status: row.status, startedAtMs: number(row.cookingStartedAtMs), completedAtMs: number(row.cookingCompletedAtMs),
+      simpleCook: members.filter(member => member.kind !== "COMPONENT" && activeItemIds.has(member.itemId)).every(member => member.simpleCook === true),
+      joinedPotTaskId: parseKdsPreviousState(row.previousState)?.joinedPotTaskId ?? null,
       changedAtMs: number(row.changedAtMs), completionRequestId: completion?.requestId ?? null,
       completionRequestScope: completion?.scope ?? null, completionRequestedAtMs: completion?.requestedAtMs ?? null,
       displayAddonTaskIds: [] as number[],
@@ -1769,9 +1819,9 @@ type LockedTableTask = RowDataPacket & {
   cookingCompletedAtMs: number | null; previousState: string | null; changedAtMs: number | null;
 };
 
-async function getActivePrimaryTaskIds(connection: PoolConnection, rows: LockedTableTask[], lockItems = true, regularOnly = false) {
+async function getActivePrimaryTaskIds(connection: PoolConnection, rows: LockedTableTask[], lockItems = true) {
   const regularRows = rows.filter(row => !(JSON.parse(row.memberItems) as KdsMember[])
-    .some(member => member.kind !== "COMPONENT" && member.simpleCook === true));
+    .some(member => member.kind !== "COMPONENT" && member.kind !== "ADDON" && member.simpleCook === true));
   const itemIds = [...new Set(regularRows.flatMap(row =>
     (JSON.parse(row.memberItems) as KdsMember[]).filter(member => member.kind !== "COMPONENT").map(member => member.itemId),
   ))];
@@ -1790,7 +1840,7 @@ async function getActivePrimaryTaskIds(connection: PoolConnection, rows: LockedT
     WHERE oi.order_item_id IN (?) ${lockItems ? "FOR UPDATE" : ""}`, [itemIds, itemIds],
   );
   return new Set(items.filter(item => item.itemStatus !== "CANCELLED" && item.orderStatus !== "CANCELLED" &&
-    item.sessionStatus === "OPEN" && item.kdsKind !== "NONE" && (!regularOnly || item.kdsKind !== "ADDON") &&
+    item.sessionStatus === "OPEN" && item.kdsKind !== "NONE" &&
     Boolean(item.kdsVisible) && Number(item.remaining) > 0)
     .map(item => Number(item.itemId)));
 }
@@ -1840,13 +1890,15 @@ export async function startKdsTable(
       FROM kds_tasks k INNER JOIN orders o ON o.order_id=k.order_id
       WHERE o.session_id=? AND k.status='WAITING' ORDER BY k.task_id FOR UPDATE`, [sessionId],
     );
-    const activeItemIds = await getActivePrimaryTaskIds(connection, rows, true, visibleWaiting !== undefined);
+    const activeItemIds = await getActivePrimaryTaskIds(connection, rows, true);
     const waitingRows = rows.filter(row => (JSON.parse(row.memberItems) as KdsMember[])
       .some(member => member.kind !== "COMPONENT" && activeItemIds.has(member.itemId)));
+    const regularWaitingRows = waitingRows.filter(row => !(JSON.parse(row.memberItems) as KdsMember[])
+      .some(member => member.kind !== "COMPONENT" && member.simpleCook === true));
     const expected = visibleWaiting && new Map(visibleWaiting.map(task => [task.taskId, task.changedAtMs]));
-    let selectedRows = expected ? waitingRows.filter(row => expected.get(Number(row.taskId)) === number(row.changedAtMs) &&
+    let selectedRows = expected ? regularWaitingRows.filter(row => expected.get(Number(row.taskId)) === number(row.changedAtMs) &&
       !pendingCompletion(parseKdsPreviousState(row.previousState)) && !isKdsAddonOnly(JSON.parse(row.memberItems) as KdsMember[]))
-      : requestedTaskIds ? waitingRows.filter(row => requestedTaskIds.includes(Number(row.taskId))) : waitingRows;
+      : requestedTaskIds ? regularWaitingRows.filter(row => requestedTaskIds.includes(Number(row.taskId))) : regularWaitingRows;
     if (expected && selectedRows.some(row => row.kind === "POT")) {
       const selectedIds = new Set(selectedRows.map(row => Number(row.taskId)));
       const incompletePotIds = new Set<number>();
@@ -1865,6 +1917,17 @@ export async function startKdsTable(
         selectedRows.length !== requestedTaskIds.length || !firstPot ||
         !displayGroup || !matchesKdsTableStartBatch(selectedIds, displayGroup.map(task => task.taskId))) {
         throw new KdsActionError("같은 냄비의 대기 중 메뉴 구성이 변경되었습니다. 화면을 갱신해 주세요.");
+      }
+    }
+    // Addons hidden under a selected pot must join the same durable start batch,
+    // including its undo snapshot. Membership comes from the locked server rows.
+    const selectedIds = new Set(selectedRows.map(row => Number(row.taskId)));
+    for (const pot of selectedRows.filter(row => row.kind === "POT")) {
+      for (const addonId of await linkedOrderBundleAddonTaskIds(connection, Number(pot.taskId))) {
+        const addon = waitingRows.find(row => Number(row.taskId) === addonId);
+        if (!addon || selectedIds.has(addonId) || pendingCompletion(parseKdsPreviousState(addon.previousState))) continue;
+        selectedRows.push(addon);
+        selectedIds.add(addonId);
       }
     }
     if (!selectedRows.length) {

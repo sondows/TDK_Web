@@ -6,6 +6,7 @@ import mysql from "mysql2/promise";
 import { withPromotionChrome } from "./promotion-admin-browser.mjs";
 import { verifyPotControls } from "./kds-pot-controls.mjs";
 import { verifyTableControls } from "./kds-table-controls.mjs";
+import { verifyRealTofu } from "./kds-real-tofu.mjs";
 
 dotenv.config({ path: ".env.local", quiet: true });
 assert.equal(process.env.DB_NAME, "TDK_POS_TEST");
@@ -20,10 +21,12 @@ const db = await mysql.createConnection({
 const query = async (sql, args = []) => (await db.execute(sql, args))[0];
 const first = async (sql, args = []) => (await query(sql, args))[0];
 const insert = async (sql, args) => Number((await query(sql, args)).insertId);
+const normalizeSettings = rows => rows.map(row => [row.setting_key, row.setting_value]).sort((a, b) => a[0].localeCompare(b[0]));
 const tag = "ZZKDS" + randomBytes(5).toString("hex");
 const hash = value => createHash("sha256").update(value).digest("hex");
 const tables = [], sessions = [], orders = [], menus = [], credentials = [], qrSessions = [];
 let staffId, firstCookie, otherCookie;
+let suiteBundleSettings = null;
 
 async function login(program = "KDS") {
   const trust = randomBytes(32).toString("base64url");
@@ -47,24 +50,38 @@ async function api(path, { body, cookie = firstCookie, expected = 200 } = {}) {
   return { status: response.status, data };
 }
 
-async function fixture(menuIds, existingSessionId) {
+async function fixture(menuIds, existingSessionId, expectedStatus = "WAITING", options = {}) {
   let sessionId = existingSessionId;
   if (!sessionId) {
     const tableName = tag + tables.length;
-    const tableId = await insert("INSERT INTO dining_tables (table_no,capacity,is_active) VALUES (?,4,1)", [tableName]);
-    tables.push({ tableName, tableId });
+    const existingTable = options.physicalTableNo === undefined ? null : await first("SELECT table_id FROM dining_tables WHERE table_no=?", [options.physicalTableNo]);
+    const displayNumber = options.physicalTableNo ?? tableName;
+    const tableId = existingTable?.table_id ?? await insert("INSERT INTO dining_tables (table_no,capacity,is_active) VALUES (?,4,1)", [displayNumber]);
+    if (!existingTable) tables.push({ tableName: displayNumber, tableId });
     sessionId = await insert("INSERT INTO table_sessions (table_id,status,person_count) VALUES (?,'OPEN',2)", [tableId]);
     sessions.push(sessionId);
   }
-  const orderId = await insert("INSERT INTO orders (session_id,order_type,status) VALUES (?,'POS','ACCEPTED')", [sessionId]);
-  orders.push(orderId);
-  const items = await Promise.all(menuIds.map(menu => insert(`INSERT INTO order_items (order_id,menu_id,item_name,qty,unit_price,total_amount)
-    VALUES (?,?,?,?,1000,?)`, [orderId, menu.id, menu.name, menu.qty ?? 1, 1000 * (menu.qty ?? 1)])));
+  // A concurrent KDS poll must never see the order before all its items exist.
+  let orderId;
+  const items = [];
+  await db.beginTransaction();
+  try {
+    orderId = await insert("INSERT INTO orders (session_id,order_type,status) VALUES (?,'POS','ACCEPTED')", [sessionId]);
+    if (options.outsideBundle) await query("UPDATE orders SET ordered_at=DATE_ADD(NOW(), INTERVAL ? MINUTE),accepted_at=NULL WHERE order_id=?", [options.outsideBundleMinutes ?? 4, orderId]);
+    for (const menu of menuIds) items.push(await insert(`INSERT INTO order_items (order_id,menu_id,item_name,qty,unit_price,total_amount)
+      VALUES (?,?,?,?,1000,?)`, [orderId, menu.id, menu.name, menu.qty ?? 1, 1000 * (menu.qty ?? 1)]));
+    await db.commit();
+    orders.push(orderId);
+  } catch (error) {
+    await db.rollback();
+    throw error;
+  }
+  if (options.deferKdsRead) return { sessionId, orderId, items };
   const { data } = await api("/api/kitchen");
   const tasks = data.tasks.filter(task => task.orderId === orderId);
-  assert.equal(tasks.length, menuIds.length);
-  assert.ok(tasks.every(task => task.status === "WAITING"));
-  return { sessionId, orderId, tableId: tasks[0].tableId, items, tasks: Object.fromEntries(tasks.map(task => [task.items[0].name, task])) };
+  assert.equal(tasks.length, options.expectedTaskCount ?? menuIds.length);
+  if (expectedStatus !== null) assert.ok(tasks.every(task => task.status === expectedStatus));
+  return { sessionId, orderId, tableId: tasks[0].tableId, items, tasks: Object.fromEntries(tasks.flatMap(task => task.items.filter(item => item.kind !== "COMPONENT").map(item => [item.name, task]))) };
 }
 
 function act(task, action, options = {}) {
@@ -128,24 +145,104 @@ async function openOrderReaders(visit) {
 
 try {
   assert.equal((await first("SELECT DATABASE() AS name")).name.toUpperCase(), "TDK_POS_TEST");
+  if (process.argv.includes("--pot-controls") || process.argv.includes("--table-controls") || process.argv.includes("--real-tofu") || process.argv.includes("--box-palettes") || process.argv.includes("--start-response") || process.argv.includes("--bundle-parsing")) {
+    const keys = ["kds_order_bundle_enabled", "kds_order_bundle_minutes"];
+    suiteBundleSettings = await query("SELECT setting_key,setting_value FROM system_settings WHERE setting_key IN (?,?)", keys);
+    for (const [key, value] of [[keys[0], "1"], [keys[1], "3"]]) {
+      await query("INSERT INTO system_settings (setting_key,setting_value) VALUES (?,?) ON DUPLICATE KEY UPDATE setting_value=VALUES(setting_value)", [key, value]);
+    }
+  }
   staffId = await insert(`INSERT INTO staff (staff_code,admin_login_id,name,employee_pin_hash,role,is_active,kds_enabled,pos_enabled,hos_enabled)
     VALUES (?,?,?,'fixture-pin-is-not-used','STAFF',1,1,1,1)`, [tag, tag.toLowerCase(), tag]);
   firstCookie = await login();
   otherCookie = await login();
   const category = await first("SELECT category_id FROM menu_categories WHERE is_active=1 ORDER BY category_id LIMIT 1");
-  const menu = async (label, kind, simple, postCookTimer = 0) => {
+  const menu = async (label, kind, simple, postCookTimer = 0, completionTimer = 0) => {
     const name = `${label} ${tag}`;
-    const id = await insert(`INSERT INTO menus (menu_code,pos_name,category_id,price,is_active,kds_visible,kds_kind,kds_group_key,kds_simple_cook,kds_post_cook_timer)
-      VALUES (?,?,?,1000,1,1,?,?,?,?)`, [tag + menus.length, name, category.category_id, kind, kind === "POT" ? tag + menus.length : null, simple, postCookTimer]);
+    const id = await insert(`INSERT INTO menus (menu_code,pos_name,category_id,price,is_active,kds_visible,kds_kind,kds_group_key,kds_simple_cook,kds_post_cook_timer,kds_completion_timer)
+      VALUES (?,?,?,1000,1,1,?,?,?,?,?)`, [tag + menus.length, name, category.category_id, kind, kind === "POT" ? tag + menus.length : null, simple, postCookTimer, completionTimer]);
     menus.push(id);
     return { id, name };
   };
-  const addon = await menu("두부추가", "ADDON", 1);
+  if (process.argv.includes("--immediate-diagnostics")) {
+    const { verifyImmediateDiagnostics } = await import("./kds-immediate-diagnostics.mjs");
+    await verifyImmediateDiagnostics({ base, api, menu, fixture, state, row, query, firstCookie, otherCookie });
+  } else if (process.argv.includes("--stage1-closeout")) {
+    const { verifyStage1Closeout } = await import("./kds-stage1-closeout.mjs");
+    await verifyStage1Closeout({ base, api, menu, fixture, state, row, query, firstCookie, otherCookie });
+  } else if (process.argv.includes("--bundle-parsing")) {
+    const { verifyOrderBundleParsing } = await import("./kds-order-bundle-parsing.mjs");
+    await verifyOrderBundleParsing({ base, api, menu, fixture, query, firstCookie });
+  } else if (process.argv.includes("--start-response")) {
+    const { verifyStartResponse } = await import("./kds-start-response.mjs");
+    await verifyStartResponse({ base, api, menu, fixture, state, row, query, firstCookie });
+  } else if (process.argv.includes("--tab-counts")) {
+    const { verifyTabTableCounts } = await import("./kds-tab-counts.mjs");
+    await verifyTabTableCounts({ base, api, act, menu, fixture, state, row, firstCookie, closeVisit });
+  } else if (process.argv.includes("--box-palettes")) {
+    const { verifyBoxPalettes } = await import("./kds-box-palettes.mjs");
+    await verifyBoxPalettes({ base, api, act, menu, fixture, state, row, query, firstCookie, otherCookie });
+  } else if (process.argv.includes("--completion-policy")) {
+    const { verifyCompletionPolicy } = await import("./kds-completion-policy.mjs");
+    await verifyCompletionPolicy({ base, api, act, menu, fixture, state, row, query, firstCookie });
+  } else if (process.argv.includes("--completed-colors")) {
+    const { verifyCompletedColors } = await import("./kds-completed-colors.mjs");
+    await verifyCompletedColors({ base, api, act, menu, fixture, state, row, firstCookie });
+  } else {
+  const addon = await menu("두부추가 (150g)", "ADDON", 1);
+  const beanSprout = await menu("콩나물추가 (150g)", "ADDON", 1);
   const stew = await menu("흑돼지김치찌개", "POT", 0);
   const solo = await menu("계란말이", "SOLO", 0);
   const plainAddon = await menu("찌개첨가", "ADDON", 0);
-  const mixed = await fixture([addon, stew, solo]);
-  const addonTask = mixed.tasks[addon.name];
+  // Isolated test settings are restored even if an assertion fails.
+  const bundleKeys = ["kds_order_bundle_enabled", "kds_order_bundle_minutes"];
+  const savedBundleSettings = await query("SELECT setting_key,setting_value FROM system_settings WHERE setting_key IN (?,?)", bundleKeys);
+  try {
+    for (const [key, value] of [[bundleKeys[0], "1"], [bundleKeys[1], "3"]]) {
+      await query("INSERT INTO system_settings (setting_key,setting_value) VALUES (?,?) ON DUPLICATE KEY UPDATE setting_value=VALUES(setting_value)", [key, value]);
+    }
+    const firstVisit = await fixture([stew]);
+    const secondSession = await insert("INSERT INTO table_sessions (table_id,status,person_count) VALUES (?,'OPEN',2)", [firstVisit.tableId]);
+    sessions.push(secondSession);
+    const otherVisit = await fixture([plainAddon], secondSession);
+    const sameVisit = await fixture([plainAddon], firstVisit.sessionId);
+    const pot = firstVisit.tasks[stew.name];
+    const sameAddon = sameVisit.tasks[plainAddon.name];
+    const otherAddon = otherVisit.tasks[plainAddon.name];
+    const currentPot = await state(pot);
+    const currentSameAddon = await state(sameAddon);
+    const currentOtherAddon = await state(otherAddon);
+    assert.ok(currentPot.cookingWindowKey, "server provides a cooking window for an enabled bundle");
+    assert.equal(currentSameAddon.cookingWindowKey, currentPot.cookingWindowKey, "same visit uses the same cooking window");
+    assert.notEqual(currentOtherAddon.cookingWindowKey, currentPot.cookingWindowKey, "another visit has a different cooking window");
+    await act(pot, "MENU");
+    assert.equal((await row(pot)).status, "COOKING");
+    assert.equal((await row(sameAddon)).status, "COOKING", "same-session add-on follows pot start");
+    assert.equal((await row(otherAddon)).status, "WAITING", "another session is not started");
+    await delay(5100);
+    const cooking = await state(pot);
+    const pending = await act(cooking, "REQUEST_COMPLETION");
+    await act(cooking, "CANCEL_COMPLETION", { expectedRequestAtMs: pending.data.requestedAtMs });
+    assert.equal((await row(sameAddon)).status, "COOKING");
+    assert.equal((await row(otherAddon)).status, "WAITING", "another session is not changed by cancellation");
+    const current = await state(pot);
+    const completion = await act(current, "REQUEST_COMPLETION");
+    await delay(completion.data.completionCountdownSeconds * 1000 + 100);
+    await act(current, "FINALIZE_COMPLETION", { expectedRequestAtMs: completion.data.requestedAtMs });
+    assert.equal((await row(sameAddon)).status, "DONE", "same-session add-on follows completion");
+    assert.equal((await row(otherAddon)).status, "WAITING", "another session is not completed");
+    console.log("PASS API/DB: same-session add-on follows start, cancellation and completion; other session stays waiting");
+  } finally {
+    for (const key of bundleKeys) {
+      const saved = savedBundleSettings.find(setting => setting.setting_key === key);
+      if (saved) await query("UPDATE system_settings SET setting_value=? WHERE setting_key=?", [saved.setting_value, key]);
+      else await query("DELETE FROM system_settings WHERE setting_key=?", [key]);
+    }
+    assert.deepEqual(normalizeSettings(await query("SELECT setting_key,setting_value FROM system_settings WHERE setting_key IN (?,?)", bundleKeys)),
+      normalizeSettings(savedBundleSettings), "nested bundle settings are restored");
+  }
+  const mixed = await fixture([stew, solo]);
+  const addonTask = (await fixture([addon])).tasks[addon.name];
   const potTask = mixed.tasks[stew.name];
   const soloTask = mixed.tasks[solo.name];
   await act(addonTask, "ADDON_COMPLETE", { cookie: null, expected: 401 });
@@ -196,9 +293,12 @@ try {
     const otherWins = await fixture([addon]);
     const removed = await fixture([addon]);
     const ended = await fixture([addon]);
+    const menuTofu = (await fixture([addon])).tasks[addon.name];
+    const menuBeanSprout = (await fixture([beanSprout])).tasks[beanSprout.name];
     const browserCookie = firstCookie;
     await withPromotionChrome({ base, cookie: browserCookie }, async ({ navigate, wait, evaluate, click }) => {
       const control = task => `document.querySelector('[data-kds-status-task="${task.taskId}"]')`;
+      const center = task => `document.querySelector('[data-kds-menu-task="${task.taskId}"]')`;
       const waiting = task => `${control(task)}?.textContent.includes("대기중")`;
       const ready = async () => {
         await wait(waiting(addonTask), "waiting add-on is rendered");
@@ -219,11 +319,48 @@ try {
       const start = async task => {
         await wait(waiting(task), "waiting task before click");
         await evaluate(`(() => { window.addonStartedAt = performance.now(); ${control(task)}.click(); })()`);
-        await wait(`${control(task)}?.textContent.startsWith("3") && ${control(task)}?.textContent.includes("눌러 취소")`, "3-second countdown shown");
+        await wait(`${control(task)}?.textContent.startsWith("3") && ${control(task)}?.lastElementChild?.textContent === "완료중"`, "3-second countdown shown");
+        assert.equal(await evaluate(`getComputedStyle(${control(task)}.lastElementChild).whiteSpace`), "nowrap");
       };
       const requests = () => evaluate("window.addonRequests.length");
       await navigate("/tdkkds");
       await ready();
+      const startFromMenu = async task => {
+        await wait(`${center(task)} && ${waiting(task)}`, "waiting independent ADDON before menu click");
+        await click(center(task));
+        await wait(`${control(task)}?.textContent.startsWith("3") && ${control(task)}?.lastElementChild?.textContent === "완료중"`, "menu click shows 3-second countdown");
+        assert.ok(["rgb(109, 40, 217)", "rgb(196, 181, 253)"].includes(await evaluate(`getComputedStyle(${control(task)}).backgroundColor`)));
+      };
+      const beforeMenuCompletion = await requests();
+      await startFromMenu(menuTofu);
+      assert.equal((await row(menuTofu)).status, "WAITING");
+      await wait(`${control(menuTofu)}?.textContent.startsWith("2")`, "menu click shows 2-second countdown");
+      await wait(`${control(menuTofu)}?.textContent.startsWith("1")`, "menu click shows 1-second countdown");
+      await wait(`!${control(menuTofu)} || ${control(menuTofu)}.textContent.includes("조리완료")`, "menu click completes ADDON");
+      assert.equal((await row(menuTofu)).status, "DONE");
+      assert.equal(await requests(), beforeMenuCompletion + 1);
+      await startFromMenu(menuBeanSprout);
+      await click(control(menuBeanSprout));
+      await wait(waiting(menuBeanSprout), "status click cancels menu countdown");
+      await delay(3200);
+      assert.equal((await row(menuBeanSprout)).status, "WAITING");
+      assert.equal(await requests(), beforeMenuCompletion + 1);
+      await start(menuBeanSprout);
+      await click(center(menuBeanSprout));
+      await wait(waiting(menuBeanSprout), "menu click cancels status countdown");
+      await delay(3200);
+      assert.equal(await requests(), beforeMenuCompletion + 1);
+      await evaluate(`(() => { ${center(menuBeanSprout)}.click(); ${control(menuBeanSprout)}.click(); ${center(menuBeanSprout)}.click(); ${control(menuBeanSprout)}.click(); })()`);
+      await wait(waiting(menuBeanSprout), "mixed rapid clicks leave no countdown");
+      await delay(3200);
+      assert.equal(await requests(), beforeMenuCompletion + 1);
+      await startFromMenu(menuBeanSprout);
+      await wait(`${control(menuBeanSprout)}?.textContent.startsWith("2")`, "bean sprout shows 2-second countdown");
+      await wait(`${control(menuBeanSprout)}?.textContent.startsWith("1")`, "bean sprout shows 1-second countdown");
+      await wait(`!${control(menuBeanSprout)} || ${control(menuBeanSprout)}.textContent.includes("조리완료")`, "bean sprout menu click completes ADDON");
+      assert.equal((await row(menuBeanSprout)).status, "DONE");
+      assert.equal(await requests(), beforeMenuCompletion + 2);
+      await evaluate("window.addonRequests = []");
       await start(addonTask);
       assert.equal(await requests(), 0);
       assert.equal((await row(addonTask)).status, "WAITING");
@@ -281,6 +418,8 @@ try {
       }
       await evaluate("window.holdAddon = true");
       await start(addonTask);
+      await wait(`${control(addonTask)}?.textContent.startsWith("2") && ${control(addonTask)}?.lastElementChild?.textContent === "완료중"`, "2-second countdown shown");
+      await wait(`${control(addonTask)}?.textContent.startsWith("1") && ${control(addonTask)}?.lastElementChild?.textContent === "완료중"`, "1-second countdown shown");
       await wait("typeof window.releaseAddon === 'function'", "dispatch only when countdown expires");
       const elapsed = await evaluate("window.addonRequests.at(-1).ms - window.addonStartedAt");
       assert.ok(elapsed >= 3000, `completion sent too early: ${elapsed}ms`);
@@ -314,19 +453,30 @@ try {
   assert.equal(finalized.data.completed, true);
   assert.equal((await row(potTask)).status, "DONE");
   console.log("PASS API/DB: authorization, type protection, two KDS sessions, cancelled/closed rows, visit lock race and existing table/pot/solo transitions");
-  if (process.argv.includes("--pot-controls")) await verifyPotControls({ base, api, act, menu, fixture, state, row,
+  if (process.argv.includes("--pot-controls")) await verifyPotControls({ base, api, act, menu, fixture, state, row, query,
     closeVisit, cancelItem, otherCookie, firstCookie, browser: process.argv.includes("--browser") });
   if (process.argv.includes("--table-controls")) await verifyTableControls({ base, api, act, menu, fixture, state, row,
     closeVisit, cancelItem, otherCookie, firstCookie, openOrderReaders, browser: process.argv.includes("--browser") });
+  if (process.argv.includes("--real-tofu")) await verifyRealTofu({ base, api, menu, fixture, state, row, query,
+    firstCookie, browser: process.argv.includes("--browser") });
+  }
 } finally {
   try {
+    await db.beginTransaction();
+    // Serialize cleanup with syncKdsOrders so it cannot recreate tasks while
+    // their fixture orders are being deleted.
+    await query("SELECT cursor_id FROM kds_sync_cursor WHERE cursor_id=1 FOR UPDATE");
+    for (const sessionId of sessions) await query("UPDATE table_sessions SET status='CLOSED' WHERE session_id=?", [sessionId]);
     for (const orderId of orders) {
       await query("DELETE FROM kds_tasks WHERE order_id=?", [orderId]);
       await query("DELETE FROM order_items WHERE order_id=?", [orderId]);
       await query("DELETE FROM orders WHERE order_id=?", [orderId]);
     }
     for (const qrSessionId of qrSessions) await query("DELETE FROM qr_sessions WHERE qr_session_id=?", [qrSessionId]);
-    for (const sessionId of sessions) await query("DELETE FROM table_sessions WHERE session_id=?", [sessionId]);
+    for (const sessionId of sessions) {
+      await query("DELETE FROM kds_table_order WHERE session_id=?", [sessionId]);
+      await query("DELETE FROM table_sessions WHERE session_id=?", [sessionId]);
+    }
     for (const { tableId, tableName } of tables) await query("DELETE FROM dining_tables WHERE table_id=? AND table_no=?", [tableId, tableName]);
     for (const id of menus) await query("DELETE FROM menus WHERE menu_id=? AND LEFT(menu_code,?)=?", [id, tag.length, tag]);
     for (const { sessionId, trustId } of credentials) {
@@ -334,8 +484,25 @@ try {
       await query("DELETE FROM program_trust_tokens WHERE token_id=?", [trustId]);
     }
     if (staffId) await query("DELETE FROM staff WHERE staff_id=? AND staff_code=?", [staffId, tag]);
+    await db.commit();
     console.log("PASS fixture cleanup");
+  } catch (error) {
+    await db.rollback();
+    throw error;
   } finally {
-    await db.end();
+    try {
+      if (suiteBundleSettings !== null) for (const key of ["kds_order_bundle_enabled", "kds_order_bundle_minutes"]) {
+        const saved = suiteBundleSettings.find(setting => setting.setting_key === key);
+        if (saved) await query("UPDATE system_settings SET setting_value=? WHERE setting_key=?", [saved.setting_value, key]);
+        else await query("DELETE FROM system_settings WHERE setting_key=?", [key]);
+      }
+      if (suiteBundleSettings !== null) {
+        const restored = await query("SELECT setting_key,setting_value FROM system_settings WHERE setting_key IN (?,?)", ["kds_order_bundle_enabled", "kds_order_bundle_minutes"]);
+        assert.deepEqual(normalizeSettings(restored), normalizeSettings(suiteBundleSettings), "suite bundle settings are restored");
+        console.log("PASS bundle settings restoration");
+      }
+    } finally {
+      await db.end();
+    }
   }
 }

@@ -212,6 +212,19 @@ try {
         return !!panel && panel.textContent.includes(${JSON.stringify(applied)}) &&
           panel.textContent.includes(${JSON.stringify(remainder)}) && panel.textContent.includes("결제완료 시 미사용 차액 소멸 처리") && document.body.textContent.includes("추가 결제 금액0");
       })()`;
+      const couponLayout = () => evaluate(`(() => {
+        const modal = [...document.querySelectorAll('section[role="dialog"]')].find(section => section.querySelector('[aria-label="결제수단 선택"]'));
+        const grid = modal?.querySelector(":scope > div.grid");
+        const cash = grid?.children[1];
+        const keypad = grid?.children[2];
+        const coupon = cash?.querySelector("[data-visit-coupon]");
+        const actions = cash?.querySelector("[data-payment-primary-actions]");
+        const completion = actions?.querySelector("button:last-child");
+        const reset = [...(keypad?.querySelectorAll("button") ?? [])].find(button => button.textContent.trim() === "결제 초기화");
+        const receipt = [...(keypad?.querySelectorAll("button") ?? [])].find(button => button.textContent.trim().startsWith("영수증"));
+        const rect = element => { const box = element?.getBoundingClientRect(); return box && {top:box.top,bottom:box.bottom}; };
+        return {coupon:rect(coupon),actions:rect(actions),completion:rect(completion),reset:rect(reset),receipt:rect(receipt)};
+      })()`);
       const submitOrder = async (name, qty) => {
         const add = `document.querySelector(${JSON.stringify(`button[aria-label=${JSON.stringify(name + " 주문예정에 1개 추가")}]`)})`;
         await wait(`document.querySelector('.pos-category-button:not(:disabled)') && !!(${add})`, `table is selected and menu ${name} is available`);
@@ -239,6 +252,12 @@ try {
       await click(button("2", otherPayment));
       await click(button("확인", otherPayment));
       await wait(visible("-20,000", "10,000"), "initial coupon balance");
+      const couponBounds = await couponLayout();
+      assert.ok(couponBounds.coupon && couponBounds.actions && couponBounds.completion && couponBounds.reset && couponBounds.receipt,
+        "coupon details and both button groups must remain visible together");
+      assert.ok(couponBounds.coupon.bottom <= couponBounds.actions.top, "coupon details must not overlap the bottom-aligned payment actions");
+      assert.ok(Math.abs(couponBounds.completion.bottom - Math.max(couponBounds.reset.bottom, couponBounds.receipt.bottom)) <= 1,
+        "coupon checkout keeps center and right buttons bottom-aligned");
       await registered();
       await click(paymentDialog);
       await wait('!document.querySelector("[data-visit-coupon]")', "leave payment modal");

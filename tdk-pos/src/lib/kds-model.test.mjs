@@ -181,6 +181,20 @@ test("completed elapsed display respects each menu's saved setting in a shared p
     { enabledNames: ["단품"], mixed: false });
 });
 
+test("elapsed display stays independent of simple ADDON completion safety and attached ADDON flags", () => {
+  for (const simple of [false, true]) for (const timer of [false, true]) {
+    const [draft] = buildKdsTaskDrafts(10, [item(1, "ADDON", { kdsSimpleCook: simple, kdsCompletionTimer: timer })]);
+    assert.equal(draft.members[0].completionTimer, timer);
+    assert.deepEqual(kdsCompletedTimerDisplay([{ name: "두부추가", kind: "ADDON", completionTimer: timer }], "SOLO"),
+      { enabledNames: timer ? ["두부추가"] : [], mixed: false });
+  }
+  assert.deepEqual(kdsCompletedTimerDisplay([
+    { name: "대표 OFF", kind: "POT", completionTimer: false },
+    { name: "종속 ON", kind: "ADDON", completionTimer: true },
+    { name: "구성품 ON", kind: "COMPONENT", completionTimer: true },
+  ], "POT"), { enabledNames: [], mixed: false });
+});
+
 test("different pot cooking groups remain independent and ambiguous unkeyed addons stay visible", () => {
   const drafts = buildKdsTaskDrafts(12, [
     item(1, "POT", { kdsGroupKey: "STEW" }),

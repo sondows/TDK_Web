@@ -1,7 +1,7 @@
 import type { KdsViewTask } from "@/lib/kds-server";
 import { kdsCompletedElapsedMinutes } from "@/lib/kds-model";
 
-const elapsedMinutes = (from: number, now: number) => Math.max(0, Math.floor((now - from) / 60_000));
+export const elapsedMinutes = (from: number, now: number) => Math.max(0, Math.floor((now - from) / 60_000));
 
 /** Shared read-only timer label, based only on persisted KDS task timestamps. */
 export function kdsTaskElapsedLabel(task: KdsViewTask, now: number): number | string {

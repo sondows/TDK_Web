@@ -1,5 +1,4 @@
-const cookOptionSignature = (options: Array<{ name: string }>) =>
-  [...new Set(options.map(option => option.name.trim()).filter(Boolean))].sort().join("|");
+import { kdsCookOptionSignature } from "@/lib/kds-model";
 
 /** Keep table sessions independent while placing members of a party in one card. */
 export type KdsPartyTask = {
@@ -7,6 +6,7 @@ export type KdsPartyTask = {
   tableId?: number | null;
   orderId?: number;
   orderBundleKey?: string | null;
+  cookingWindowKey?: string | null;
   orderedAtMs?: number;
   confirmedAtMs?: number;
   groupId: number | null;
@@ -27,6 +27,29 @@ export type KdsPartyTask = {
 export type KdsTableGroup<T> = { sessionId: number; tasks: T[] };
 export type KdsPartyCard<T> = { key: string; tables: KdsTableGroup<T>[] };
 
+export function sameKdsSession(left: unknown, right: unknown): boolean {
+  return typeof left === "number" && Number.isSafeInteger(left) && left > 0 && left === right;
+}
+
+/** Select possible members only. Callers must validate persisted states before mutation. */
+export function selectKdsCookingUnit<T extends {
+  taskId: number; tableId?: number | null; sessionId: number; cookingWindowKey?: string | null;
+  kind: "POT" | "SOLO"; cancelled: boolean;
+  items: ReadonlyArray<{ kind: string; kdsKind?: string }>;
+}>(tasks: readonly T[], taskId: number): T[] {
+  const target = tasks.find(task => task.taskId === taskId);
+  if (!target || target.kind !== "POT" || target.cancelled || !target.cookingWindowKey ||
+      !Number.isSafeInteger(target.tableId) || target.tableId! <= 0 ||
+      !sameKdsSession(target.sessionId, target.sessionId)) return [];
+  return tasks.filter(task => {
+    if (task.cancelled || task.tableId !== target.tableId || !sameKdsSession(task.sessionId, target.sessionId) ||
+        task.cookingWindowKey !== target.cookingWindowKey) return false;
+    if (task.kind === "POT") return true;
+    const primary = task.items.filter(item => item.kind !== "COMPONENT");
+    return primary.length > 0 && primary.every(item => item.kdsKind === "ADDON");
+  });
+}
+
 /** Attach a separately submitted add-on to one unambiguous, still-relevant pot in the same time bundle. */
 export function attachKdsOrderBundleAddons<T extends KdsPartyTask & {
   taskId: number; confirmedAtMs: number; completedAtMs: number | null; compatibilityKey: string;
@@ -44,16 +67,34 @@ export function attachKdsOrderBundleAddons<T extends KdsPartyTask & {
   // separate valid orders when party membership differs between sessions.
   const tableOrderBundles = bundleWindowMs > 0 ? buildKdsTableOrderBundleKeys(tasks, bundleWindowMs) : new Map<string, string>();
   for (const addon of tasks) {
-    if (addon.simpleCook || addon.kind !== "SOLO" || addon.cancelled ||
+    if (!Number.isSafeInteger(addon.sessionId) || addon.sessionId <= 0 || addon.kind !== "SOLO" || addon.cancelled ||
       (addon.status !== "WAITING" && addon.status !== "COOKING" && addon.status !== "DONE") ||
       addon.tableId == null || addon.orderId === undefined || !addon.items.length ||
       addon.items.some(item => item.kind === "COMPONENT" || item.kdsKind !== "ADDON")) continue;
+    if (addon.cookingWindowKey || bundleWindowMs === 0) {
+      const candidates = tasks.filter(pot => pot.kind === "POT" && !pot.simpleCook && !pot.cancelled &&
+        pot.tableId === addon.tableId && sameKdsSession(pot.sessionId, addon.sessionId) &&
+        (addon.cookingWindowKey ? pot.cookingWindowKey === addon.cookingWindowKey : pot.orderId === addon.orderId) && pot.status === addon.status &&
+        (pot.completionRequestedAtMs ?? null) === (addon.completionRequestedAtMs ?? null) &&
+        (pot.completionRequestScope ?? null) === (addon.completionRequestScope ?? null) &&
+        (pot.completionRequestId ?? null) === (addon.completionRequestId ?? null) &&
+        (pot.status !== "DONE" || (pot.completedAtMs !== null && addon.completedAtMs !== null &&
+          pot.completedAtMs >= addon.confirmedAtMs && pot.completedAtMs >= addon.completedAtMs)))
+        .sort((a, b) => a.confirmedAtMs - b.confirmedAtMs || (a.orderId ?? 0) - (b.orderId ?? 0) || a.taskId - b.taskId);
+      const target = candidates[0];
+      if (!target) continue;
+      target.displayAddonItems.push(...addon.items.map(item => ({ ...item, kind: "ADDON" as const, kdsKind: "ADDON" as const })));
+      target.displayAddonTaskIds.push(addon.taskId);
+      addon.displayOnlyAsAddon = true;
+      continue;
+    }
+    if (addon.simpleCook) continue;
     const addonBundleKey = tableOrderBundles.get(`${addon.tableId}:${addon.orderId}`);
     if (!addonBundleKey) continue;
     const groupKeys = [...new Set(addon.items.map(item => item.kdsGroupKey?.trim() || null))];
     if (groupKeys.length !== 1) continue;
     const groupKey = groupKeys[0];
-    let candidates = tasks.filter(pot => pot.kind === "POT" && !pot.simpleCook && !pot.cancelled && pot.tableId === addon.tableId &&
+    let candidates = tasks.filter(pot => pot.kind === "POT" && !pot.simpleCook && !pot.cancelled && pot.tableId === addon.tableId && sameKdsSession(pot.sessionId, addon.sessionId) &&
       pot.orderId !== undefined && tableOrderBundles.get(`${pot.tableId}:${pot.orderId}`) === addonBundleKey &&
       (pot.completionRequestedAtMs == null || (addon.completionRequestedAtMs === pot.completionRequestedAtMs &&
         addon.completionRequestScope === pot.completionRequestScope && addon.completionRequestId === pot.completionRequestId)) &&
@@ -73,7 +114,7 @@ export function attachKdsOrderBundleAddons<T extends KdsPartyTask & {
         : new Set(candidates.map(pot => pot.compatibilityKey)).size === 1 ? candidates : [];
       candidates = defaultGroup;
     }
-    const addonSignature = cookOptionSignature(addon.items.flatMap(item => item.options).map(option => ({ name: option.name })));
+    const addonSignature = kdsCookOptionSignature(addon.items.flatMap(item => item.options).map(option => ({ name: option.name })));
     if (addonSignature) candidates = candidates.filter(pot => pot.cookSignature === addonSignature);
     if (candidates.length !== 1) continue;
     const target = candidates[0];
@@ -274,9 +315,10 @@ export function completeKdsTableOrder(
   return [...requestedIds, ...missing];
 }
 
-/** Only tasks with the same pot recipe and identical cooking state share one control. */
+/** Share a control only when persisted cooking state matches; use the cooking window when available. */
 export function groupKdsPotDisplayRows<T extends {
-  sessionId: number; orderId: number; orderBundleKey?: string | null; kind: "POT" | "SOLO"; sessionKind: KdsPartyTask["sessionKind"];
+  sessionId: number; orderId: number; orderBundleKey?: string | null; cookingWindowKey?: string | null;
+  taskId?: number; joinedPotTaskId?: number | null; confirmedAtMs?: number; kind: "POT" | "SOLO"; sessionKind: KdsPartyTask["sessionKind"];
   compatibilityKey: string; cookSignature?: string; status: "WAITING" | "COOKING" | "DONE";
   startedAtMs: number | null; completedAtMs: number | null; changedAtMs?: number | null; completionRequestId: string | null;
   completionRequestScope: "TASK" | "TABLE" | null; completionRequestedAtMs: number | null; cancelled: boolean; simpleCook?: boolean;
@@ -288,9 +330,16 @@ export function groupKdsPotDisplayRows<T extends {
   for (const task of tasks) {
     if (task.kind !== "POT" || task.sessionKind !== "DINE_IN" || task.cancelled) continue;
     if (task.simpleCook) { rows.push([task]); continue; }
-    const orderBundleKey = task.orderBundleKey ?? String(task.orderId);
-    const key = [task.sessionId, orderBundleKey, task.compatibilityKey, task.cookSignature ?? "", task.status, task.changedAtMs, task.startedAtMs, task.completedAtMs,
-      task.completionRequestScope, task.completionRequestId, task.completionRequestedAtMs].join(":");
+    const anchor = task.joinedPotTaskId == null ? undefined : tasks.find(candidate => candidate.taskId === task.joinedPotTaskId &&
+      candidate.kind === "POT" && !candidate.cancelled && candidate.sessionId === task.sessionId &&
+      candidate.cookingWindowKey && candidate.cookingWindowKey === task.cookingWindowKey && candidate.status === task.status &&
+      candidate.completionRequestScope === task.completionRequestScope && candidate.completionRequestId === task.completionRequestId &&
+      candidate.completionRequestedAtMs === task.completionRequestedAtMs);
+    const base = anchor ?? task;
+    const orderBundleKey = base.orderBundleKey ?? String(base.orderId);
+    const key = [base.sessionId, base.cookingWindowKey ?? orderBundleKey,
+      ...(base.cookingWindowKey ? [] : [base.compatibilityKey, base.cookSignature ?? ""]), base.status, base.changedAtMs, base.startedAtMs, base.completedAtMs,
+      base.completionRequestScope, base.completionRequestId, base.completionRequestedAtMs].join(":");
     let row = keys.get(key);
     if (!row) { row = []; keys.set(key, row); rows.push(row); }
     row.push(task);
@@ -298,12 +347,13 @@ export function groupKdsPotDisplayRows<T extends {
   const addons = tasks.filter(task => !task.simpleCook && !task.displayOnlyAsAddon && task.kind === "SOLO" && task.sessionKind === "DINE_IN" && !task.cancelled &&
     task.items.some(item => item.kind !== "COMPONENT" && item.kdsKind === "ADDON"));
   for (const addon of addons) {
+    if (!Number.isSafeInteger(addon.sessionId) || addon.sessionId <= 0) continue;
     const addonGroupKeys = [...new Set(addon.items
       .filter(item => item.kind !== "COMPONENT" && item.kdsKind === "ADDON")
       .map(item => item.kdsGroupKey?.trim() || null))];
     if (addonGroupKeys.length !== 1) continue;
     const addonGroupKey = addonGroupKeys[0];
-    const addonSignature = cookOptionSignature(addon.items
+    const addonSignature = kdsCookOptionSignature(addon.items
       .filter(item => item.kind !== "COMPONENT" && item.kdsKind === "ADDON")
       .flatMap(item => item.options ?? []).map(option => ({ name: option.name })));
     const sameOrderPotRows = rows.filter(row => row[0].sessionId === addon.sessionId &&
@@ -328,9 +378,11 @@ export function groupKdsPotDisplayRows<T extends {
   }
   const grouped = new Set(rows.flat());
   for (const task of tasks) if (!task.displayOnlyAsAddon && !grouped.has(task)) rows.push([task]);
-  for (const row of rows) if (row.length > 1) row.sort((a, b) =>
-    Number(b.items.some(item => item.kind === "POT" && item.name === "흑돼지김치찌개")) -
-    Number(a.items.some(item => item.kind === "POT" && item.name === "흑돼지김치찌개")));
+  for (const row of rows) if (row.length > 1) row.sort((a, b) => a.cookingWindowKey && b.cookingWindowKey
+    ? Number(b.kind === "POT") - Number(a.kind === "POT") || (a.confirmedAtMs ?? 0) - (b.confirmedAtMs ?? 0) ||
+      a.orderId - b.orderId || (a.taskId ?? 0) - (b.taskId ?? 0)
+    : Number(b.items.some(item => item.kind === "POT" && item.name === "흑돼지김치찌개")) -
+      Number(a.items.some(item => item.kind === "POT" && item.name === "흑돼지김치찌개")));
   return rows;
 }
 
@@ -345,6 +397,36 @@ export function oldestKdsTableOrderedAtMs<T extends KdsPartyTask & { orderedAtMs
 
 type KdsOrderBundleSource = Pick<KdsPartyTask,
   "sessionId" | "tableId" | "orderId" | "confirmedAtMs" | "orderedAtMs" | "groupId" | "sessionKind">;
+
+/** Session-scoped fixed windows for cooking; the shared POS/party keys remain unchanged. */
+export function buildKdsCookingWindowKeys<T extends KdsOrderBundleSource>(tasks: T[], bundleWindowMs: number) {
+  const scopes = new Map<string, { tableId: number; sessionId: number; orders: Map<number, number> }>();
+  if (!Number.isFinite(bundleWindowMs) || bundleWindowMs <= 0) return new Map<string, string>();
+  for (const task of tasks) {
+    if (task.sessionKind !== "DINE_IN" || !Number.isSafeInteger(task.tableId) || task.tableId! <= 0 ||
+      !Number.isSafeInteger(task.sessionId) || task.sessionId <= 0 || !Number.isSafeInteger(task.orderId) || task.orderId! <= 0) continue;
+    const at = Number.isFinite(task.confirmedAtMs) ? task.confirmedAtMs! : task.orderedAtMs;
+    if (!Number.isFinite(at)) continue;
+    const scope = `${task.tableId}:${task.sessionId}`;
+    const entry = scopes.get(scope) ?? { tableId: task.tableId!, sessionId: task.sessionId, orders: new Map<number, number>() };
+    const previous = entry.orders.get(task.orderId!);
+    if (previous === undefined || at! < previous) entry.orders.set(task.orderId!, at!);
+    scopes.set(scope, entry);
+  }
+  const result = new Map<string, string>();
+  for (const { tableId, sessionId, orders } of scopes.values()) {
+    let anchorAt: number | undefined;
+    let anchorOrderId: number | undefined;
+    for (const [orderId, at] of [...orders].sort((a, b) => a[1] - b[1] || a[0] - b[0])) {
+      if (anchorAt === undefined || at - anchorAt > bundleWindowMs) {
+        anchorAt = at;
+        anchorOrderId = orderId;
+      }
+      result.set(`${tableId}:${sessionId}:${orderId}`, `cooking:${tableId}:${sessionId}:${anchorOrderId}`);
+    }
+  }
+  return result;
+}
 
 /** A fixed-anchor order-time bundle for one physical table, independent of party-card grouping. */
 export function buildKdsTableOrderBundleKeys<T extends KdsOrderBundleSource>(tasks: T[], bundleWindowMs: number) {
@@ -511,13 +593,14 @@ export function sortKdsPartyCardsByLatestOrder<T extends KdsPartyTask & { ordere
 export const partyHasActiveTask = <T extends KdsPartyTask>(card: KdsPartyCard<T>) =>
   card.tables.some(table => table.tasks.some(task => !task.displayOnlyAsAddon && (task.status !== "DONE" || task.cancelled)));
 
-export function countKdsTablesByStatus<T extends KdsPartyTask>(cards: KdsPartyCard<T>[], status: "preparing" | "completed") {
-  const countable = (task: T) => !task.displayOnlyAsAddon && !task.cancelled && (status === "preparing" ? task.status !== "DONE" : task.status === "DONE");
-  const identities = new Set<number | string>();
+/** Count the supplied display list, including completed context and waiting store rows. */
+export function countKdsVisibleTables<T extends KdsPartyTask>(cards: KdsPartyCard<T>[]) {
+  const identities = new Set<string>();
   for (const card of cards) for (const table of card.tables) {
-    if (!table.tasks.some(countable)) continue;
-    const representative = table.tasks.find(countable)!;
-    identities.add(representative.tableId ?? representative.sessionId);
+    const representative = table.tasks.find(task => !task.displayOnlyAsAddon);
+    if (!representative) continue;
+    identities.add(representative.sessionKind === "DINE_IN" && representative.tableId != null
+      ? `table:${representative.tableId}` : `session:${representative.sessionId}`);
   }
   return identities.size;
 }

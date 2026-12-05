@@ -1,10 +1,44 @@
+import { randomUUID } from "node:crypto";
 import { getCurrentKdsStaff } from "@/lib/kds-auth";
 import { isKdsPostCookTimerMinutes, kdsStartUndoWindowMs, MAX_KDS_COMPLETION_COUNTDOWN_SECONDS } from "@/lib/kds-model";
 import { cancelKdsTaskCompletion, completeWaitingKdsTask, finalizeKdsTaskCompletion, KdsActionError, requestKdsTaskCompletion, saveKdsBoilTime, updateKdsTask } from "@/lib/kds-server";
 import { getKdsCookingSettings } from "@/lib/kds-cooking-settings";
 import { getKdsCompletionCountdownSeconds } from "@/lib/kds-completion-countdown-setting";
 
+// Never log the error object: mysql errors can include SQL and bound customer data.
+function logUnexpectedKdsError(error: unknown, taskId: number, action: unknown, startedAt: number) {
+  try {
+    const details = error && typeof error === "object" ? error as Record<string, unknown> : {};
+    const redact = (value: string) => {
+      let text = value;
+      for (const [key, secret] of Object.entries(process.env)) {
+        if (secret && /PASSWORD|SECRET|TOKEN|DB_HOST|DB_USER|DB_NAME|USERPROFILE/.test(key)) text = text.split(secret).join("[redacted]");
+      }
+      return text.replace(/(['"`])(?:\\.|(?!\1)[\s\S])*?\1/g, "[redacted]")
+        .replace(/(?:https?|mysql):\/\/\S+/gi, "[redacted-url]")
+        .replace(/\b(?:password|pin|cookie|authorization|token|session|email|phone)\s*[:=]\s*\S+/gi, "[redacted-field]")
+        .replace(/\b[\w.+-]+@[\w.-]+\b/g, "[redacted-email]")
+        .replace(/\b\d{3}[- ]?\d{3,4}[- ]?\d{4}\b/g, "[redacted-phone]")
+        .replace(/\b(?:SELECT|INSERT INTO|UPDATE|DELETE FROM)\b[\s\S]*/gi, "[redacted-sql]")
+        .slice(0, 6000);
+    };
+    const message = error instanceof Error ? redact(error.message) : "Non-Error exception";
+    const frames = error instanceof Error ? error.stack?.split("\n").filter(line => /^\s+at /.test(line)).join("\n") : undefined;
+    console.error("[KDS_HTTP500]", {
+      requestId: randomUUID(), time: new Date().toISOString(),
+      elapsedMs: Math.round((performance.now() - startedAt) * 10) / 10,
+      path: `/api/kitchen/tasks/${taskId}`, method: "POST", action, taskId,
+      errorName: error instanceof Error ? redact(error.name) : typeof error,
+      errorCode: typeof details.code === "string" && /^[A-Z0-9_]+$/.test(details.code) ? details.code : null,
+      errorMessage: message, stack: frames ? redact(frames) : null,
+    });
+  } catch {
+    // Diagnostic failures must not change the existing API response.
+  }
+}
+
 export async function POST(request: Request, { params }: { params: Promise<{ taskId: string }> }) {
+  const requestStartedAt = performance.now();
   if (!(await getCurrentKdsStaff())) {
     return Response.json({ success: false, message: "KDS 로그인이 필요합니다." }, { status: 401 });
   }
@@ -84,7 +118,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ tas
     if (error instanceof KdsActionError) {
       return Response.json({ success: false, message: error.message }, { status: error.statusCode });
     }
-    console.error("KDS 작업 변경 오류:", error);
+    logUnexpectedKdsError(error, taskId, body.action, requestStartedAt);
     return Response.json({ success: false, message: "조리 상태를 변경하지 못했습니다." }, { status: 500 });
   }
 }

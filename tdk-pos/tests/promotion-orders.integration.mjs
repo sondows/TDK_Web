@@ -178,6 +178,8 @@ try {
   };
 
   const main = await table();
+  const couponLayoutVisit = await table();
+  await order(couponLayoutVisit.sessionId, [sea(1)]);
   const customer = await qrCustomer(main);
   const idempotencyKey = randomUUID();
   const initial = [{ menuId: stewId, qty: 1 }, sea(1)];
@@ -561,7 +563,7 @@ try {
     const visit = await table();
     const companion = await table();
     await order(companion.sessionId, [sea(1)]);
-    await withPromotionChrome({ base, cookie: pos }, async ({ navigate, wait, click, button, evaluate }) => {
+    await withPromotionChrome({ base, cookie: pos }, async ({ navigate, wait, click, button, evaluate, setViewport, screenshot }) => {
       const posPath = `/tdkpos?refreshTables=1&selectedTableId=${visit.id}`;
       await navigate(posPath);
       await wait('!document.querySelector("[data-pos-promotion-detail]") && !document.querySelector("[data-pos-promotion-summary]")', "no promotion detail before a qualifying order");
@@ -619,7 +621,11 @@ try {
           const path = new URL(input instanceof Request ? input.url : input, location.href).pathname;
           if (path === "/api/pos-settings/receipt-auto-print") return Response.json({success: true, enabled: false});
           if (path === "/api/pos-settings/payment-auto-complete") return Response.json({success: true, seconds: 0});
-          if (path === "/cash-drawer/open") return Response.json({ok: true});
+          if (path === "/cash-drawer/open") {
+            window.cashDrawerRequests = (window.cashDrawerRequests ?? 0) + 1;
+            if (window.holdCashDrawer) await new Promise(resolve => { window.releaseCashDrawer = resolve; });
+            return Response.json({ok: true});
+          }
           const response = await request(input, options);
           if (path === "/api/checkouts" && options?.body) {
             const data = await response.clone().json();
@@ -632,29 +638,171 @@ try {
       const close = 'document.querySelector(\'button[aria-label="결제창 닫기"]\')';
       await wait(`(() => { if (${close}) return true; (${button("계산")})?.click(); return false; })()`, "open discounted checkout");
       await wait('document.body.textContent.includes("총 결제금액22,000원")', "22,000 checkout total");
+      const verifyPaymentLayout = async () => {
+        const layout = await evaluate(`(() => {
+          const modal = [...document.querySelectorAll('section[role="dialog"]')].find(section => section.querySelector('[aria-label="결제수단 선택"]'));
+          const header = modal?.querySelector(":scope > header");
+          const prepaidBack = modal?.querySelector('button[aria-label="선불결제"]');
+          const cashBox = modal?.querySelector('button[aria-label="CashBox: 현금서랍 열기"]');
+          const existingBack = header?.querySelector('button[aria-label="결제창 닫기"]');
+          const customer = header?.querySelector('button[aria-label="고객 선택"]');
+          const grid = modal?.querySelector(":scope > div.grid");
+          const [order, cash, keypad] = grid?.children ?? [];
+          const detailTab = [...(order?.querySelectorAll('nav[aria-label="결제 주문 정보"] button') ?? [])].find(candidate => candidate.textContent.trim() === "주문상세");
+          const methods = cash?.querySelector('[aria-label="결제수단 선택"]');
+          const actionGroup = cash?.querySelector("[data-payment-primary-actions]");
+          const methodButtons = [...(methods?.querySelectorAll("button") ?? [])];
+          const completion = [...(cash?.querySelectorAll("button") ?? [])].find(candidate => candidate.textContent.trim().startsWith("결제완료"));
+          const reset = [...(keypad?.querySelectorAll("button") ?? [])].find(candidate => candidate.textContent.trim() === "결제 초기화");
+          const receipt = [...(keypad?.querySelectorAll("button") ?? [])].find(candidate => candidate.textContent.trim().startsWith("영수증"));
+          const number = [...(keypad?.querySelectorAll("button") ?? [])].find(candidate => candidate.textContent.trim() === "1");
+          const totalLabel = [...(cash?.querySelectorAll("div") ?? [])].find(candidate => candidate.textContent.trim() === "총 결제금액");
+          const amount = totalLabel?.nextElementSibling;
+          const rect = element => { const box = element?.getBoundingClientRect(); return box && {left:box.left,right:box.right,top:box.top,bottom:box.bottom,width:box.width,height:box.height}; };
+          const prepaidStyle = prepaidBack && getComputedStyle(prepaidBack);
+          const boxStyle = element => { const s = getComputedStyle(element); return {border:s.borderTopWidth,borderStyle:s.borderTopStyle,radius:s.borderTopLeftRadius,background:s.backgroundColor,color:s.color}; };
+          return {detailTab:rect(detailTab),detailTabCss:detailTab && {fontSize:getComputedStyle(detailTab).fontSize,lineHeight:getComputedStyle(detailTab).lineHeight,padding:getComputedStyle(detailTab).padding,border:getComputedStyle(detailTab).borderTopWidth},cashBox:rect(cashBox),cashBoxStyle:boxStyle(cashBox),prepaidBoxStyle:boxStyle(prepaidBack),utilityRow:rect(modal?.querySelector('[data-payment-utility-actions]')),totalLabel:rect(totalLabel),modal:rect(modal),header:rect(header),headerDisplay:header && getComputedStyle(header).display,headerColumns:header && getComputedStyle(header).gridTemplateColumns,headerChildren:[...(header?.children ?? [])].map(rect),prepaidBack:rect(prepaidBack),existingBack:rect(existingBack),customer:rect(customer),prepaidStyle:prepaidStyle && {fontSize:prepaidStyle.fontSize,fontWeight:prepaidStyle.fontWeight},order:rect(order),cash:rect(cash),keypad:rect(keypad),methods:rect(methods),actionGroup:rect(actionGroup),methodButtons:methodButtons.map(rect),
+            completion:rect(completion),reset:rect(reset),receipt:rect(receipt),number:rect(number),amount:rect(amount),
+            methodColumn:methods?.closest("section")===cash,completionColumn:completion?.closest("section")===cash,
+            resetColumn:reset?.closest("section")===keypad,receiptColumn:receipt?.closest("section")===keypad,
+            prepaidDisabled:prepaidBack?.disabled,resetDisabled:reset?.disabled,receiptDisabled:receipt?.disabled,completionDisabled:completion?.disabled,viewportWidth:innerWidth};
+        })()`);
+        assert.ok(layout.modal && layout.header && layout.prepaidBack && layout.existingBack && layout.customer && layout.order && layout.cash && layout.keypad && layout.methods && layout.actionGroup && layout.completion && layout.reset && layout.receipt,
+          "checkout columns and all controls must render");
+        assert.equal(layout.prepaidStyle.fontSize, "14px");
+        assert.equal(layout.prepaidStyle.fontWeight, "500");
+        assert.equal(layout.prepaidDisabled, true, "prepaid action is disabled when no payment has been confirmed");
+        const near = (actual, expected, label) => assert.ok(Math.abs(actual - expected) <= 0.02, `${label}: ${actual} vs ${expected}`);
+        for (const item of [layout.prepaidBack, layout.cashBox]) {
+          near(item.height, layout.detailTab.height, "utility height matches order detail tab");
+          near(item.top, layout.detailTab.top, "utility top matches order detail tab");
+          near(item.width, (layout.completion.width - 8) / 2, "utility receives half of completion width after gap");
+        }
+        near(layout.cashBox.left - layout.prepaidBack.right, 8, "utility gap");
+        near(layout.utilityRow.width, layout.completion.width, "utility total width");
+        near(layout.prepaidBack.left, layout.completion.left, "utility and completion left edge");
+        near(layout.cashBox.right, layout.completion.right, "utility and completion right edge");
+        near(layout.totalLabel.top - layout.detailTab.top, 60, "total label keeps its measured vertical position");
+        assert.ok(layout.utilityRow.top >= layout.header.bottom && layout.utilityRow.bottom <= layout.totalLabel.top, "utility buttons remain below header and above total");
+        for (const style of [layout.cashBoxStyle, layout.prepaidBoxStyle]) {
+          assert.equal(style.border, "1px");
+          assert.equal(style.borderStyle, "solid");
+          assert.equal(style.radius, "6px");
+          assert.notEqual(style.background, "rgba(0, 0, 0, 0)");
+        }
+        assert.notEqual(layout.cashBoxStyle.color, layout.prepaidBoxStyle.color, "disabled prepaid has a muted label");
+        assert.ok(Math.abs(layout.header.right - layout.customer.right - 20) <= 1,
+          `customer menu button keeps a 20px right inset: ${JSON.stringify({ header: layout.header, customer: layout.customer })}`);
+        assert.ok(layout.prepaidBack.right < layout.customer.left, "center and customer controls do not overlap");
+        assert.ok(layout.order.width > 300 && layout.methodColumn && layout.completionColumn && layout.resetColumn && layout.receiptColumn,
+          "primary controls belong to CashBox and utility controls belong to the keypad column");
+        assert.ok(layout.methods.top > layout.amount.bottom && layout.completion.top > layout.methods.bottom,
+          "payment actions follow the total in the center column");
+        assert.ok(Math.max(...layout.methodButtons.map(item => item.width)) - Math.min(...layout.methodButtons.map(item => item.width)) <= 1,
+          "card, cash and other buttons have equal widths");
+        assert.ok(layout.methodButtons.every(item => item.height >= 76));
+        assert.ok(layout.reset.top >= layout.number.bottom && layout.receipt.top >= layout.number.bottom,
+          "reset and receipt sit below the numeric keypad");
+        assert.ok(Math.abs(layout.completion.bottom - Math.max(layout.reset.bottom, layout.receipt.bottom)) <= 1,
+          "center completion and right utility buttons share the same bottom edge");
+        assert.equal(layout.resetDisabled, true);
+        assert.equal(layout.receiptDisabled, true);
+        assert.equal(layout.completionDisabled, true);
+        assert.ok(layout.modal.left >= 0 && layout.modal.right <= layout.viewportWidth);
+        console.log("PAYMENT_UTILITY_LAYOUT", JSON.stringify({viewport:layout.viewportWidth,tab:layout.detailTab,tabCss:layout.detailTabCss,prepaid:layout.prepaidBack,cashBox:layout.cashBox,row:layout.utilityRow,completion:layout.completion,total:layout.totalLabel}));
+      };
+      await verifyPaymentLayout();
+      await screenshot('.codex-backups/payment-utility-alignment-1440.png');
+      const drawerButton = 'document.querySelector(\'button[aria-label="CashBox: 현금서랍 열기"]\')';
+      await evaluate('window.holdCashDrawer = true');
+      await click(drawerButton);
+      await wait(`window.cashDrawerRequests === 1 && ${drawerButton}.disabled`, "CashBox opens existing drawer request and disables while pending");
+      await evaluate('window.holdCashDrawer = false; window.releaseCashDrawer()');
+      await wait(`!${drawerButton}.disabled`, "CashBox re-enables after request");
+      await setViewport({ width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await verifyPaymentLayout();
+      await setViewport({ width: 1024, height: 700, deviceScaleFactor: 1, mobile: false });
+      await verifyPaymentLayout();
+      await screenshot('.codex-backups/payment-utility-alignment-1024.png');
+      await click('document.querySelector(\'button[aria-label="고객 선택"]\')');
+      await wait('document.querySelectorAll(\'section[role="dialog"]\').length === 2', "customer menu opens from the right header button");
+      const customerPickerBounds = await evaluate(`(() => { const dialogs = [...document.querySelectorAll('section[role="dialog"]')]; const bounds = dialogs.at(-1)?.getBoundingClientRect(); return bounds && {left:bounds.left,right:bounds.right,top:bounds.top,bottom:bounds.bottom,width:innerWidth,height:innerHeight}; })()`);
+      assert.ok(customerPickerBounds && customerPickerBounds.left >= 0 && customerPickerBounds.right <= customerPickerBounds.width && customerPickerBounds.top >= 0 && customerPickerBounds.bottom <= customerPickerBounds.height,
+        `customer picker stays within the small viewport: ${JSON.stringify(customerPickerBounds)}`);
+      await click('document.querySelector(\'button[aria-label="고객 선택 닫기"]\')');
+      await wait('document.querySelectorAll(\'section[role="dialog"]\').length === 1', "customer menu closes through its existing back control");
+      await setViewport({ width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
+      const keypadOne = `(() => { const modal = [...document.querySelectorAll('section[role="dialog"]')].find(section => section.querySelector('[aria-label="결제수단 선택"]')); const keypad = modal?.querySelector(':scope > div.grid')?.children[2]; const digit = [...(keypad?.querySelectorAll('button') ?? [])].find(item => item.textContent.trim() === '1'); if (!digit) return false; digit.click(); return true; })()`;
+      const keypadOneReady = `(() => { const modal = [...document.querySelectorAll('section[role="dialog"]')].find(section => section.querySelector('[aria-label="결제수단 선택"]')); const keypad = modal?.querySelector(':scope > div.grid')?.children[2]; return [...(keypad?.querySelectorAll('button') ?? [])].some(item => item.textContent.trim() === '1'); })()`;
+      const prepaidDisabled = `(() => { const modal = [...document.querySelectorAll('section[role="dialog"]')].find(section => section.querySelector('[aria-label="결제수단 선택"]')); return modal?.querySelector('button[aria-label="선불결제"]')?.disabled; })()`;
+      await evaluate(`(() => { const modal = [...document.querySelectorAll('section[role="dialog"]')].find(section => section.querySelector('[aria-label="결제수단 선택"]')); modal?.querySelector('button[aria-label="선불결제"]')?.click(); return true; })()`);
+      assert.equal(await evaluate(`!!(${close})`), true, "clicking disabled prepaid at zero leaves checkout open");
+      assert.equal(await evaluate(`(() => { const modal = [...document.querySelectorAll('section[role="dialog"]')].find(section => section.querySelector('[aria-label="결제수단 선택"]')); const prepaid = modal?.querySelector('button[aria-label="선불결제"]'); if (!prepaid) return false; prepaid.disabled = false; prepaid.click(); return !!(${close}); })()`), true,
+        "prepaid handler guard keeps checkout open if a zero-amount click is forced");
+      await click('document.querySelector(\'button[aria-label="결제창 닫기"]\')');
+      await wait(`!${close}`, "existing back button closes checkout with zero entered");
+      assert.equal((await readBill(visit)).paid, 0, "back at zero does not register a payment");
+      await click(button("계산"));
+      await wait(`!!(${close})`, "reopen checkout after zero-amount back");
+      await wait(keypadOneReady, "checkout keypad loaded for zero-payment validation");
+      const emptyBill = await readBill(visit);
+      const thousandPayment = await act(visit, emptyBill, cash(1000));
+      assert.equal(thousandPayment.response.status, 200, "one-thousand-won payment is approved");
+      await wait("!(" + prepaidDisabled + ")", "confirmed one-thousand-won receipt enables prepaid after server refresh");
+      const thousandBill = await readBill(visit);
+      assert.equal(thousandBill.payments.reduce((sum, payment) => sum + payment.receivedAmount, 0), 1000);
+      const cancelThousand = await act(visit, thousandBill, { action: "CANCEL_PAYMENT", paymentId: thousandBill.payments[0].paymentId });
+      assert.equal(cancelThousand.response.status, 200, "one-thousand-won payment can be canceled");
+      await wait(prepaidDisabled, "canceling one-thousand-won receipt returns prepaid to disabled");
+      assert.equal((await readBill(visit)).paid, 0, "canceled one-thousand-won payment leaves no received balance");
+      assert.equal(await evaluate(keypadOne), true, "keypad accepts a valid amount");
+      await wait(prepaidDisabled, "an unsaved keypad amount does not enable prepaid action");
+      await click(button("C"));
+      await wait(prepaidDisabled, "clearing the amount leaves prepaid action disabled");
+      await evaluate(keypadOne);
+      await click(button("\uD604\uAE08"));
+      await wait("window.stage04Payments[0]?.data.applied === 1", "one-won cash payment is confirmed");
+      await wait("!(" + prepaidDisabled + ")", "confirmed one-won receipt enables prepaid after keypad clears");
+      const oneWonBill = await readBill(visit);
+      assert.equal(oneWonBill.payments.reduce((sum, payment) => sum + payment.receivedAmount, 0), 1,
+        "server payment history reports one won actually received");
+      const cancelOneWon = await act(visit, oneWonBill, { action: "CANCEL_PAYMENT", paymentId: oneWonBill.payments[0].paymentId });
+      assert.equal(cancelOneWon.response.status, 200, "confirmed one-won payment can be canceled");
+      await wait(prepaidDisabled, "canceling the receipt disables prepaid after server refresh");
+      assert.equal((await readBill(visit)).paid, 0, "canceled one-won payment is removed from confirmed total");
+      await click(button("C"));
+      await wait(keypadOneReady, "checkout keypad loaded before payment checks");
       const keypad = async (digits, scope) => {
         for (const digit of digits) await click(button(digit, scope));
       };
       await keypad("5000");
       await click(button("현금"));
-      await wait("window.stage04Payments[0]?.data.applied === 5000 && document.body.textContent.includes('남은금액17,000')", "cash partial payment");
+      await wait("window.stage04Payments[1]?.data.applied === 5000 && document.body.textContent.includes('남은금액17,000')", "cash partial payment");
+      await keypad("1");
+      await wait(`!(${prepaidDisabled})`, "prepaid action enables after entering a valid remaining amount");
+      await click('document.querySelector(\'button[aria-label="선불결제"]\')');
+      await wait(`!${close}`, "prepaid button closes checkout with a partial payment registered");
+      assert.equal((await readBill(visit)).paid, 5000, "leaving checkout keeps the approved partial payment");
+      await click(button("계산"));
+      await wait(`!!(${close})`, "reopen checkout after partial payment");
+      await wait(keypadOneReady, "checkout keypad loaded after partial payment");
       await keypad("10000");
       await click(button("카드"));
-      await wait("window.stage04Payments[1]?.data.applied === 10000 && document.body.textContent.includes('남은금액7,000')", "development card");
+      await wait("window.stage04Payments[2]?.data.applied === 10000 && document.body.textContent.includes('남은금액7,000')", "development card");
       await click(button("기타"));
       const transferButton = button(transferMethod.method_name, `document.querySelector('[aria-label="고객결제 및 결제수단 목록"]')`);
       await wait(`!!(${transferButton})`, "configured transfer method");
       await click(transferButton);
       const other = 'document.querySelector(\'button[aria-label="기타결제 닫기"]\')?.closest("section")';
       await click(button("확인", other));
-      await wait("window.stage04Payments[2]?.data.applied === 7000", "account transfer");
+      await wait("window.stage04Payments[3]?.data.applied === 7000", "account transfer");
       const finish = button("결제완료");
       await wait(`!!(${finish})`, "finish composite payment");
       await click(finish);
-      await wait("window.stage04Payments[3]?.data.success", "completed Chrome checkout");
+      await wait("window.stage04Payments[4]?.data.success", "completed Chrome checkout");
       const records = await evaluate("window.stage04Payments");
-      assert.deepEqual(records.slice(0, 3).map(record => record.request.amount ?? record.request.inputValue), [5000, 10000, 7000]);
-      const checkoutId = records[3].data.completedCheckoutIds[0];
+      assert.deepEqual(records.slice(1, 4).map(record => record.request.amount ?? record.request.inputValue), [5000, 10000, 7000]);
+      const checkoutId = records[4].data.completedCheckoutIds[0];
       await verifySale(checkoutId, [23000, 1000, 22000], [["CASH", 5000], ["CARD", 10000], ["TRANSFER", 7000]]);
       const { receipt_lookup_code: lookupCode } = await first("SELECT receipt_lookup_code FROM checkouts WHERE checkout_id=?", [checkoutId]);
       assert.ok(lookupCode);
@@ -673,6 +821,48 @@ try {
       await wait(`[...document.querySelectorAll('[role="dialog"]')].some(dialog =>
         dialog.textContent.includes("(거래 #${checkoutId})") && dialog.textContent.includes("22,000") &&
         dialog.textContent.includes("할인금액-1,000"))`, "discounted sale detail");
+
+      await navigate(`/tdkpos?refreshTables=1&selectedTableId=${couponLayoutVisit.id}`);
+      await evaluate(`(() => {
+        const original = window.fetch.bind(window);
+        window.couponLayoutFetchPending = true;
+        window.fetch = async (input, options) => {
+          const response = await original(input, options);
+          const path = new URL(input instanceof Request ? input.url : input, location.href).pathname;
+          const method = options?.method ?? (input instanceof Request ? input.method : "GET");
+          if (window.couponLayoutFetchPending && path === "/api/checkouts" && method === "GET") {
+            window.couponLayoutFetchPending = false;
+            const data = await response.clone().json();
+            return Response.json({ ...data, coupon: { face: 30000, applied: 0, unused: 30000, otherPaid: 0, reviewAmount: 0 } });
+          }
+          return response;
+        };
+      })()`);
+      const couponClose = 'document.querySelector(\'button[aria-label="결제창 닫기"]\')';
+      await wait(`(() => { if (${couponClose}) return true; (${button("계산")})?.click(); return false; })()`, "open coupon layout checkout");
+      await wait('document.querySelector("[data-visit-coupon]")?.textContent.includes("선불쿠폰 등록")', "coupon details rendered in CashBox");
+      const couponLayout = await evaluate(`(() => {
+        const modal = [...document.querySelectorAll('section[role="dialog"]')].find(section => section.querySelector('[aria-label="결제수단 선택"]'));
+        const grid = modal?.querySelector(":scope > div.grid");
+        const cash = grid?.children[1];
+        const keypad = grid?.children[2];
+        const coupon = cash?.querySelector("[data-visit-coupon]");
+        const actions = cash?.querySelector("[data-payment-primary-actions]");
+        const complete = [...(actions?.querySelectorAll("button") ?? [])].find(item => item.textContent.trim().startsWith("결제완료"));
+        const reset = [...(keypad?.querySelectorAll("button") ?? [])].find(item => item.textContent.trim() === "결제 초기화");
+        const receipt = [...(keypad?.querySelectorAll("button") ?? [])].find(item => item.textContent.trim().startsWith("영수증"));
+        const rect = element => { const box = element?.getBoundingClientRect(); return box && {top:box.top,bottom:box.bottom}; };
+        return {coupon:rect(coupon),actions:rect(actions),complete:rect(complete),reset:rect(reset),receipt:rect(receipt)};
+      })()`);
+      assert.ok(couponLayout.coupon && couponLayout.actions && couponLayout.complete && couponLayout.reset && couponLayout.receipt);
+      assert.ok(couponLayout.coupon.bottom <= couponLayout.actions.top, "long coupon details must not overlap the bottom actions");
+      assert.ok(Math.abs(couponLayout.complete.bottom - Math.max(couponLayout.reset.bottom, couponLayout.receipt.bottom)) <= 1,
+        `coupon detail layout keeps the center and right button bottoms aligned: ${JSON.stringify(couponLayout)}`);
+      await evaluate(`(() => { const modal = [...document.querySelectorAll('section[role="dialog"]')].find(section => section.querySelector('[aria-label="결제수단 선택"]')); modal?.querySelector('button[aria-label="선불결제"]')?.click(); return true; })()`);
+      await wait(`!!(${couponClose})`, "disabled prepaid action keeps coupon checkout open");
+      await click(couponClose);
+      await wait(`!${couponClose}`, "existing back closes coupon layout checkout");
+      assert.equal((await readBill(couponLayoutVisit)).paid, 0, "leaving the coupon detail view does not create a payment");
     });
     console.log("PASS Chrome: POS order, party grouping/release, 22,000 checkout, cash/card/transfer, completion, receipt data and sales detail");
   }

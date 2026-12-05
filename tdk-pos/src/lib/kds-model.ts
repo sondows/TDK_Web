@@ -38,6 +38,11 @@ export function isKdsOrderBundleSettings(value: unknown): value is KdsOrderBundl
     Number.isInteger(settings.minutes) && settings.minutes >= KDS_ORDER_BUNDLE_MINUTES_RANGE.min &&
     settings.minutes <= KDS_ORDER_BUNDLE_MINUTES_RANGE.max;
 }
+export function parseKdsOrderBundleSettings(values: ReadonlyMap<string, unknown>): KdsOrderBundleSettings {
+  const minutes = Number(values.get("kds_order_bundle_minutes") ?? DEFAULT_KDS_ORDER_BUNDLE_SETTINGS.minutes);
+  const settings = { enabled: values.get("kds_order_bundle_enabled") === "1", minutes };
+  return isKdsOrderBundleSettings(settings) ? settings : DEFAULT_KDS_ORDER_BUNDLE_SETTINGS;
+}
 export type KdsMemberKind = "POT" | "ADDON" | "SOLO" | "COMPONENT";
 export type KdsMember = { itemId: number; kind: KdsMemberKind; completionTimer?: boolean; simpleCook?: boolean };
 
@@ -248,7 +253,6 @@ export function isKdsAddonOnly(items: ReadonlyArray<{ kind: KdsMemberKind; kdsKi
 
 export const MIN_KDS_COMPLETION_COUNTDOWN_SECONDS = 1;
 export const MAX_KDS_COMPLETION_COUNTDOWN_SECONDS = 30;
-export const KDS_COMPLETION_COUNTDOWN_MS = DEFAULT_KDS_COMPLETION_COUNTDOWN_SECONDS * 1000;
 // Keep the cancellation window open briefly after the visible countdown so a tap near zero
 // can reach the server before any client or refresh-triggered finalizer commits completion.
 export const KDS_TABLE_COMPLETION_FINALIZE_GRACE_MS = 1000;

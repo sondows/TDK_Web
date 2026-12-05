@@ -31,8 +31,9 @@ export async function verifyTableControls({ base, api, act, menu, fixture, state
   await start(all.sessionId, [aPot], { cookie: null, expected: 401 });
   await start(all.sessionId, [aPot, aPot], { expected: 400 });
   const started = (await start(all.sessionId, [aPot, aSolo, aAddon, remote])).data;
-  assert.deepEqual(new Set(started.taskIds), new Set([aPot.taskId, aSolo.taskId]));
-  for (const task of [aAddon, unseen, remote]) await check(task, "WAITING");
+  assert.deepEqual(new Set(started.taskIds), new Set([aPot.taskId, aSolo.taskId, aAddon.taskId]));
+  await check(aAddon, "COOKING");
+  for (const task of [unseen, remote]) await check(task, "WAITING");
   assert.equal((await start(all.sessionId, [aPot, aSolo], { cookie: otherCookie })).data.taskCount, 0);
   const cookingPot = await state(aPot);
   const cookingSolo = await state(aSolo);
@@ -59,8 +60,8 @@ export async function verifyTableControls({ base, api, act, menu, fixture, state
   assert.equal((await state(aPot)).postCookTimerMinutes, chosenTime);
   await check(aSolo, "COOKING");
   const after = await readOrders();
-  assert.deepEqual(after.pos.map(task => task.status).sort(), ["COOKING", "DONE", "WAITING"]);
-  assert.deepEqual(after.qr.map(item => item.stage).sort(), ["COOKING", "DONE", "WAITING"]);
+  assert.deepEqual(after.pos.map(task => task.status).sort(), ["COOKING", "DONE", "DONE"]);
+  assert.deepEqual(after.qr.map(item => item.stage).sort(), ["COOKING", "DONE", "DONE"]);
   assert.equal(after.qr.find(item => item.menuId === pot.id).postCookTimerMinutes, chosenTime);
   assert.deepEqual(after.hos, before.hos);
   assert.deepEqual(after.qrOrder, before.qrOrder);
@@ -80,17 +81,19 @@ export async function verifyTableControls({ base, api, act, menu, fixture, state
   const canceledTask = canceled.tasks[solo.name];
   await cancelItem(canceled);
   assert.equal((await start(canceled.sessionId, [canceledTask])).data.taskCount, 0);
-  const canceledWhilePending = await fixture([solo]);
-  const pendingTask = canceledWhilePending.tasks[solo.name];
-  await start(canceledWhilePending.sessionId, [pendingTask]);
-  const pendingCooking = await state(pendingTask);
-  const pending = (await request(pendingCooking)).data;
   const closed = await fixture([solo]);
   await start(closed.sessionId, [closed.tasks[solo.name]]);
   const closedTask = await state(closed.tasks[solo.name]);
   const pendingClosed = (await request(closedTask)).data;
   await closeVisit(closed);
   await request(closedTask, { expected: 409 });
+  // Creating another fixture calls GET /api/kitchen, which can finalize expired
+  // task requests. Prepare it before the cancellation race's countdown starts.
+  const canceledWhilePending = await fixture([solo]);
+  const pendingTask = canceledWhilePending.tasks[solo.name];
+  await start(canceledWhilePending.sessionId, [pendingTask]);
+  const pendingCooking = await state(pendingTask);
+  const pending = (await request(pendingCooking)).data;
   await delay(3100);
   const completionAfterCancel = await cancelItem(canceledWhilePending, () => finish(pendingCooking, pending.requestedAtMs));
   assert.equal(completionAfterCancel.data.completed, false);
@@ -100,17 +103,21 @@ export async function verifyTableControls({ base, api, act, menu, fixture, state
   console.log("PASS table API/DB: selected versions, authorization, same-pot atomicity, independent cancellation, stored time, two KDS sessions, cancelled/closed orders and POS/HOS/QR views");
 
   if (!browser) return;
-  const allWaiting = await fixture([pot, solo, addon]);
-  const [waitingPot, waitingSolo, waitingAddon] = [pot, solo, addon].map(menu => allWaiting.tasks[menu.name]);
-  const mixed = await fixture([pot, solo, addon]);
-  const [mixedPot, mixedSolo, mixedAddon] = [pot, solo, addon].map(menu => mixed.tasks[menu.name]);
+  const allWaiting = await fixture([pot, solo]);
+  const waitingPot = allWaiting.tasks[pot.name];
+  const waitingSolo = allWaiting.tasks[solo.name];
+  const waitingAddon = (await fixture([addon], allWaiting.sessionId, "WAITING", { outsideBundle: true, outsideBundleMinutes: 8 })).tasks[addon.name];
+  const mixed = await fixture([pot, solo]);
+  const mixedPot = mixed.tasks[pot.name];
+  const mixedSolo = mixed.tasks[solo.name];
+  const mixedAddon = (await fixture([addon], mixed.sessionId, "WAITING", { outsideBundle: true, outsideBundleMinutes: 8 })).tasks[addon.name];
   await start(mixed.sessionId, [mixedPot]);
   const mixCooking = await state(mixedPot);
   await act(mixCooking, "SET_BOIL_TIME", { postCookTimerMinutes: chosenTime, boilTasks: [{ ...snapshot(mixCooking), boilTimeMinutes: null }] });
   const addonOnly = await fixture([addon]);
   const onlyAddon = addonOnly.tasks[addon.name];
   const secondKindOfPot = await menu("별도 냄비", "POT", 0, 1);
-  const anotherPot = await fixture([secondKindOfPot], mixed.sessionId);
+  const anotherPot = await fixture([secondKindOfPot], mixed.sessionId, "WAITING", { outsideBundle: true });
   const otherPot = anotherPot.tasks[secondKindOfPot.name];
   const twoPots = await fixture([pot, solo]);
   const secondPot = await fixture([pot], twoPots.sessionId);
@@ -152,7 +159,13 @@ export async function verifyTableControls({ base, api, act, menu, fixture, state
       })()`);
     };
     const done = async task => {
-      await wait(`!${status(task)} || (${hasText(task, "조리완료")} && ${status(task)}.disabled)`, "finished task leaves preparing work");
+      try {
+        await wait(`!${status(task)} || (${hasText(task, "조리완료")} && ${status(task)}.disabled)`, "finished task leaves preparing work");
+      } catch (error) {
+        console.error("KDS_TABLE_COMPLETION_DIAGNOSTIC", JSON.stringify({ taskId: task.taskId,
+          task: await row(task), current: await state(task), actions: await evaluate("window.tableActions") }));
+        throw error;
+      }
       for (let attempt = 0; attempt < 10 && (await row(task)).status !== "DONE"; attempt++) await delay(100);
       await check(task, "DONE");
     };

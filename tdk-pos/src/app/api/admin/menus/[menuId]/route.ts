@@ -11,7 +11,7 @@ import { parseKdsMenuConfig, type KdsMenuConfig } from "@/lib/kds-menu-config";
 
 export const runtime = "nodejs";
 
-type UpdateValues = { name: string; price: number; categoryId: number; isActive: boolean; isQrVisible?: boolean; image: File | null; removeImage: boolean; components: MenuComponentInput[]; optionConfig?: MenuChoiceConfig; kdsConfig?: KdsMenuConfig };
+type UpdateValues = { name: string; price: number; categoryId: number; isActive: boolean; isQrVisible?: boolean; image: File | null; removeImage: boolean; components: MenuComponentInput[]; optionConfig?: MenuChoiceConfig; kdsConfig?: KdsMenuConfig; kdsGroupKeyProvided: boolean };
 
 async function requireOwner() {
   const actor = await getMenuManager();
@@ -49,7 +49,7 @@ async function parseUpdateValues(request: Request): Promise<UpdateValues | null>
     const price = Number(form.get("price"));
     const categoryId = Number(form.get("categoryId"));
     if (!name || name.length > 150 || !Number.isFinite(price) || Math.abs(price) > 999999999999.99 || !Number.isInteger(categoryId) || isActive === null || (form.has("isQrVisible") && isQrVisible === null) || removeImage === null || !components || (rawImage !== null && !(rawImage instanceof File))) return null;
-    return { name, price, categoryId, isActive, isQrVisible: isQrVisible ?? undefined, image: rawImage instanceof File && rawImage.size > 0 ? rawImage : null, removeImage, components, optionConfig, kdsConfig: kdsConfig ?? undefined };
+    return { name, price, categoryId, isActive, isQrVisible: isQrVisible ?? undefined, image: rawImage instanceof File && rawImage.size > 0 ? rawImage : null, removeImage, components, optionConfig, kdsConfig: kdsConfig ?? undefined, kdsGroupKeyProvided: form.has("kdsGroupKey") };
   }
   const body = await request.json() as { name?: unknown; price?: unknown; categoryId?: unknown; isActive?: unknown; isQrVisible?: unknown; components?: unknown; optionConfig?: unknown; kdsKind?: unknown; kdsGroupKey?: unknown; kdsCompletionTimer?: unknown; kdsPostCookTimer?: unknown; kdsSimpleCook?: unknown; kdsVisible?: unknown };
   const optionConfig = body.optionConfig === undefined ? undefined : parseMenuChoiceConfig(body.optionConfig);
@@ -63,7 +63,7 @@ async function parseUpdateValues(request: Request): Promise<UpdateValues | null>
   const categoryId = Number(body.categoryId);
   const components = parseMenuComponentInputs(body.components);
   if (!name || name.length > 150 || !Number.isFinite(price) || Math.abs(price) > 999999999999.99 || !Number.isInteger(categoryId) || isActive === null || (body.isQrVisible !== undefined && isQrVisible === null) || !components) return null;
-  return { name, price, categoryId, isActive, isQrVisible: isQrVisible ?? undefined, image: null, removeImage: false, components, optionConfig: optionConfig ?? undefined, kdsConfig: kdsConfig ?? undefined };
+  return { name, price, categoryId, isActive, isQrVisible: isQrVisible ?? undefined, image: null, removeImage: false, components, optionConfig: optionConfig ?? undefined, kdsConfig: kdsConfig ?? undefined, kdsGroupKeyProvided: Object.hasOwn(body, "kdsGroupKey") };
 }
 
 export async function PATCH(request: Request, { params }: { params: Promise<{ menuId: string }> }) {
@@ -107,7 +107,8 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ me
       const componentIds = [...new Set(values.components.map(component => component.componentMenuId))];
       const validComponents = componentIds.length ? await tx.select({ menuId: menus.menuId }).from(menus).where(and(inArray(menus.menuId, componentIds), eq(menus.isActive, 1))) : [];
       if (validComponents.length !== componentIds.length) return { status: "invalidItem" as const };
-      await tx.update(menus).set({ posName: values.name, price: values.price.toFixed(2), categoryId: values.categoryId, isActive, ...(values.isQrVisible !== undefined ? { isQrVisible: values.isQrVisible ? 1 : 0 } : {}), sortOrder, updatedAt: new Date(), ...(values.kdsConfig ? { kdsKind: values.kdsConfig.kdsKind, kdsGroupKey: values.kdsConfig.kdsGroupKey, kdsCompletionTimer: values.kdsConfig.kdsCompletionTimer ? 1 : 0, kdsPostCookTimer: values.kdsConfig.kdsPostCookTimer ? 1 : 0, kdsSimpleCook: values.kdsConfig.kdsSimpleCook ? 1 : 0, kdsVisible: values.kdsConfig.kdsVisible ? 1 : 0 } : {}) }).where(eq(menus.menuId, menuId));
+      const savedKdsGroupKey = values.kdsConfig && values.kdsGroupKeyProvided && values.kdsConfig.kdsKind !== "NONE" ? values.kdsConfig.kdsGroupKey : existing.kdsGroupKey;
+      await tx.update(menus).set({ posName: values.name, price: values.price.toFixed(2), categoryId: values.categoryId, isActive, ...(values.isQrVisible !== undefined ? { isQrVisible: values.isQrVisible ? 1 : 0 } : {}), sortOrder, updatedAt: new Date(), ...(values.kdsConfig ? { kdsKind: values.kdsConfig.kdsKind, kdsGroupKey: savedKdsGroupKey, kdsCompletionTimer: values.kdsConfig.kdsCompletionTimer ? 1 : 0, kdsPostCookTimer: values.kdsConfig.kdsPostCookTimer ? 1 : 0, kdsSimpleCook: values.kdsConfig.kdsSimpleCook ? 1 : 0, kdsVisible: values.kdsConfig.kdsVisible ? 1 : 0 } : {}) }).where(eq(menus.menuId, menuId));
       const existingComponents = await tx.select({ menuComponentId: menuComponents.menuComponentId, componentMenuId: menuComponents.componentMenuId })
         .from(menuComponents).where(eq(menuComponents.parentMenuId, menuId)).for("update");
       const requestedComponentIds = new Set(values.components.map(component => component.componentMenuId));
@@ -132,7 +133,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ me
       if (generatedImages) await tx.insert(menuImages).values(generatedImages.map(image => ({ menuId, imageType: image.imageType, imageUrl: image.imageUrl, sortOrder: 0, isActive: 1 })));
       const posImageUrl = generatedImages?.find(image => image.imageType === "POS")?.imageUrl ?? (values.removeImage ? null : (await tx.select({ imageUrl: menuImages.imageUrl }).from(menuImages).where(and(eq(menuImages.menuId, menuId), eq(menuImages.imageType, "POS"), eq(menuImages.isActive, 1))).limit(1))[0]?.imageUrl ?? null);
       const linkedComponents = values.components.length ? await tx.select({ menuComponentId: menuComponents.menuComponentId, componentMenuId: menus.menuId, itemName: menus.posName, price: menus.price, qtyPerUnit: menuComponents.qtyPerUnit, printOnKitchen: menuComponents.printOnKitchen, printOnReceipt: menuComponents.printOnReceipt, sortOrder: menuComponents.sortOrder }).from(menuComponents).innerJoin(menus, eq(menus.menuId, menuComponents.componentMenuId)).where(eq(menuComponents.parentMenuId, menuId)) : [];
-      return { status: "ok" as const, oldImageUrls: oldImageRows.map(row => row.imageUrl), menu: { menuId, menuCode: existing.menuCode, name: values.name, price: values.price.toFixed(2), categoryId: values.categoryId, categoryName: menuCategory.name, categorySortOrder: menuCategory.sortOrder, isActive, sortOrder, imageUrl: posImageUrl, components: linkedComponents, optionConfig: values.optionConfig, kdsKind: values.kdsConfig?.kdsKind ?? existing.kdsKind, kdsGroupKey: values.kdsConfig ? values.kdsConfig.kdsGroupKey : existing.kdsGroupKey, kdsCompletionTimer: values.kdsConfig ? Number(values.kdsConfig.kdsCompletionTimer) : existing.kdsCompletionTimer, kdsPostCookTimer: values.kdsConfig ? Number(values.kdsConfig.kdsPostCookTimer) : existing.kdsPostCookTimer, kdsSimpleCook: values.kdsConfig ? Number(values.kdsConfig.kdsSimpleCook) : existing.kdsSimpleCook, kdsVisible: values.kdsConfig ? Number(values.kdsConfig.kdsVisible) : existing.kdsVisible } };
+      return { status: "ok" as const, oldImageUrls: oldImageRows.map(row => row.imageUrl), menu: { menuId, menuCode: existing.menuCode, name: values.name, price: values.price.toFixed(2), categoryId: values.categoryId, categoryName: menuCategory.name, categorySortOrder: menuCategory.sortOrder, isActive, sortOrder, imageUrl: posImageUrl, components: linkedComponents, optionConfig: values.optionConfig, kdsKind: values.kdsConfig?.kdsKind ?? existing.kdsKind, kdsGroupKey: savedKdsGroupKey, kdsCompletionTimer: values.kdsConfig ? Number(values.kdsConfig.kdsCompletionTimer) : existing.kdsCompletionTimer, kdsPostCookTimer: values.kdsConfig ? Number(values.kdsConfig.kdsPostCookTimer) : existing.kdsPostCookTimer, kdsSimpleCook: values.kdsConfig ? Number(values.kdsConfig.kdsSimpleCook) : existing.kdsSimpleCook, kdsVisible: values.kdsConfig ? Number(values.kdsConfig.kdsVisible) : existing.kdsVisible } };
     });
 
     if (result.status === "missing") return Response.json({ success: false, message: "메뉴를 찾을 수 없습니다." }, { status: 404 });
