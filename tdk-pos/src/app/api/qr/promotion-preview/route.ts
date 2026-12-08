@@ -39,7 +39,8 @@ export async function POST(request: Request) {
     const discount = result.discounts.reduce((sum, item) => sum + item.amount, 0);
     return Response.json({ success: true, subtotal, discount, expectedTotal: Math.max(0, subtotal - discount), ...result },
       { headers: { "Cache-Control": "no-store" } });
-  } catch {
+  } catch (error) {
+    console.error("QR promotion preview failed", { name: error instanceof Error ? error.name : "UnknownError" });
     return Response.json({ success: false }, { status: 503, headers: { "Cache-Control": "no-store" } });
   }
 }

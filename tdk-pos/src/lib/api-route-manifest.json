@@ -984,6 +984,12 @@
                     ]
     },
     {
+        "path":  "/api/qr/promotion-preview",
+        "methods":  [
+                        "POST"
+                    ]
+    },
+    {
         "path":  "/api/qr/staff-order-history",
         "methods":  [
                         "DELETE",

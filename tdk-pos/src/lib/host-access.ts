@@ -78,7 +78,7 @@ function isCustomerQrApiPathAllowed(pathname: string, method: string): boolean {
     || /^\/api\/qr\/title-images\/[0-9a-f-]{36}$/i.test(pathname)
     || /^\/api\/qr\/wait-orders\/[1-9]\d*$/.test(pathname)
     || /^\/api\/qr\/table-orders\/[1-9]\d*$/.test(pathname);
-  if (method === "POST") return pathname === "/api/qr/table-orders" || pathname === "/api/qr/order-auth" || pathname === "/api/qr/order-auth/verify" || pathname === "/api/qr/order-invites" || pathname === "/api/qr/wait-orders" || pathname === "/api/qr/visit" || pathname === "/api/qr/cart-events" || pathname === "/api/qr/fan";
+  if (method === "POST") return pathname === "/api/qr/promotion-preview" || pathname === "/api/qr/table-orders" || pathname === "/api/qr/order-auth" || pathname === "/api/qr/order-auth/verify" || pathname === "/api/qr/order-invites" || pathname === "/api/qr/wait-orders" || pathname === "/api/qr/visit" || pathname === "/api/qr/cart-events" || pathname === "/api/qr/fan";
   if (method === "DELETE" && pathname === "/api/qr/order-auth") return true;
   return method === "PATCH" || method === "DELETE" ? /^\/api\/qr\/wait-orders\/[1-9]\d*$/.test(pathname) : false;
 }

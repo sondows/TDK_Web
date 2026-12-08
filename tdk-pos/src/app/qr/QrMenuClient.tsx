@@ -92,9 +92,9 @@ function useQrPromotionPreview(cart: QrCartLine[], catalog: QrCatalog | null, op
         .then(async response => {
           const data = await readJsonResponse(response, response.url, "예상 행사 할인") as QrPromotionPreview & { success?: boolean };
           if (!response.ok || !data.success || !Array.isArray(data.discounts) || !Number.isFinite(data.subtotal) ||
-            !Number.isFinite(data.discount) || !Number.isFinite(data.expectedTotal)) throw new Error("예상 할인 조회 실패");
+            !Number.isFinite(data.discount) || !Number.isFinite(data.expectedTotal)) throw new Error(`예상 할인 조회 실패 (HTTP ${response.status})`);
           if (!controller.signal.aborted) { setResult({ key, data }); setFailedKey(null); }
-        }).catch(() => { if (!controller.signal.aborted) { setResult(null); setFailedKey(key); } });
+        }).catch(error => { if (!controller.signal.aborted) { console.error("예상 할인 조회 실패", error); setResult(null); setFailedKey(key); } });
     }, 250);
     return () => { window.clearTimeout(timer); controller.abort(); };
   }, [cart, catalog, key, mode, open]);
@@ -1686,8 +1686,6 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
         <div className="shrink-0 border-t border-slate-200 bg-white px-4 pb-2 pt-3"><div className="mx-auto max-w-xl">
           {waitingMode && <>{waitError && <p className="mt-3 text-sm font-semibold text-red-600" role="alert">{waitError}</p>}<button className="mt-3 min-h-12 w-full rounded-xl bg-blue-600 font-extrabold text-white disabled:opacity-50" disabled={!cart.length || waitBusy || Boolean(waitOrder && ["PENDING", "ASSIGNED"].includes(waitOrder.status) && !editingWaitOrder)} onClick={() => void submitWaitOrder()} type="button">{waitBusy ? "\uCC98\uB9AC \uC911..." : editingWaitOrder ? "\uB300\uAE30 \uC8FC\uBB38 \uC218\uC815 \uC800\uC7A5" : "\uB300\uAE30 \uC8FC\uBB38 \uB4F1\uB85D"}</button></>}
           {!waitingMode && cartSheetOpen && cart.length > 0 && <>
-            {promotionPreview.failed && <p className="mt-2 text-xs text-slate-600" role="status">예상 할인 정보를 확인할 수 없습니다. 주문은 계속할 수 있으며, 실제 할인은 주문 승인 시 확인됩니다.</p>}
-            {promotionPreview.loading && <p className="mt-2 text-xs text-slate-500" role="status">예상 할인을 확인하는 중입니다.</p>}
             <div className="flex items-center justify-between gap-2 text-sm" data-qr-payment-summary="true">
               <span className="shrink-0 font-semibold">결제금액</span>
               <span className="flex min-w-0 items-center justify-end gap-2 whitespace-nowrap text-right tabular-nums">

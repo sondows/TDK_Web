@@ -43,6 +43,13 @@ test("the DDNS host is allowed only for QR development routes and the exact forw
   assert.equal(isQrDevelopmentPathAllowed("/api/qr/../pos", "GET"), false);
 });
 
+test("customer QR promotion preview permits only POST on public and development hosts", () => {
+  for (const method of ["POST", "GET", "PUT", "DELETE"]) {
+    assert.equal(isExternalAdminPathAllowed("/api/qr/promotion-preview", method), method === "POST");
+    assert.equal(isQrDevelopmentPathAllowed("/api/qr/promotion-preview", method), method === "POST");
+  }
+});
+
 test("public aliases map to their actual application routes", () => {
   assert.deepEqual(externalAliasTarget("/tdkpos"), { surface: "pos", target: "/pos" });
   assert.deepEqual(externalAliasTarget("/tdkpos/login"), { surface: "pos", target: "/login" });
