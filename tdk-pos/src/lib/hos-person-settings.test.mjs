@@ -1,8 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  HOS_PERSON_SETTING_KEYS, HOS_PERSON_SETTINGS_DEFAULTS, normalizeHosPersonSettings, resolveHosPersonSettings,
+  HOS_PERSON_SETTING_KEYS, HOS_PERSON_SETTINGS_DEFAULTS, normalizeHosPersonSettings, resolveHosPersonSettings, qrAgeGuidance,
 } from "./hos-person-settings.ts";
+
+test("QR age guidance uses only saved values and formats parentheses", () => {
+  assert.deepEqual(qrAgeGuidance([]), { adult: "", child: "" });
+  assert.deepEqual(qrAgeGuidance([
+    { settingKey: HOS_PERSON_SETTING_KEYS.adultAgeGuidance, settingValue: " ((중학생 이상)) " },
+    { settingKey: HOS_PERSON_SETTING_KEYS.childAgeGuidance, settingValue: "  " },
+    { settingKey: HOS_PERSON_SETTING_KEYS.adultLabel, settingValue: "비공개" },
+  ]), { adult: "(중학생 이상)", child: "" });
+  assert.deepEqual(qrAgeGuidance([{ settingKey: HOS_PERSON_SETTING_KEYS.childAgeGuidance, settingValue: "초등학생 이하" }]),
+    { adult: "", child: "(초등학생 이하)" });
+});
 
 test("uses the four requested defaults when settings are absent", () => {
   assert.deepEqual(resolveHosPersonSettings([]), HOS_PERSON_SETTINGS_DEFAULTS);

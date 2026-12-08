@@ -10,6 +10,8 @@ import { buildWaitOrderSnapshots, insertWaitOrderAsPosOrder, type WaitOrderInput
 import { canBindAcceptedQrOrderSession, canProcessQrOrder, qrOrderBlockReason } from "@/lib/qr-processing-policy";
 import { qrCustomerSessionExpiredSql } from "@/lib/qr-session-expiry-policy";
 import { findOpenPromotionSession, previewOrderPromotions } from "@/lib/promotion-store";
+import { qrOrderPeople } from "@/lib/qr-orders-list-model";
+import { hasPositiveQrApprovalQuantity, parseQrApprovalEdit, qrApprovalBaselineMatches } from "@/lib/qr-order-approval-edit";
 
 export const dynamic = "force-dynamic";
 
@@ -23,7 +25,7 @@ export async function GET(request: Request) {
       qrSessionStatus: qrSessions.status, tableSessionStatus: tableSessions.status, tableSessionKind: tableSessions.sessionKind,
       expired: qrCustomerSessionExpiredSql(qrSessions.createdAt, qrSessions.sessionId),
       currentQrValid: sql<boolean>`EXISTS (SELECT 1 FROM qr_table_links active_link INNER JOIN qr_codes active_code ON active_code.qr_code_id = active_link.qr_code_id WHERE active_link.table_id = ${diningTables.tableId} AND active_code.status = 'IN_USE' AND active_code.target_type = 'TABLE_ORDER')`,
-      totalAmount: qrOrders.totalAmount,
+      totalAmount: qrOrders.totalAmount, visitorAdultCount: qrOrders.visitorAdultCount, visitorChildCount: qrOrders.visitorChildCount,
       orderedAt: sql<string>`DATE_FORMAT(${qrOrders.orderedAt}, '%Y-%m-%dT%H:%i:%s')`, note: qrOrders.note })
       .from(qrOrders).innerJoin(qrSessions, eq(qrSessions.qrSessionId, qrOrders.qrSessionId))
       .leftJoin(tableSessions, eq(tableSessions.sessionId, qrSessions.sessionId))
@@ -37,6 +39,10 @@ export async function GET(request: Request) {
     const numberedOrders = assignQrOrderRoundNumbers(rows.map(row => ({ ...row, qrOrderId: Number(row.qrOrderId),
       tableId: Number(row.tableId), sessionId: row.sessionId === null ? null : Number(row.sessionId) })));
     const pendingOrders = numberedOrders.filter(order => order.status === "PENDING");
+    const tableIds = [...new Set(pendingOrders.map(order => order.tableId))];
+    const visits = tableIds.length ? await db.select({ tableId: tableSessions.tableId, adult: tableSessions.personCount,
+      child: tableSessions.babyCount, source: tableSessions.peopleCountSource }).from(tableSessions)
+      .where(and(inArray(tableSessions.tableId, tableIds), eq(tableSessions.status, "OPEN"), eq(tableSessions.sessionKind, "DINE_IN"))) : [];
     const ids = pendingOrders.map(order => order.qrOrderId);
     const items = ids.length ? await db.select({ qrOrderId: qrOrderItems.qrOrderId, qrOrderItemId: qrOrderItems.qrOrderItemId,
       menuId: qrOrderItems.menuId, itemName: qrOrderItems.itemName, qty: qrOrderItems.qty,
@@ -52,6 +58,9 @@ export async function GET(request: Request) {
         tableSessionOpen: order.tableSessionStatus === "OPEN" && order.tableSessionKind === "DINE_IN",
         tableIdMatches: order.qrTableId === null || Number(order.qrTableId) === Number(order.tableId), currentQrValid: Boolean(order.currentQrValid) });
       return ({ ...order, canAccept: blockedReason === null, blockedReason,
+      people: qrOrderPeople(visits.filter(visit => Number(visit.tableId) === order.tableId).length === 1
+        ? visits.find(visit => Number(visit.tableId) === order.tableId)! : null,
+        { adult: order.visitorAdultCount, child: order.visitorChildCount }),
       qrSessionId: Number(order.qrSessionId), totalAmount: String(order.totalAmount),
       items: items.filter(item => Number(item.qrOrderId) === order.qrOrderId).map(item => ({ ...item,
         qrOrderItemId: Number(item.qrOrderItemId), menuId: Number(item.menuId), qty: Number(item.qty), totalAmount: String(item.totalAmount),
@@ -80,13 +89,15 @@ export async function GET(request: Request) {
 export async function PATCH(request: Request) {
   const staff = await getCurrentStaff() ?? await getCurrentHosStaff();
   if (!staff) return Response.json({ success: false }, { status: 401 });
-  const body = await request.json().catch(() => null) as { qrOrderId?: unknown; action?: unknown } | null;
+  const body = await request.json().catch(() => null) as { qrOrderId?: unknown; action?: unknown; edit?: unknown } | null;
   const id = Number(body?.qrOrderId);
   if (!Number.isSafeInteger(id) || id <= 0 || (body?.action !== "ACCEPT" && body?.action !== "REJECT")) return Response.json({ success: false }, { status: 400 });
+  const edit = body.action === "ACCEPT" ? parseQrApprovalEdit(body.edit) : null;
+  if (edit === undefined) return Response.json({ success: false, message: "수정 내용을 확인해 주세요." }, { status: 400 });
   try {
     const result = await db.transaction(async tx => {
       const [order] = await tx.select({ qrOrderId: qrOrders.qrOrderId, status: qrOrders.status, qrSessionId: qrOrders.qrSessionId,
-        submittedTotal: qrOrders.totalAmount })
+        submittedTotal: qrOrders.totalAmount, visitorAdultCount: qrOrders.visitorAdultCount, visitorChildCount: qrOrders.visitorChildCount })
         .from(qrOrders).where(eq(qrOrders.qrOrderId, id)).for("update").limit(1);
       if (!order || !canProcessQrOrder(order.status)) return { kind: "CONFLICT" as const };
       const now = new Date();
@@ -112,7 +123,8 @@ export async function PATCH(request: Request) {
       const [table] = await tx.select({ tableId: diningTables.tableId }).from(diningTables)
         .where(and(eq(diningTables.tableId, tableId), eq(diningTables.isActive, 1))).for("update").limit(1);
       if (!table) return { kind: "CLOSED" as const };
-      const openSessions = await tx.select({ sessionId: tableSessions.sessionId, tableId: tableSessions.tableId, openedAt: tableSessions.openedAt })
+      const openSessions = await tx.select({ sessionId: tableSessions.sessionId, tableId: tableSessions.tableId, openedAt: tableSessions.openedAt,
+        personCount: tableSessions.personCount, babyCount: tableSessions.babyCount, peopleCountSource: tableSessions.peopleCountSource })
         .from(tableSessions).where(and(eq(tableSessions.tableId, tableId), eq(tableSessions.sessionKind, "DINE_IN"), eq(tableSessions.status, "OPEN"))).for("update");
       if (openSessions.length > 1) return { kind: "SESSION_CONFLICT" as const };
       const [customer] = await tx.select({ qrSessionId: qrSessions.qrSessionId, sessionId: qrSessions.sessionId, tableId: qrSessions.tableId, status: qrSessions.status })
@@ -135,22 +147,69 @@ export async function PATCH(request: Request) {
       let sessionId = customer.sessionId === null ? Number(openSessions[0]?.sessionId ?? 0) : Number(customer.sessionId);
 
       const itemRows = await tx.select({ qrOrderItemId: qrOrderItems.qrOrderItemId, menuId: qrOrderItems.menuId, qty: qrOrderItems.qty })
-        .from(qrOrderItems).where(eq(qrOrderItems.qrOrderId, id)).orderBy(asc(qrOrderItems.qrOrderItemId));
+        .from(qrOrderItems).where(eq(qrOrderItems.qrOrderId, id)).orderBy(asc(qrOrderItems.qrOrderItemId)).for("update");
       if (!itemRows.length) return { kind: "EMPTY" as const };
       const itemIds = itemRows.map(item => Number(item.qrOrderItemId));
       const optionRows = await tx.select({ qrOrderItemId: qrOrderItemOptions.qrOrderItemId, modifierOptionId: qrOrderItemOptions.modifierOptionId, qty: qrOrderItemOptions.qty })
-        .from(qrOrderItemOptions).where(inArray(qrOrderItemOptions.qrOrderItemId, itemIds));
+        .from(qrOrderItemOptions).where(inArray(qrOrderItemOptions.qrOrderItemId, itemIds)).for("update");
       if (optionRows.some(option => option.modifierOptionId === null)) return { kind: "STALE" as const };
+      if (edit && !qrApprovalBaselineMatches(edit, { sessionId: customer.sessionId === null ? null : Number(customer.sessionId),
+        visitorAdultCount: order.visitorAdultCount, visitorChildCount: order.visitorChildCount, totalAmount: String(order.submittedTotal),
+        items: itemRows.map(item => ({ qrOrderItemId: Number(item.qrOrderItemId), qty: Number(item.qty) })) }))
+        return { kind: "EDIT_CONFLICT" as const };
       const input: WaitOrderInputItem[] = itemRows.map(item => ({ menuId: Number(item.menuId), qty: Number(item.qty),
         options: optionRows.filter(option => Number(option.qrOrderItemId) === Number(item.qrOrderItemId))
           .map(option => ({ modifierOptionId: Number(option.modifierOptionId), qty: Number(option.qty) })) }));
-      const snapshots = await buildWaitOrderSnapshots(tx, input);
-      if (Math.abs(Number(snapshots.total) - Number(order.submittedTotal)) >= 0.01) return { kind: "PRICE_CHANGED" as const };
+      const originalSnapshots = await buildWaitOrderSnapshots(tx, input);
+      if (Math.abs(Number(originalSnapshots.total) - Number(order.submittedTotal)) >= 0.01) return { kind: "PRICE_CHANGED" as const };
+      let snapshots = originalSnapshots;
+      if (edit) {
+        if (edit.quantities.length !== itemRows.length || itemRows.some(item => !edit.quantities.some(row => row.qrOrderItemId === Number(item.qrOrderItemId))))
+          return { kind: "EDIT_CONFLICT" as const };
+        if (!hasPositiveQrApprovalQuantity(edit)) return { kind: "EMPTY_EDIT" as const };
+        const editedQtyByItemId = new Map(edit.quantities.map(row => [row.qrOrderItemId, row.qty]));
+        const removedPot = originalSnapshots.snapshots.some((row, index) => row.menu.kdsKind === "POT" &&
+          editedQtyByItemId.get(Number(itemRows[index].qrOrderItemId)) === 0);
+        const remainingAddon = originalSnapshots.snapshots.some((row, index) => row.menu.kdsKind === "ADDON" &&
+          (editedQtyByItemId.get(Number(itemRows[index].qrOrderItemId)) ?? 0) > 0);
+        if (removedPot && remainingAddon) return { kind: "ORPHAN_ADDON" as const };
+        // Resolve each edited row by its original item position, including repeated menu IDs.
+        const editedByItem = itemRows.flatMap((item, index) => {
+          const quantity = editedQtyByItemId.get(Number(item.qrOrderItemId))!;
+          return quantity === 0 ? [] : [{ ...input[index], qty: quantity }];
+        });
+        snapshots = await buildWaitOrderSnapshots(tx, editedByItem);
+        const recalculatedTotal = snapshots.snapshots.reduce((sum, row) => sum + Number(row.lineAmount), 0);
+        if (Math.abs(recalculatedTotal - Number(snapshots.total)) >= 0.01) return { kind: "PRICE_MISMATCH" as const };
+      }
+
+      if (edit?.visitors) {
+        const currentSession = openSessions[0] ?? null;
+        const confirmed = edit.baseline.people.origin === "CONFIRMED";
+        if (confirmed && (!currentSession || Number(currentSession.sessionId) !== Number(customer.sessionId) ||
+          edit.baseline.people.adult !== Number(currentSession.personCount) ||
+          edit.baseline.people.child !== Number(currentSession.babyCount))) return { kind: "EDIT_CONFLICT" as const };
+        if (!confirmed && currentSession && (currentSession.peopleCountSource !== "UNSET" || Number(currentSession.personCount) !== 0 || Number(currentSession.babyCount) !== 0))
+          return { kind: "EDIT_CONFLICT" as const };
+      }
 
       if (sessionId === 0) {
         const [createdSession] = await tx.insert(tableSessions).values({ tableId, personCount: 0, babyCount: 0,
-          status: "OPEN", openedByStaffId: staff.staffId, sessionKind: "DINE_IN" });
+          status: "OPEN", openedByStaffId: staff.staffId, sessionKind: "DINE_IN", peopleCountSource: "UNSET" });
         sessionId = Number(createdSession.insertId);
+      }
+      if (edit?.visitors) {
+        const updated = await tx.update(tableSessions).set({ personCount: edit.visitors.adult, babyCount: edit.visitors.child, peopleCountSource: "STAFF" })
+          .where(and(eq(tableSessions.sessionId, sessionId), eq(tableSessions.tableId, tableId), eq(tableSessions.status, "OPEN")));
+        if (updated[0].affectedRows !== 1) throw new Error("QR_ORDER_VISITOR_UPDATE_FAILED");
+      } else if (order.visitorAdultCount !== null && order.visitorChildCount !== null &&
+        Number.isInteger(order.visitorAdultCount) && Number.isInteger(order.visitorChildCount) &&
+        order.visitorAdultCount >= 0 && order.visitorAdultCount <= 99 &&
+        order.visitorChildCount >= 0 && order.visitorChildCount <= 99 &&
+        order.visitorAdultCount + order.visitorChildCount > 0) {
+        await tx.update(tableSessions).set({ personCount: order.visitorAdultCount, babyCount: order.visitorChildCount, peopleCountSource: "QR" })
+          .where(and(eq(tableSessions.sessionId, sessionId), eq(tableSessions.tableId, tableId),
+            eq(tableSessions.status, "OPEN"), eq(tableSessions.peopleCountSource, "UNSET")));
       }
       const acceptedOrderId = await insertWaitOrderAsPosOrder(tx, sessionId, staff.staffId, snapshots.snapshots, snapshots.total);
       const accepted = await tx.update(qrOrders).set({ status: "ACCEPTED", acceptedOrderId, acceptedAt: now, acceptedByStaffId: staff.staffId })
@@ -181,7 +240,11 @@ export async function PATCH(request: Request) {
         : result.kind === "TABLE_MISMATCH" ? "주문과 고객 세션의 테이블 정보가 달라 승인할 수 없습니다. 주문은 보존됩니다."
       : result.kind === "QR_INVALID" ? "QR이 폐기되었거나 테이블 연결이 변경되었습니다."
         : result.kind === "SESSION_CONFLICT" ? "테이블 이용 세션이 중복되어 승인을 중단했습니다. 주문은 대기 상태로 보존됩니다."
-          : result.kind === "PRICE_CHANGED" ? "등록 이후 가격이 변경되어 승인하지 않았습니다. 새 가격을 고객에게 확인해 주세요."
+          : result.kind === "EDIT_CONFLICT" ? "주문 또는 방문 인원이 수정 중 변경되었습니다. 최신 정보를 다시 조회해 주세요."
+            : result.kind === "EMPTY_EDIT" ? "전체 품목 수량이 0이어서 승인할 수 없습니다."
+              : result.kind === "ORPHAN_ADDON" ? "찌개를 제거하려면 연결된 찌개첨가 메뉴도 함께 제거해 주세요."
+              : result.kind === "PRICE_MISMATCH" ? "수정 주문 금액을 다시 계산하지 못해 승인하지 않았습니다."
+                : result.kind === "PRICE_CHANGED" ? "등록 이후 가격이 변경되어 승인하지 않았습니다. 새 가격을 고객에게 확인해 주세요."
             : result.kind === "STALE" ? "메뉴 또는 옵션 설정이 변경되어 다시 확인해야 합니다." : "이 QR 주문을 처리할 수 없습니다.";
     return Response.json({ success: false, message }, { status: result.kind === "CONFLICT" || result.kind === "PRICE_CHANGED" || result.kind === "SESSION_CONFLICT" ? 409 : 422 });
   } catch (error) {

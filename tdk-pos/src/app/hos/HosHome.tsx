@@ -38,6 +38,7 @@ type TableDetail = {
   table: { tableId: number; tableNo: string; tableName: string | null };
   session: { sessionId: number; relatedSessionIds: number[]; customerId: number | null; customerName: string | null; personCount: number; babyCount: number } | null;
   orders: Array<{ orderId: number; status: string; orderedAt: string; totalAmount: string; items: OrderItem[] }>;
+  promotionDiscount: number;
 };
 type HosCustomer = { customerId: number; name: string; isPaymentManaged: boolean; createdAt: string; tradeBalance?: number };
 type TradePeriod = "all" | "90" | "30" | "month";
@@ -1066,6 +1067,9 @@ export default function HosHome({ staffLoginId, idleResetSeconds }: { staffLogin
     savedOverride: storedPeopleOverride,
   });
   const confirmedOrderAmount = detail?.orders.reduce((sum, order) => sum + Number(order.totalAmount || 0), 0) ?? 0;
+  const promotionDiscount = detail?.promotionDiscount ?? 0;
+  const productSubtotal = orderItems.reduce((sum, item) => sum +
+    (item.itemType === "SERVICE" ? 0 : Number(item.unitPrice || 0) * item.effectiveQty), 0);
   const draftQuantityTotal = draft.reduce((sum, item) => sum + item.qty, 0);
   const draftOrderAmount = draft.reduce((sum, item) => {
     const menu = catalog?.menus.find(candidate => candidate.menuId === item.menuId);
@@ -1075,7 +1079,7 @@ export default function HosHome({ staffLoginId, idleResetSeconds }: { staffLogin
   }, 0);
   const cartHasItems = draftQuantityTotal > 0;
   const cartPeekHeight = cartHasItems ? 57.6 : 17.28;
-  const orderAmount = confirmedOrderAmount;
+  const orderAmount = promotionDiscount > 0 ? Math.max(0, productSubtotal - promotionDiscount) : confirmedOrderAmount;
   const cancellableItems = orderItems.filter(item => ["OPEN", "ACCEPTED"].includes(item.orderStatus) && item.status !== "CANCELLED");
   const cancellationRequests = cancellations.map(item => {
     const orderItem = orderItems.find(candidate => candidate.orderItemId === item.orderItemId);
@@ -1515,6 +1519,16 @@ export default function HosHome({ staffLoginId, idleResetSeconds }: { staffLogin
           {cancelMode && cancellableItems.length > 0 && <button className="mt-3 min-h-11 w-full rounded-xl border border-red-200 bg-[#FFF0F0] text-sm font-extrabold text-[#DC2626] disabled:opacity-50" disabled={busy || !cancellableItems.length} onClick={() => void cancelAllExistingOrders()} type="button">전체취소</button>}
         </section>
 
+        {promotionDiscount > 0 && <>
+          <div className="mt-3 flex items-center justify-between gap-3 border-t border-slate-200 pt-3 text-[17px] text-slate-700">
+            <span className="font-bold">상품합계</span>
+            <strong className="shrink-0 text-right font-bold">{money(productSubtotal)}원</strong>
+          </div>
+          <div className="mt-1 flex items-center justify-between gap-3 text-[17px] text-red-600">
+            <span className="font-bold">행사 할인</span>
+            <strong className="shrink-0 text-right font-bold">-{money(promotionDiscount)}원</strong>
+          </div>
+        </>}
         <div className="mt-3 flex items-center justify-between gap-3 border-t border-slate-200 pt-3 text-[17px] text-blue-700">
           <span className="font-bold">{"\uC8FC\uBB38\uAE08\uC561"}</span>
           <strong className="shrink-0 text-right font-extrabold">{money(orderAmount)}{"\uC6D0"}</strong>

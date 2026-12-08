@@ -24,6 +24,125 @@ function loadProductionModule(path, mocks) {
   return loadedModule.exports;
 }
 
+function tableGestureTaskFixture({ closed = false, changedAddon = false } = {}) {
+  const now = Date.now();
+  const rows = [
+    { taskId: 30, status: "COOKING", cookingGroupId: 4, cookingStartedAtMs: now - 5000,
+      cookingCompletedAtMs: null, changedAtMs: now - 5000, previousState: '{"boilTimeMinutes":5}' },
+    { taskId: 31, status: "WAITING", cookingGroupId: null, cookingStartedAtMs: null,
+      cookingCompletedAtMs: null, changedAtMs: null, previousState: null },
+  ];
+  const before = structuredClone(rows);
+  for (const row of rows) {
+    const { taskId, changedAtMs, previousState, ...state } = row;
+    row.status = "COOKING";
+    if (taskId === 31) { row.changedAtMs = now; row.cookingStartedAtMs = now; }
+    row.previousState = JSON.stringify({ completionRequest: {
+      requestedAtMs: now, completionCountdownSeconds: 3, sessionId: 12, ownerTaskId: 30,
+      ...(taskId === 30 ? { expectedTaskIds: [30, 31] } : {}), expectedChangedAtMs: row.changedAtMs,
+      tableGestureRestore: { state, changedAtMs, previousState },
+    } });
+  }
+  if (changedAddon) rows[1].changedAtMs++;
+  const originalPending = structuredClone(rows);
+  let committed = false, rolledBack = false;
+  const db = {
+    async beginTransaction() {},
+    async commit() { committed = true; },
+    async rollback() { rolledBack = true; rows.splice(0, rows.length, ...structuredClone(originalPending)); },
+    release() {},
+    async query(sql, params) {
+      if (sql.includes("SELECT o.session_id AS sessionId")) return [[{ sessionId: 12 }]];
+      if (sql.includes("FROM table_sessions")) return [[{ status: closed ? "CLOSED" : "OPEN", sessionKind: "DINE_IN" }]];
+      if (sql.includes("FROM kds_tasks WHERE task_id=? FOR UPDATE")) return [[rows.find(row => row.taskId === params[0])]];
+      throw Error(`Unexpected query ${sql}`);
+    },
+    async execute(sql, params) {
+      assert.match(sql, /previous_state=\?,changed_at_ms=\?/);
+      const [status, cookingGroupId, cookingStartedAtMs, cookingCompletedAtMs, previousState, changedAtMs, id] = params;
+      Object.assign(rows.find(row => row.taskId === id), { status, cookingGroupId, cookingStartedAtMs, cookingCompletedAtMs, previousState, changedAtMs });
+      return [{ affectedRows: 1 }];
+    },
+  };
+  const server = loadProductionModule("kds-server.ts", {
+    "server-only": {}, "@/db": { pool: { getConnection: async () => db } },
+    "@/lib/kds-model": model, "@/lib/kds-party-grouping": grouping,
+  });
+  return { run: () => server.cancelKdsTaskCompletion(30, now, 12), rows, before, originalPending,
+    transaction: () => ({ committed, rolledBack }) };
+}
+
+test("table gesture task cancel restores its cooking pot and the original waiting state of its linked add-on", async () => {
+  const fixture = tableGestureTaskFixture();
+  assert.equal((await fixture.run()).cancelled, true);
+  assert.deepEqual(fixture.rows, fixture.before);
+  assert.deepEqual(fixture.transaction(), { committed: true, rolledBack: false });
+});
+
+test("table gesture task cancel rolls back without changing the current state if its add-on version or visit changed", async () => {
+  for (const options of [{ changedAddon: true }, { closed: true }]) {
+    const fixture = tableGestureTaskFixture(options);
+    await assert.rejects(fixture.run(), /변경되어|종료된/);
+    assert.deepEqual(fixture.rows, fixture.originalPending);
+    assert.deepEqual(fixture.transaction(), { committed: false, rolledBack: true });
+  }
+});
+
+test("visible start returns its real batch and undo restores original metadata without touching later work", async () => {
+  const row = {
+    taskId: 71, kind: "SOLO", status: "WAITING", memberItems: '[{"itemId":81,"kind":"SOLO"}]',
+    cookingGroupId: null, cookingStartedAtMs: null, cookingCompletedAtMs: null, changedAtMs: Date.now() - 5000,
+    previousState: '{"status":"COOKING","note":"prior state"}', postCookTimerMinutes: 5, postCookTimerStartedAtMs: 1000,
+  };
+  const unrelated = { ...row, taskId: 72, memberItems: '[{"itemId":82,"kind":"SOLO"}]' };
+  const original = { ...row };
+  const untouched = { ...unrelated };
+  const db = {
+    async beginTransaction() {}, async commit() {}, async rollback() {}, release() {},
+    async query(sql) {
+      if (sql.includes("FROM table_sessions")) return [[{ status: "OPEN", sessionKind: "DINE_IN", tableId: 11 }]];
+      if (sql.includes("FROM kds_tasks k INNER JOIN orders o")) return [[row, unrelated].filter(item =>
+        item.status === (sql.includes("k.status='WAITING'") ? "WAITING" : "COOKING"))];
+      if (sql.includes("FROM order_items oi")) return [[81, 82].map(itemId => ({
+        itemId, itemStatus: "ACTIVE", remaining: 1, orderStatus: "CONFIRMED", sessionStatus: "OPEN", kdsKind: "SOLO", kdsVisible: 1,
+      }))];
+      throw Error(`Unexpected query ${sql}`);
+    },
+    async execute(sql, params) {
+      if (sql.includes("SET status='COOKING'")) {
+        const [cookingGroupId, cookingStartedAtMs, previousState, changedAtMs, taskId] = params;
+        assert.equal(taskId, row.taskId);
+        Object.assign(row, { status: "COOKING", cookingGroupId, cookingStartedAtMs, previousState, changedAtMs,
+          postCookTimerMinutes: null, postCookTimerStartedAtMs: null });
+      } else {
+        const [status, cookingGroupId, cookingStartedAtMs, cookingCompletedAtMs, previousState, changedAtMs,
+          postCookTimerMinutes, postCookTimerStartedAtMs, taskId] = params;
+        assert.equal(taskId, row.taskId);
+        Object.assign(row, { status, cookingGroupId, cookingStartedAtMs, cookingCompletedAtMs, previousState, changedAtMs,
+          postCookTimerMinutes, postCookTimerStartedAtMs });
+      }
+      return [{ affectedRows: 1 }];
+    },
+  };
+  const server = loadProductionModule("kds-server.ts", {
+    "server-only": {}, "@/db": { pool: { getConnection: async () => db } },
+    "@/lib/kds-model": model, "@/lib/kds-party-grouping": grouping,
+  });
+  const start = await server.startKdsTable(12, undefined, 3000, "TABLE", [{ taskId: row.taskId, changedAtMs: row.changedAtMs }]);
+  assert.deepEqual(Array.from(start.taskIds), [71]);
+  assert.ok(start.batchStartId);
+  assert.equal(row.status, "COOKING");
+  const { previousState } = row;
+  row.previousState = JSON.stringify({ ...JSON.parse(previousState), boilTimeMinutes: 10 });
+  await assert.rejects(server.undoKdsTableStart(12, start.batchStartId, [71]), /상태가 변경/);
+  assert.equal(row.status, "COOKING");
+  row.previousState = previousState;
+  assert.equal((await server.undoKdsTableStart(12, start.batchStartId, [71])).taskCount, 1);
+  assert.ok(row.changedAtMs > start.startedAtMs);
+  assert.deepEqual({ ...row, changedAtMs: original.changedAtMs }, original);
+  assert.deepEqual(unrelated, untouched);
+});
+
 function cancellationFixture({ queryDelayMs = 0, requestAgeMs = 1000 } = {}) {
   const sessionId = 12;
   const requestId = "table-request-12";

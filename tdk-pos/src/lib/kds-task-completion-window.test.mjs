@@ -73,3 +73,49 @@ test("server rejects same-button undo attempts, center-menu completion, and tabl
     assert.equal(db.committed, false);
   }
 });
+
+test("server status start and undo restore the linked add-on and cooking timestamps in the same transaction", async () => {
+  const makeTask = (taskId, kind) => ({ taskId, kind, memberItems: JSON.stringify([{ itemId: taskId, kind }]),
+    status: "WAITING", previousState: null, cookingGroupId: null, cookingStartedAtMs: null,
+    cookingCompletedAtMs: null, changedAtMs: null, sessionId: 12, tableId: 2, sessionKind: "DINE_IN",
+    sessionStatus: "OPEN", orderStatus: "CONFIRMED", orderId: 6, confirmedAtMs: 1000, orderedAtMs: 1000 });
+  const pot = makeTask(45, "POT"), addon = makeTask(46, "SOLO");
+  const rows = [pot, addon];
+  const items = rows.map(task => ({ itemId: task.taskId, itemStatus: "ACTIVE", status: "ACTIVE",
+    kdsKind: task.kind === "POT" ? "POT" : "ADDON", kdsVisible: 1, remaining: 1,
+    sessionStatus: "OPEN", orderStatus: "CONFIRMED" }));
+  let commits = 0;
+  const db = {
+    async beginTransaction() {}, async commit() { commits++; }, async rollback() {}, release() {},
+    async query(sql, params) {
+      if (sql.includes("FROM kds_tasks WHERE task_id=? FOR UPDATE")) return [[rows.find(row => row.taskId === params[0])]];
+      if (sql.includes("FROM system_settings")) return [[]];
+      if (sql.includes("WHERE s.table_id=")) return [rows];
+      if (sql.includes("FROM order_items oi")) return [items];
+      throw new Error(`Unexpected KDS status query: ${sql.slice(0, 80)}`);
+    },
+    async execute(sql, params) {
+      assert.match(sql, /cooking_started_at_ms=\?/);
+      const [status, cookingGroupId, cookingStartedAtMs, cookingCompletedAtMs, previousState, changedAtMs,
+        postCookTimerMinutes, postCookTimerStartedAtMs, taskId] = params;
+      Object.assign(rows.find(row => row.taskId === taskId), { status, cookingGroupId, cookingStartedAtMs,
+        cookingCompletedAtMs, previousState, changedAtMs, postCookTimerMinutes, postCookTimerStartedAtMs });
+      return [{ affectedRows: 1 }];
+    },
+  };
+  const server = loadServer({ getConnection: async () => db });
+  const started = await server.updateKdsTask(45, "STATUS", { status: "WAITING", changedAtMs: null });
+  assert.ok(rows.every(task => task.status === "COOKING" && task.cookingStartedAtMs === started.startedAtMs));
+  const cooking = { status: "COOKING", changedAtMs: started.changedAtMs };
+  const { previousState } = pot;
+  pot.previousState = JSON.stringify({ ...JSON.parse(previousState), boilTimeMinutes: 10 });
+  await assert.rejects(server.updateKdsTask(45, "STATUS", cooking), error => error.statusCode === 409);
+  assert.ok(rows.every(task => task.status === "COOKING"));
+  assert.equal(commits, 1);
+  pot.previousState = previousState;
+  const undone = await server.updateKdsTask(45, "STATUS", cooking);
+  assert.equal(undone.status, "WAITING");
+  assert.ok(rows.every(task => task.status === "WAITING" && task.cookingStartedAtMs === null &&
+    task.cookingCompletedAtMs === null && task.postCookTimerStartedAtMs === null));
+  assert.equal(commits, 2);
+});

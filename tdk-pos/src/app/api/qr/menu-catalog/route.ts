@@ -1,10 +1,19 @@
 import { loadQrMenuCatalog } from "@/lib/qr-menu-catalog";
+import { db } from "@/db";
+import { systemSettings } from "@/db/schema";
+import { inArray } from "drizzle-orm";
+import { HOS_PERSON_SETTING_KEYS, qrAgeGuidance } from "@/lib/hos-person-settings";
 
 export const dynamic = "force-dynamic";
 
 export async function GET() {
   try {
-    return Response.json({ success: true, ...await loadQrMenuCatalog({ includeShortDescriptions: true }) }, {
+    const [catalog, ageRows] = await Promise.all([
+      loadQrMenuCatalog({ includeShortDescriptions: true }),
+      db.select({ settingKey: systemSettings.settingKey, settingValue: systemSettings.settingValue }).from(systemSettings)
+        .where(inArray(systemSettings.settingKey, [HOS_PERSON_SETTING_KEYS.adultAgeGuidance, HOS_PERSON_SETTING_KEYS.childAgeGuidance])),
+    ]);
+    return Response.json({ success: true, ...catalog, ageGuidance: qrAgeGuidance(ageRows) }, {
       headers: { "Cache-Control": "no-store" },
     });
   } catch (error) {

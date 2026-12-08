@@ -8,6 +8,7 @@ import { getMenuManager } from "@/lib/management-auth";
 import { parseMenuComponentInputs } from "@/lib/menu-components";
 import { parseMenuChoiceConfig, saveMenuChoiceConfig } from "@/lib/menu-choice-options";
 import { parseKdsMenuConfig } from "@/lib/kds-menu-config";
+import { parseQrMenuTitleLabelPatch, QR_MENU_TITLE_DEFAULT_COLOR } from "@/lib/qr-menu-title-label";
 
 async function requireOwner() {
   const actor = await getMenuManager();
@@ -24,7 +25,10 @@ export async function POST(request: Request) {
   const writeDenied = await requireAdminAccessForAdminSession(); if (writeDenied) return writeDenied;
   const auth = await requireOwner(); if (auth.error) return auth.error;
   try {
-    const body = await request.json() as { name?: unknown; price?: unknown; categoryId?: unknown; isActive?: unknown; isQrVisible?: unknown; components?: unknown; optionConfig?: unknown; kdsKind?: unknown; kdsGroupKey?: unknown; kdsCompletionTimer?: unknown; kdsPostCookTimer?: unknown; kdsSimpleCook?: unknown; kdsVisible?: unknown };
+    const body = await request.json() as { qrTitleLabel?: unknown; name?: unknown; price?: unknown; categoryId?: unknown; isActive?: unknown; isQrVisible?: unknown; components?: unknown; optionConfig?: unknown; kdsKind?: unknown; kdsGroupKey?: unknown; kdsCompletionTimer?: unknown; kdsPostCookTimer?: unknown; kdsSimpleCook?: unknown; kdsVisible?: unknown };
+    const label = parseQrMenuTitleLabelPatch(body.qrTitleLabel);
+    if (label === null) return Response.json({ success: false, message: "QR 홍보 문구 설정을 확인해 주세요." }, { status: 400 });
+    const qrTitleLabel = { enabled: label?.enabled ?? false, text: label?.text ?? "", color: label?.color ?? QR_MENU_TITLE_DEFAULT_COLOR };
     const name = typeof body.name === "string" ? body.name.trim() : "";
     const price = Number(body.price);
     const categoryId = Number(body.categoryId);
@@ -52,7 +56,7 @@ export async function POST(request: Request) {
           const [lastMenu] = await tx.select({ sortOrder: menus.sortOrder }).from(menus).where(eq(menus.categoryId, categoryId)).orderBy(desc(menus.sortOrder), desc(menus.menuId)).limit(1);
           const sortOrder = (lastMenu?.sortOrder ?? 0) + 10;
           const menuCode = nextMenuCode();
-          const inserted = await tx.insert(menus).values({ menuCode, posName: name, categoryId, price: price.toFixed(2), isActive, isQrVisible, sortOrder, kdsKind: kdsConfig.kdsKind, kdsGroupKey: kdsConfig.kdsGroupKey, kdsCompletionTimer: kdsConfig.kdsCompletionTimer ? 1 : 0, kdsPostCookTimer: kdsConfig.kdsPostCookTimer ? 1 : 0, kdsSimpleCook: kdsConfig.kdsSimpleCook ? 1 : 0, kdsVisible: kdsConfig.kdsVisible ? 1 : 0 });
+          const inserted = await tx.insert(menus).values({ menuCode, posName: name, categoryId, price: price.toFixed(2), isActive, isQrVisible, qrTitleLabelEnabled: Number(qrTitleLabel.enabled), qrTitleLabel: qrTitleLabel.text, qrTitleLabelColor: qrTitleLabel.color, sortOrder, kdsKind: kdsConfig.kdsKind, kdsGroupKey: kdsConfig.kdsGroupKey, kdsCompletionTimer: kdsConfig.kdsCompletionTimer ? 1 : 0, kdsPostCookTimer: kdsConfig.kdsPostCookTimer ? 1 : 0, kdsSimpleCook: kdsConfig.kdsSimpleCook ? 1 : 0, kdsVisible: kdsConfig.kdsVisible ? 1 : 0 });
           const menuId = Number(inserted[0].insertId);
           if (optionConfig.enabled) await saveMenuChoiceConfig(tx, menuId, optionConfig);
           if (components.length) await tx.insert(menuComponents).values(components.map((component, index) => ({ parentMenuId: menuId, componentMenuId: component.componentMenuId, qtyPerUnit: component.qtyPerUnit, printOnKitchen: component.printOnKitchen ? 1 : 0, printOnReceipt: component.printOnReceipt ? 1 : 0, sortOrder: index * 10 })));
@@ -60,7 +64,7 @@ export async function POST(request: Request) {
           return { status: "ok" as const, menu: { menuId, menuCode, name, price: price.toFixed(2), categoryId, categoryName: category.name, categorySortOrder: category.sortOrder, isActive, isQrVisible, sortOrder, components: linkedComponents, optionConfig, kdsKind: kdsConfig.kdsKind, kdsGroupKey: kdsConfig.kdsGroupKey, kdsCompletionTimer: kdsConfig.kdsCompletionTimer ? 1 : 0, kdsPostCookTimer: kdsConfig.kdsPostCookTimer ? 1 : 0, kdsSimpleCook: kdsConfig.kdsSimpleCook ? 1 : 0, kdsVisible: kdsConfig.kdsVisible ? 1 : 0 } };
         });
         if (result.status === "invalidCategory") return Response.json({ success: false, message: "사용 가능한 카테고리를 선택하세요." }, { status: 400 });
-        return Response.json({ success: true, menu: result.menu }, { status: 201 });
+        return Response.json({ success: true, menu: { ...result.menu, qrTitleLabel } }, { status: 201 });
       } catch (error) {
         if (!isDuplicateKeyError(error) || attempt === 2) throw error;
       }

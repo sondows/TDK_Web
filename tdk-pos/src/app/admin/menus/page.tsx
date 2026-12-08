@@ -26,7 +26,9 @@ export default async function AdminMenuManagementPage() {
   ]);
   const componentsByMenu = new Map<number, typeof componentRows>();
   componentRows.forEach(component => componentsByMenu.set(component.parentMenuId, [...(componentsByMenu.get(component.parentMenuId) ?? []), component]));
-  const menusWithComponents = menuRows.map(menu => ({ ...menu, components: componentsByMenu.get(menu.menuId) ?? [], optionConfig: choiceConfigs.get(menu.menuId) ?? { enabled: false, title: "", buttons: [], qrDescriptions: [], defaultIndex: 0 } }));
+  const labels = await db.select({ menuId: menus.menuId, enabled: menus.qrTitleLabelEnabled, text: menus.qrTitleLabel, color: menus.qrTitleLabelColor }).from(menus);
+  const labelByMenu = new Map(labels.map(row => [row.menuId, { enabled: Boolean(row.enabled), text: row.text, color: row.color }]));
+  const menusWithComponents = menuRows.map(menu => ({ ...menu, qrTitleLabel: labelByMenu.get(menu.menuId), components: componentsByMenu.get(menu.menuId) ?? [], optionConfig: choiceConfigs.get(menu.menuId) ?? { enabled: false, title: "", buttons: [], qrDescriptions: [], defaultIndex: 0 } }));
   return <AdminWorkspaceShell {...sidebarPermissions} userName={centerMember.name}>
     <div className={styles.content}>
         <div className={styles.pageHeading}><h1>메뉴 관리</h1><p className={styles.pageDescription}>POS 메뉴와 구성 메뉴를 관리합니다.</p></div>

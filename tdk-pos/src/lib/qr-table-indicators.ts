@@ -3,6 +3,7 @@ import "server-only";
 import type { RowDataPacket } from "mysql2/promise";
 import { pool } from "@/db";
 import { QR_ORDER_ACCESS_MAX_AGE_SECONDS } from "@/lib/qr-order-auth";
+import { qrOrderPeople } from "@/lib/qr-orders-list-model";
 
 export type QrTableIndicator = {
   tableId: number;
@@ -10,6 +11,7 @@ export type QrTableIndicator = {
   issuedAt: string;
   adultCount: number | null;
   babyCount: number | null;
+  peopleOrigin: "CONFIRMED" | "PENDING" | "UNSPECIFIED";
   hasActiveQrToken: boolean;
   hasPendingQrOrder: boolean;
   hasQrOrderHistory: boolean;
@@ -21,6 +23,9 @@ type QrTableIndicatorRow = RowDataPacket & {
   issuedAt: string;
   adultCount: number | string | null;
   babyCount: number | string | null;
+  peopleSource: string | null;
+  pendingAdult: number | string | null;
+  pendingChild: number | string | null;
   hasActiveQrToken: number | string;
   hasPendingQrOrder: number | string;
   hasQrOrderHistory: number | string;
@@ -65,6 +70,17 @@ export async function loadQrTableIndicators(): Promise<Map<number, QrTableIndica
       DATE_FORMAT(MIN(qs.created_at), '%Y-%m-%d %H:%i:%s') AS issuedAt,
       MAX(COALESCE(ts.person_count, active_ts.person_count)) AS adultCount,
       MAX(COALESCE(ts.baby_count, active_ts.baby_count)) AS babyCount,
+      MAX(COALESCE(ts.people_count_source, active_ts.people_count_source)) AS peopleSource,
+      MAX(CASE WHEN qo.qr_order_id = (SELECT MIN(q2.qr_order_id) FROM qr_orders q2
+        INNER JOIN qr_sessions s2 ON s2.qr_session_id=q2.qr_session_id
+        WHERE s2.table_id=t.table_id AND s2.status='ACTIVE' AND q2.status='PENDING'
+          AND q2.visitor_adult_count IS NOT NULL AND q2.visitor_child_count IS NOT NULL
+          AND (s2.session_id IS NULL OR s2.session_id=active_ts.session_id)) THEN qo.visitor_adult_count END) AS pendingAdult,
+      MAX(CASE WHEN qo.qr_order_id = (SELECT MIN(q2.qr_order_id) FROM qr_orders q2
+        INNER JOIN qr_sessions s2 ON s2.qr_session_id=q2.qr_session_id
+        WHERE s2.table_id=t.table_id AND s2.status='ACTIVE' AND q2.status='PENDING'
+          AND q2.visitor_adult_count IS NOT NULL AND q2.visitor_child_count IS NOT NULL
+          AND (s2.session_id IS NULL OR s2.session_id=active_ts.session_id)) THEN qo.visitor_child_count END) AS pendingChild,
       MAX(CASE WHEN qs.status = 'ACTIVE' AND (
         (qs.session_id IS NULL AND qs.created_at >= DATE_SUB(CURRENT_TIMESTAMP, INTERVAL ? SECOND))
         OR (qs.session_id IS NOT NULL AND ${boundQrAnchor} >= DATE_SUB(CURRENT_TIMESTAMP, INTERVAL ? SECOND))
@@ -124,13 +140,16 @@ export async function loadQrTableIndicators(): Promise<Map<number, QrTableIndica
   return new Map(rows.map(row => {
     const adultCount = row.adultCount === null ? null : Number(row.adultCount);
     const babyCount = row.babyCount === null ? null : Number(row.babyCount);
-    const hasRegisteredPeople = adultCount !== null && (adultCount > 0 || (babyCount ?? 0) > 0);
+    const people = qrOrderPeople(adultCount !== null && babyCount !== null
+      ? { adult: adultCount, child: babyCount, source: row.peopleSource } : null,
+    { adult: row.pendingAdult === null ? null : Number(row.pendingAdult), child: row.pendingChild === null ? null : Number(row.pendingChild) });
     return [Number(row.tableId), {
     tableId: Number(row.tableId),
     tableNo: String(row.tableNo),
     issuedAt: row.issuedAt,
-    adultCount: hasRegisteredPeople ? adultCount : null,
-    babyCount: hasRegisteredPeople ? babyCount : null,
+    adultCount: people.adult,
+    babyCount: people.child,
+    peopleOrigin: people.origin,
     hasActiveQrToken: Number(row.hasActiveQrToken) === 1,
     hasPendingQrOrder: Number(row.hasPendingQrOrder) === 1,
     hasQrOrderHistory: Number(row.hasQrOrderHistory) === 1,

@@ -4,6 +4,7 @@ export type QrOrderTableListItem = {
   issuedAt: string;
   adultCount: number | null;
   babyCount: number | null;
+  peopleOrigin?: "CONFIRMED" | "PENDING" | "UNSPECIFIED";
   hasActiveQrToken: boolean;
   hasPendingQrOrder: boolean;
   hasQrOrderHistory?: boolean;
@@ -15,8 +16,16 @@ export function sortQrOrderTables(items: QrOrderTableListItem[]) {
 }
 
 export function qrOrderPeopleLabel(adultCount: number | null, babyCount: number | null) {
-  if (adultCount === null || (adultCount <= 0 && (babyCount ?? 0) <= 0)) return "인원 미입력";
-  return `성인 ${adultCount} /${babyCount !== null && babyCount > 0 ? ` 아동 ${babyCount}` : ""}`;
+  if (adultCount == null || babyCount == null) return "인원 미입력";
+  return `성인 ${adultCount} · 아동 ${babyCount}`;
+}
+
+export function qrOrderPeople(confirmed: { adult: number; child: number; source: string | null } | null,
+  pending: { adult: number | null; child: number | null }) {
+  if (confirmed && (confirmed.source === "STAFF" || confirmed.source === "QR" ||
+    (confirmed.source === null && (confirmed.adult > 0 || confirmed.child > 0)))) return { adult: confirmed.adult, child: confirmed.child, source: confirmed.source, origin: "CONFIRMED" as const };
+  if (pending.adult !== null && pending.child !== null) return { ...pending, origin: "PENDING" as const };
+  return { adult: null, child: null, origin: "UNSPECIFIED" as const };
 }
 
 export function qrOrderIssuedTimeLabel(issuedAt: string) {

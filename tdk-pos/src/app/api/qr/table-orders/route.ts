@@ -18,6 +18,7 @@ import { buildQrConfirmedOrderSummary } from "@/lib/qr-confirmed-order-summary";
 import { buildOrderSummaryRows } from "@/lib/pos-order-summary-rows";
 import { hasVerifiedLocalDevelopmentIngress } from "@/lib/host-access";
 import { findOpenPromotionSession, previewOrderPromotions } from "@/lib/promotion-store";
+import { parseQrVisitorCounts } from "@/lib/qr-visitor-storage";
 
 export const dynamic = "force-dynamic";
 
@@ -34,7 +35,7 @@ export async function POST(request: Request) {
   try {
     const member = await resolveQrOrderRequest(request);
     if (!member) return Response.json({ success: false, message: "테이블 QR 인증이 만료되었습니다. QR을 다시 스캔해 주세요." }, { status: 401 });
-    const body = await request.json().catch(() => null) as { requestId?: unknown; cart?: unknown; authAttemptId?: unknown; previewPromotion?: unknown } | null;
+    const body = await request.json().catch(() => null) as { requestId?: unknown; cart?: unknown; authAttemptId?: unknown; previewPromotion?: unknown; visitors?: unknown } | null;
     const previewOnly = body?.previewPromotion === true;
     if (previewOnly && (process.env.NODE_ENV !== "development" || process.env.DB_NAME !== "TDK_POS_TEST" ||
       !hasVerifiedLocalDevelopmentIngress(request.headers))) return Response.json({ success: false }, { status: 404 });
@@ -56,6 +57,8 @@ export async function POST(request: Request) {
       return Response.json({ success: true, preview }, { headers: { "Cache-Control": "no-store" } });
     }
     if (typeof requestId !== "string") return Response.json({ success: false }, { status: 400 });
+    const visitors = body.visitors === undefined ? null : parseQrVisitorCounts(body.visitors);
+    if (body.visitors !== undefined && !visitors) return Response.json({ success: false, message: "방문 인원을 확인해 주세요." }, { status: 400 });
     const policy = await getQrOrderingStatus();
     const policyError = qrOrderingError(policy);
     if (policyError) return policyError;
@@ -70,7 +73,7 @@ export async function POST(request: Request) {
       const [table] = await tx.select({ tableId: diningTables.tableId }).from(diningTables)
         .where(and(eq(diningTables.tableId, tableId), eq(diningTables.isActive, 1))).for("update").limit(1);
       if (!table) return { kind: "CLOSED" as const };
-      const openSessions = await tx.select({ sessionId: tableSessions.sessionId }).from(tableSessions)
+      const openSessions = await tx.select({ sessionId: tableSessions.sessionId, peopleCountSource: tableSessions.peopleCountSource }).from(tableSessions)
         .where(and(eq(tableSessions.tableId, tableId), eq(tableSessions.status, "OPEN"), eq(tableSessions.sessionKind, "DINE_IN"))).for("update");
       const [customer] = await tx.select({ qrSessionId: qrSessions.qrSessionId, sessionId: qrSessions.sessionId, tableId: qrSessions.tableId, status: qrSessions.status })
         .from(qrSessions).where(eq(qrSessions.qrSessionId, member.qrSessionId)).for("update").limit(1);
@@ -78,9 +81,9 @@ export async function POST(request: Request) {
       if (Number(customer.tableId) !== tableId) return { kind: "CLOSED" as const };
       if (customer.sessionId !== null && !openSessions.some(row => Number(row.sessionId) === Number(customer.sessionId))) return { kind: "CLOSED" as const };
       // The first consistent read follows the table lock so a concurrent retry sees the committed order.
-      const [existing] = await tx.select({ qrOrderId: qrOrders.qrOrderId, qrSessionId: qrOrders.qrSessionId })
+      const [existing] = await tx.select({ qrOrderId: qrOrders.qrOrderId, qrSessionId: qrOrders.qrSessionId, adult: qrOrders.visitorAdultCount, child: qrOrders.visitorChildCount })
         .from(qrOrders).where(eq(qrOrders.clientRequestId, requestId)).limit(1);
-      if (existing) return existing.qrSessionId === member.qrSessionId
+      if (existing) return existing.qrSessionId === member.qrSessionId && existing.adult === (visitors?.visitorAdultCount ?? null) && existing.child === (visitors?.visitorChildCount ?? null)
         ? { kind: "EXISTING" as const, qrOrderId: Number(existing.qrOrderId) }
         : { kind: "DUPLICATE" as const };
       const [activeQr] = await tx.select({ qrCodeId: qrCodes.qrCodeId }).from(qrTableLinks)
@@ -89,6 +92,8 @@ export async function POST(request: Request) {
       if (!activeQr) return { kind: "QR_INVALID" as const };
       if (openSessions.length > 1) return { kind: "SESSION_CONFLICT" as const };
       const claim = await getCurrentQrTableOrderClaim(tx, tableId);
+      const maySaveVisitors = !claim && (openSessions.length === 0 || openSessions[0]?.peopleCountSource === "UNSET");
+      if (visitors && !maySaveVisitors) return { kind: "VISITOR_STATE_CHANGED" as const };
       if (claim) {
         if (Number(claim.representativeQrSessionId) !== member.qrSessionId) return { kind: "OTHER_REPRESENTATIVE" as const };
         if (claim.state !== "CONFIRMED") return { kind: "APPROVAL_PENDING" as const };
@@ -115,6 +120,7 @@ export async function POST(request: Request) {
           return { kind: "AUTH_REQUIRED" as const };
       }
       const [created] = await tx.insert(qrOrders).values({ qrSessionId: customer.qrSessionId, clientRequestId: requestId,
+        visitorAdultCount: visitors?.visitorAdultCount ?? null, visitorChildCount: visitors?.visitorChildCount ?? null,
         status: "PENDING", subtotalAmount: total.toFixed(2), discountAmount: "0.00", totalAmount: total.toFixed(2) });
       const qrOrderId = Number(created.insertId);
       for (const entry of lines) {
@@ -146,6 +152,7 @@ export async function POST(request: Request) {
     if (result.kind === "CLOSED") return Response.json({ success: false, message: "테이블 이용이 종료되었거나 고객 세션이 만료되었습니다. QR을 다시 스캔해 주세요." }, { status: 409 });
     if (result.kind === "QR_INVALID") return Response.json({ success: false, message: "이 QR은 폐기되었거나 테이블 연결이 변경되었습니다. QR을 다시 확인해 주세요." }, { status: 409 });
     if (result.kind === "DUPLICATE") return Response.json({ success: false, message: "중복 주문 요청이 확인되었습니다." }, { status: 409 });
+    if (result.kind === "VISITOR_STATE_CHANGED") return Response.json({ success: false, message: "테이블 인원 상태가 변경되었습니다. 다시 확인해 주세요." }, { status: 409 });
     if (result.kind === "AUTH_REQUIRED") return Response.json({ success: false, code: "AUTH_REQUIRED", message: "인증번호 확인 후 주문을 접수해 주세요." }, { status: 403 });
     if (result.kind === "AUTH_CHANGED") return qrOrderAuthChangedResponse();
     if (result.kind === "OTHER_REPRESENTATIVE") return Response.json({ success: false, code: "OTHER_REPRESENTATIVE", message: QR_OTHER_REPRESENTATIVE_MESSAGE }, { status: 403 });
@@ -181,11 +188,11 @@ export async function GET(request: Request) {
     // open visit, if one exists.
     const activeVisits = member.sessionId === null
       ? await db.select({ sessionId: tableSessions.sessionId, personCount: tableSessions.personCount,
-        babyCount: tableSessions.babyCount }).from(tableSessions).where(and(
+        babyCount: tableSessions.babyCount, peopleCountSource: tableSessions.peopleCountSource }).from(tableSessions).where(and(
           eq(tableSessions.tableId, member.tableId), eq(tableSessions.sessionKind, "DINE_IN"), eq(tableSessions.status, "OPEN"),
         )).orderBy(desc(tableSessions.sessionId)).limit(2)
       : await db.select({ sessionId: tableSessions.sessionId, personCount: tableSessions.personCount,
-        babyCount: tableSessions.babyCount }).from(tableSessions).where(and(
+        babyCount: tableSessions.babyCount, peopleCountSource: tableSessions.peopleCountSource }).from(tableSessions).where(and(
           eq(tableSessions.sessionId, member.sessionId), eq(tableSessions.tableId, member.tableId),
           eq(tableSessions.sessionKind, "DINE_IN"), eq(tableSessions.status, "OPEN"),
         )).limit(1);
@@ -194,7 +201,9 @@ export async function GET(request: Request) {
     const activeSession = activeVisits[0];
     const currentVisitSessionId = activeSession ? Number(activeSession.sessionId) : null;
     const registeredPeople = activeSession ? Number(activeSession.personCount) + Number(activeSession.babyCount) : 0;
-    const totalPersonCount = registeredPeople > 0 ? registeredPeople : null;
+    const peopleConfirmed = activeSession && (activeSession.peopleCountSource === "QR" || activeSession.peopleCountSource === "STAFF" || (activeSession.peopleCountSource === null && registeredPeople > 0));
+    const totalPersonCount = peopleConfirmed ? registeredPeople : null;
+    const confirmedPeople = peopleConfirmed ? { adult: Number(activeSession.personCount), child: Number(activeSession.babyCount) } : null;
     const orderSelection = { qrOrderId: qrOrders.qrOrderId, status: qrOrders.status, totalAmount: qrOrders.totalAmount,
       orderedAt: sql<string>`CONCAT(DATE_FORMAT(${qrOrders.orderedAt}, '%Y-%m-%dT%H:%i:%s'), '+09:00')`,
       acceptedOrderId: qrOrders.acceptedOrderId, acceptedAt: qrOrders.acceptedAt, note: qrOrders.note };
@@ -361,7 +370,7 @@ export async function GET(request: Request) {
         { status: 409, headers: { "Cache-Control": "no-store" } });
     }
     return Response.json({ success: true, tableNo: member.tableNo, capacity: member.capacity, qrSessionId: member.qrSessionId, isTest: member.isTest,
-      canViewOrders: member.canViewOrders, canViewCurrentVisitOrders: currentVisitSessionId !== null, needsJoin: false, totalPersonCount,
+      canViewOrders: member.canViewOrders, canViewCurrentVisitOrders: currentVisitSessionId !== null, needsJoin: false, totalPersonCount, confirmedPeople,
       serverNow: Date.now(), orders, items: stageItems, ownRequests,
       ownRequestItems: allQrItems.filter(item => ownIds.includes(Number(item.qrOrderId))).map(item => ({
         ...item, qrOrderItemId: Number(item.qrOrderItemId), qty: Number(item.qty),

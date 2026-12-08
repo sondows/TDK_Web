@@ -26,6 +26,17 @@ export const HOS_PERSON_SETTING_MAX_LENGTHS: Record<keyof HosPersonSettings, num
   childAgeGuidance: 60,
 };
 
+export function qrAgeGuidance(rows: readonly { settingKey: string; settingValue: string | null }[]) {
+  const values = new Map(rows.map(row => [row.settingKey, row.settingValue]));
+  const format = (key: "adultAgeGuidance" | "childAgeGuidance") => {
+    let value = values.get(HOS_PERSON_SETTING_KEYS[key])?.trim() ?? "";
+    if (Array.from(value).length > HOS_PERSON_SETTING_MAX_LENGTHS[key] || /[\u0000-\u001f\u007f]/.test(value)) return "";
+    while (value.startsWith("(") && value.endsWith(")")) value = value.slice(1, -1).trim();
+    return value ? `(${value})` : "";
+  };
+  return { adult: format("adultAgeGuidance"), child: format("childAgeGuidance") };
+}
+
 export function resolveHosPersonSettings(rows: readonly { settingKey: string; settingValue: string }[]): HosPersonSettings {
   const values = new Map(rows.map(row => [row.settingKey, row.settingValue]));
   return Object.fromEntries((Object.keys(HOS_PERSON_SETTINGS_DEFAULTS) as Array<keyof HosPersonSettings>).map(key => {

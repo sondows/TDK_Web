@@ -9,14 +9,15 @@ import { menuCategoryDisplayName } from "@/lib/menu-category-display";
 import PosSubHeader from "../../PosSubHeader";
 import type { MenuChoiceConfig } from "@/lib/menu-choice-options";
 import type { KdsMenuConfig } from "@/lib/kds-menu-config";
+import { QR_MENU_TITLE_COLORS, QR_MENU_TITLE_DEFAULT_COLOR, parseQrMenuTitleLabel, type QrMenuTitleLabel } from "@/lib/qr-menu-title-label";
 
 type Category = { categoryId: number; name: string; sortOrder: number };
 type ComponentMenu = { menuId: number; name: string; price: string };
 type MenuComponent = { menuComponentId: number; componentMenuId: number; itemName: string; price: string; qtyPerUnit: number; printOnKitchen: number; printOnReceipt: number; sortOrder: number };
-type Menu = { menuId: number; menuCode: string; name: string; price: string; categoryId: number | null; categoryName: string; categorySortOrder: number; isActive: number; isQrVisible?: number; sortOrder: number; imageUrl: string | null; components: MenuComponent[]; optionConfig: MenuChoiceConfig; kdsKind: KdsMenuConfig["kdsKind"]; kdsGroupKey: string | null; kdsCompletionTimer: number; kdsPostCookTimer: number; kdsSimpleCook: number; kdsVisible: number };
+type Menu = { qrTitleLabel?: QrMenuTitleLabel; menuId: number; menuCode: string; name: string; price: string; categoryId: number | null; categoryName: string; categorySortOrder: number; isActive: number; isQrVisible?: number; sortOrder: number; imageUrl: string | null; components: MenuComponent[]; optionConfig: MenuChoiceConfig; kdsKind: KdsMenuConfig["kdsKind"]; kdsGroupKey: string | null; kdsCompletionTimer: number; kdsPostCookTimer: number; kdsSimpleCook: number; kdsVisible: number };
 type MenuComponentInput = { componentMenuId: number; qtyPerUnit: number; printOnKitchen: boolean; printOnReceipt: boolean };
 type KdsEditorConfig = Omit<KdsMenuConfig, "kdsGroupKey">;
-type MenuPayload = { name: string; price: string; categoryId: number; isActive: boolean; isQrVisible?: boolean; components: MenuComponentInput[]; optionConfig: MenuChoiceConfig } & KdsEditorConfig;
+type MenuPayload = { qrTitleLabel?: QrMenuTitleLabel; name: string; price: string; categoryId: number; isActive: boolean; isQrVisible?: boolean; components: MenuComponentInput[]; optionConfig: MenuChoiceConfig } & KdsEditorConfig;
 
 const kdsKindLabel = (kind: KdsMenuConfig["kdsKind"]) => ({ NONE: "KDS 제외", POT: "찌개/냄비 조리", ADDON: "찌개 첨가", SOLO: "독립 조리" })[kind];
 const parsePrice = (value: string) => Number(value.replaceAll(",", "").trim());
@@ -76,7 +77,7 @@ export default function MenuManagementClient({ categories, initialMenus, compone
     {message && <p className="mt-3 text-sm font-semibold text-blue-700">{message}</p>}
     <div className="mt-4 space-y-4">{visibleGroups.map(group => <MenuGroup category={group.category} editMenu={setEditingMenu} key={group.category.categoryId} menus={group.menus} moveMenu={moveMenu} movingMenuId={movingMenuId} showQrVisibility={showQrVisibility} toggleQrVisibility={toggleQrVisibility} updatingQrMenuId={updatingQrMenuId} />)}</div>
     {isCreateOpen && <CreateMenuDialog categories={categories} componentMenus={componentMenus} close={() => setIsCreateOpen(false)} create={addMenu} defaultCategoryId={activeCategoryId ?? categories[0]?.categoryId ?? 0} showQrVisibility={showQrVisibility} />}
-    {editingMenu && <EditMenuDialog categories={categories} componentMenus={componentMenus.filter(component => component.menuId !== editingMenu.menuId)} close={() => setEditingMenu(null)} menu={editingMenu} sourceMenus={menuRows.filter(row => row.menuId !== editingMenu.menuId)} update={updateMenu} showQrVisibility={showQrVisibility} />}
+    {editingMenu && <EditMenuDialog categories={categories} componentMenus={componentMenus.filter(component => component.menuId !== editingMenu.menuId)} close={() => setEditingMenu(null)} key={editingMenu.menuId} menu={editingMenu} sourceMenus={menuRows.filter(row => row.menuId !== editingMenu.menuId)} update={updateMenu} showQrVisibility={showQrVisibility} />}
   </section>;
 }
 
@@ -94,10 +95,11 @@ function MenuGroup({ category, menus, movingMenuId, moveMenu, editMenu, showQrVi
 }
 
 function CreateMenuDialog({ categories, componentMenus, defaultCategoryId, close, create, showQrVisibility }: { categories: Category[]; componentMenus: ComponentMenu[]; defaultCategoryId: number; close: () => void; create: (payload: MenuPayload) => Promise<void>; showQrVisibility: boolean }) {
+  const [qrTitleLabel, setQrTitleLabel] = useState<QrMenuTitleLabel>({ enabled: false, text: "", color: QR_MENU_TITLE_DEFAULT_COLOR });
   const [optionConfig, setOptionConfig] = useState<MenuChoiceConfig>({ enabled: false, title: "", buttons: ["", ""], qrDescriptions: ["", ""], defaultIndex: 0 });
   const [kdsConfig, setKdsConfig] = useState<KdsEditorConfig>({ kdsKind: "NONE", kdsCompletionTimer: false, kdsPostCookTimer: false, kdsSimpleCook: false, kdsVisible: false });
   const [name, setName] = useState(""); const [price, setPrice] = useState(""); const [categoryId, setCategoryId] = useState(defaultCategoryId); const [isActive, setIsActive] = useState(true); const [isQrVisible, setIsQrVisible] = useState(true); const [components, setComponents] = useState<MenuComponentInput[]>([]); const [error, setError] = useState(""); const [saving, setSaving] = useState(false);
-  const submit = async () => { if (!name.trim() || !price.trim() || !Number.isFinite(Number(price))) { setError("메뉴명, 가격, 카테고리, 옵션 버튼 이름을 확인하세요."); return; } if (optionConfig.enabled && optionConfig.buttons.some(button => !button.trim())) { setError("옵션 버튼 이름을 모두 입력해 주세요."); return; } setSaving(true); setError(""); try { await create({ name: name.trim(), price, categoryId, isActive, ...(showQrVisibility ? { isQrVisible } : {}), components, optionConfig, ...kdsConfig }); } catch (reason) { setError(reason instanceof Error ? reason.message : "메뉴를 등록할 수 없습니다."); } finally { setSaving(false); } };
+  const submit = async () => { if (showQrVisibility && !parseQrMenuTitleLabel(qrTitleLabel)) { setError("QR 홍보 문구를 확인해 주세요."); return; } if (!name.trim() || !price.trim() || !Number.isFinite(Number(price))) { setError("메뉴명, 가격, 카테고리, 옵션 버튼 이름을 확인하세요."); return; } if (optionConfig.enabled && optionConfig.buttons.some(button => !button.trim())) { setError("옵션 버튼 이름을 모두 입력해 주세요."); return; } setSaving(true); setError(""); try { await create({ name: name.trim(), price, categoryId, isActive, ...(showQrVisibility ? { isQrVisible, qrTitleLabel } : {}), components, optionConfig, ...kdsConfig }); } catch (reason) { setError(reason instanceof Error ? reason.message : "메뉴를 등록할 수 없습니다."); } finally { setSaving(false); } };
   return <Dialog close={close} saving={saving} title="새 메뉴 추가">
     <div className="grid grid-cols-[minmax(0,2fr)_minmax(0,1fr)] items-center gap-3">
       <CategorySelect categories={categories} categoryId={categoryId} setCategoryId={setCategoryId} />
@@ -108,6 +110,7 @@ function CreateMenuDialog({ categories, componentMenus, defaultCategoryId, close
     <div className="mt-2 grid grid-cols-1 gap-3">
       <label className="grid grid-cols-[72px_minmax(0,1fr)] items-center gap-2 text-sm font-bold"><span>가격 *</span><PriceInput onChange={setPrice} value={price} /></label>
     </div>
+    {showQrVisibility && <QrTitleLabelEditor value={qrTitleLabel} onChange={setQrTitleLabel} />}
     <MenuComponentsEditor components={components} componentMenus={componentMenus} setComponents={setComponents} />
     <KdsSettingsEditor value={kdsConfig} onChange={setKdsConfig} />
     <MenuChoiceEditor value={optionConfig} onChange={setOptionConfig} showQrDescriptions={showQrVisibility} />
@@ -117,6 +120,7 @@ function CreateMenuDialog({ categories, componentMenus, defaultCategoryId, close
 }
 
 function EditMenuDialog({ categories, componentMenus, close, menu, sourceMenus, update, showQrVisibility }: { categories: Category[]; componentMenus: ComponentMenu[]; close: () => void; menu: Menu; sourceMenus: Menu[]; update: (menuId: number, form: FormData, categoryId: number) => Promise<void>; showQrVisibility: boolean }) {
+  const [qrTitleLabel, setQrTitleLabel] = useState<QrMenuTitleLabel>(() => ({ enabled: menu.qrTitleLabel?.enabled ?? false, text: menu.qrTitleLabel?.text ?? "", color: QR_MENU_TITLE_COLORS.some(color => color.value === menu.qrTitleLabel?.color) ? menu.qrTitleLabel!.color : QR_MENU_TITLE_DEFAULT_COLOR }));
   const [optionConfig, setOptionConfig] = useState<MenuChoiceConfig>(menu.optionConfig);
   const [kdsConfig, setKdsConfig] = useState<KdsEditorConfig>({ kdsKind: menu.kdsKind, kdsCompletionTimer: Boolean(menu.kdsCompletionTimer), kdsPostCookTimer: Boolean(menu.kdsPostCookTimer), kdsSimpleCook: Boolean(menu.kdsSimpleCook), kdsVisible: Boolean(menu.kdsVisible) });
   const [copyOpen, setCopyOpen] = useState(false);
@@ -126,7 +130,7 @@ function EditMenuDialog({ categories, componentMenus, close, menu, sourceMenus, 
   const [name, setName] = useState(menu.name); const [price, setPrice] = useState(formatPriceInput(menu.price)); const [categoryId, setCategoryId] = useState(menu.categoryId ?? categories[0]?.categoryId ?? 0); const [isActive, setIsActive] = useState(menu.isActive === 1); const [isQrVisible, setIsQrVisible] = useState(menu.isQrVisible !== 0); const [components, setComponents] = useState<MenuComponentInput[]>(menu.components.map(component => ({ componentMenuId: component.componentMenuId, qtyPerUnit: component.qtyPerUnit, printOnKitchen: component.printOnKitchen === 1, printOnReceipt: component.printOnReceipt === 1 }))); const [previewUrl, setPreviewUrl] = useState(menu.imageUrl); const [croppedImage, setCroppedImage] = useState<File | null>(null); const [removeImage, setRemoveImage] = useState(false); const [cropSource, setCropSource] = useState<string | null>(null); const [crop, setCrop] = useState({ x: 0, y: 0 }); const [zoom, setZoom] = useState(1); const [cropPixels, setCropPixels] = useState<Area | null>(null); const [error, setError] = useState(""); const [saving, setSaving] = useState(false); const inputRef = useRef<HTMLInputElement>(null);
   const selectImage = (file: File | undefined) => { if (!file) return; if (!["image/jpeg", "image/png", "image/webp"].includes(file.type) || file.size > 10 * 1024 * 1024) { setError("JPG, PNG, WebP 형식의 10MB 이하 이미지를 선택하세요."); return; } setError(""); setCropSource(URL.createObjectURL(file)); setZoom(1); };
   const applyCrop = async () => { if (!cropSource || !cropPixels) return; try { const image = new Image(); image.src = cropSource; await image.decode(); const canvas = document.createElement("canvas"); canvas.width = 1200; canvas.height = 1200; const context = canvas.getContext("2d"); if (!context) throw new Error("이미지를 처리할 수 없습니다."); context.drawImage(image, cropPixels.x, cropPixels.y, cropPixels.width, cropPixels.height, 0, 0, 1200, 1200); const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob(result => result ? resolve(result) : reject(new Error("이미지를 처리할 수 없습니다.")), "image/webp", 0.92)); setCroppedImage(new File([blob], "menu-crop.webp", { type: "image/webp" })); setPreviewUrl(URL.createObjectURL(blob)); setRemoveImage(false); setCropSource(null); } catch (reason) { setError(reason instanceof Error ? reason.message : "이미지를 자를 수 없습니다."); } };
-  const submit = async () => { const numericPrice = parsePrice(price); if (!name.trim() || !Number.isFinite(numericPrice) || !Number.isInteger(categoryId)) { setError("메뉴명, 가격, 카테고리, 옵션 버튼 이름을 확인하세요."); return; } if (optionConfig.enabled && optionConfig.buttons.some(button => !button.trim())) { setError("옵션 버튼 이름을 모두 입력해 주세요."); return; } const form = new FormData(); form.set("name", name.trim()); form.set("price", String(numericPrice)); form.set("categoryId", String(categoryId)); form.set("isActive", String(isActive)); if (showQrVisibility) form.set("isQrVisible", String(isQrVisible)); form.set("removeImage", String(removeImage)); form.set("components", JSON.stringify(components)); form.set("optionConfig", JSON.stringify(optionConfig)); form.set("kdsKind", kdsConfig.kdsKind); form.set("kdsCompletionTimer", String(kdsConfig.kdsCompletionTimer)); form.set("kdsPostCookTimer", String(kdsConfig.kdsPostCookTimer)); form.set("kdsSimpleCook", String(kdsConfig.kdsSimpleCook)); form.set("kdsVisible", String(kdsConfig.kdsVisible)); if (croppedImage) form.set("image", croppedImage); setSaving(true); setError(""); try { await update(menu.menuId, form, categoryId); } catch (reason) { setError(reason instanceof Error ? reason.message : "메뉴를 수정할 수 없습니다."); } finally { setSaving(false); } };
+  const submit = async () => { const numericPrice = parsePrice(price); if (!name.trim() || !price.trim() || !Number.isFinite(numericPrice) || !Number.isInteger(categoryId)) { setError("메뉴명, 가격, 카테고리, 옵션 버튼 이름을 확인하세요."); return; } if (optionConfig.enabled && optionConfig.buttons.some(button => !button.trim())) { setError("옵션 버튼 이름을 모두 입력해 주세요."); return; } const form = new FormData(); form.set("name", name.trim()); form.set("price", String(numericPrice)); form.set("categoryId", String(categoryId)); form.set("isActive", String(isActive)); if (showQrVisibility) { if (!parseQrMenuTitleLabel(qrTitleLabel)) { setError("QR 홍보 문구를 확인해 주세요."); return; } form.set("isQrVisible", String(isQrVisible)); form.set("qrTitleLabel", JSON.stringify(qrTitleLabel)); } form.set("removeImage", String(removeImage)); form.set("components", JSON.stringify(components)); form.set("optionConfig", JSON.stringify(optionConfig)); form.set("kdsKind", kdsConfig.kdsKind); form.set("kdsCompletionTimer", String(kdsConfig.kdsCompletionTimer)); form.set("kdsPostCookTimer", String(kdsConfig.kdsPostCookTimer)); form.set("kdsSimpleCook", String(kdsConfig.kdsSimpleCook)); form.set("kdsVisible", String(kdsConfig.kdsVisible)); if (croppedImage) form.set("image", croppedImage); setSaving(true); setError(""); try { await update(menu.menuId, form, categoryId); } catch (reason) { setError(reason instanceof Error ? reason.message : "메뉴를 수정할 수 없습니다."); } finally { setSaving(false); } };
   return <><Dialog close={close} saving={saving} title="메뉴 수정">
     <div className="grid grid-cols-[minmax(0,2fr)_minmax(0,1fr)] items-center gap-3">
       <CategorySelect categories={categories} categoryId={categoryId} setCategoryId={setCategoryId} />
@@ -137,6 +141,7 @@ function EditMenuDialog({ categories, componentMenus, close, menu, sourceMenus, 
     <div className="mt-2 grid grid-cols-1 gap-3">
       <label className="grid grid-cols-[72px_minmax(0,1fr)] items-center gap-2 text-sm font-bold"><span>가격 *</span><PriceInput onBlur={() => { const value = parsePrice(price); if (Number.isFinite(value)) setPrice(formatPriceInput(value)); }} onChange={value => setPrice(value.replace(/[^\d,.-]/g, ""))} value={price} /></label>
     </div>
+    {showQrVisibility && <QrTitleLabelEditor value={qrTitleLabel} onChange={setQrTitleLabel} />}
     {!showQrVisibility && <ImageEditor inputRef={inputRef} previewUrl={previewUrl} remove={() => { setCroppedImage(null); setPreviewUrl(null); setRemoveImage(true); }} select={() => inputRef.current?.click()} selectImage={selectImage} />}
     <MenuComponentsEditor components={components} componentMenus={componentMenus} setComponents={setComponents} />
     <KdsSettingsEditor value={kdsConfig} onChange={setKdsConfig} />
@@ -154,6 +159,17 @@ function EditMenuDialog({ categories, componentMenus, close, menu, sourceMenus, 
   </>;
 }
 
+
+function QrTitleLabelEditor({ value, onChange }: { value: QrMenuTitleLabel; onChange: (value: QrMenuTitleLabel) => void }) {
+  return <section className="mt-2 rounded-xl border border-slate-200 px-3 py-2 text-sm" aria-label="QR 상단 홍보 문구 설정">
+    <div className="flex items-center justify-between gap-3"><h3 className="font-bold">QR 상단 홍보 문구</h3><label className="flex min-h-9 items-center gap-2 font-semibold"><input checked={value.enabled} onChange={event => onChange({ ...value, enabled: event.target.checked })} type="checkbox" />사용</label></div>
+    <div className="mt-1 flex items-center justify-between gap-2"><label className="sr-only" htmlFor="qr-menu-title-label">홍보 문구</label><input className={`${inputClass} min-h-9 disabled:bg-slate-100 disabled:text-slate-500`} disabled={!value.enabled} id="qr-menu-title-label" maxLength={60} onChange={event => onChange({ ...value, text: Array.from(event.target.value).slice(0, 30).join("") })} placeholder="홍보 문구 입력 (최대 30자)" type="text" value={value.text} /><span aria-live="polite" className="shrink-0 text-xs text-slate-500">{Array.from(value.text).length}/30</span></div>
+    <p className="mt-1 text-xs text-slate-500">고객 QR 메뉴명 바로 위에 표시됩니다.</p>
+    <div className="mt-1 flex flex-wrap items-center gap-1" role="group" aria-label="QR 홍보 문구 글자 색상"><span className="mr-1 text-xs font-semibold">글자 색상</span>
+      {QR_MENU_TITLE_COLORS.map(color => <button aria-label={color.name} aria-pressed={value.color === color.value} className="grid size-11 shrink-0 place-items-center rounded-full disabled:cursor-not-allowed disabled:opacity-40" disabled={!value.enabled} key={color.value} onClick={() => onChange({ ...value, color: color.value })} title={color.name} type="button"><span className="grid size-7 place-items-center rounded-full" style={{ backgroundColor: color.value }}>{value.color === color.value && <span aria-hidden="true" className="text-base font-bold leading-none text-white">✓</span>}</span></button>)}
+    </div>
+  </section>;
+}
 
 function KdsSettingsEditor({ value, onChange }: { value: KdsEditorConfig; onChange: (value: KdsEditorConfig) => void }) {
   return <section className="mt-3 rounded-xl border border-slate-200 p-3 text-sm">

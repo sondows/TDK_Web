@@ -216,7 +216,17 @@ export async function previewOrderPromotions(tx: PromotionTx, sessionId: number 
       .map(line => ({ ...line, unitPrice: bucket.unitPrice })) : [];
     const before = calculateBucket(entry.rule, beforeLines, calculationSession, at);
     const after = calculateBucket(entry.rule, [...beforeLines, ...entry.lines], calculationSession, at);
-    return { name: entry.rule.name, revision: entry.rule.revision, quantity: after.quantity,
+    return { promotionId: entry.rule.id, menuId: entry.rule.menuId, unitPrice: entry.lines[0].unitPrice,
+      name: entry.rule.name, revision: entry.rule.revision, quantity: after.quantity,
       discountedQuantity: after.discountedQuantity, discount: after.discount, additionalDiscount: after.discount - before.discount };
   });
+}
+
+/** Public menu names and conditions for the same currently eligible rules used by previews. */
+export async function publicPromotionRules(tx: PromotionTx, menuIds: number[]) {
+  if (!menuIds.length) return [];
+  const { rules } = await eligibleRules(tx, menuIds);
+  return [...rules.values()].map(rule => ({ promotionId: rule.id, menuId: rule.menuId, name: rule.name,
+    kind: rule.kind, buyQuantity: rule.buyQuantity ?? null, rewardQuantity: rule.rewardQuantity ?? null,
+    value: rule.value ?? null }));
 }

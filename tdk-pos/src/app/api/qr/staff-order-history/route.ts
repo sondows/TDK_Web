@@ -1,9 +1,8 @@
 import { and, asc, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { auditLogs, diningTables, qrCodes, qrOrderItemOptions, qrOrderItems, qrOrders, qrSessions, qrTableLinks, tableSessions } from "@/db/schema";
+import { auditLogs, diningTables, orderItemOptions, orderItems, orders as posOrders, qrCodes, qrOrderItemOptions, qrOrderItems, qrOrders, qrSessions, qrTableLinks, tableSessions } from "@/db/schema";
 import { getCurrentStaff } from "@/lib/auth";
 import { getCurrentHosStaff } from "@/lib/hos-auth";
-import { totalQrOrderAmount } from "@/lib/qr-order-history-model";
 import { QR_ORDER_ACCESS_MAX_AGE_SECONDS } from "@/lib/qr-order-auth";
 import { canHideRejectedQrOrder } from "@/lib/qr-processing-policy";
 
@@ -19,7 +18,9 @@ export async function GET(request: Request) {
   }
 
   try {
-    const orders = await db.select({ qrOrderId: qrOrders.qrOrderId, status: qrOrders.status,
+    const orders = await db.select({ qrOrderId: qrOrders.qrOrderId, status: qrOrders.status, acceptedOrderId: qrOrders.acceptedOrderId,
+      sessionId: qrSessions.sessionId,
+      visitorAdultCount: qrOrders.visitorAdultCount, visitorChildCount: qrOrders.visitorChildCount,
       totalAmount: qrOrders.totalAmount, orderedAt: sql<string>`DATE_FORMAT(${qrOrders.orderedAt}, '%Y-%m-%dT%H:%i:%s')`,
       acceptedAt: sql<string | null>`DATE_FORMAT(${qrOrders.acceptedAt}, '%Y-%m-%dT%H:%i:%s')`,
       rejectedAt: sql<string | null>`DATE_FORMAT(${qrOrders.rejectedAt}, '%Y-%m-%dT%H:%i:%s')`, note: qrOrders.note })
@@ -69,16 +70,38 @@ export async function GET(request: Request) {
       optionName: qrOrderItemOptions.optionName, qty: qrOrderItemOptions.qty, totalAmount: qrOrderItemOptions.totalAmount })
       .from(qrOrderItemOptions).where(inArray(qrOrderItemOptions.qrOrderItemId, itemIds)) : [];
 
-    const resultOrders = orders.map(order => ({ ...order, qrOrderId: Number(order.qrOrderId),
-      items: items.filter(item => Number(item.qrOrderId) === Number(order.qrOrderId)).map(item => ({
-        ...item, qrOrderItemId: Number(item.qrOrderItemId), qty: Number(item.qty),
-        options: options.filter(option => Number(option.qrOrderItemId) === Number(item.qrOrderItemId))
-          .map(option => ({ ...option, qty: Number(option.qty) })),
-      })),
-    }));
+    const acceptedOrderIds = orders.flatMap(order => order.status === "ACCEPTED" && order.acceptedOrderId !== null ? [Number(order.acceptedOrderId)] : []);
+    const acceptedRows = acceptedOrderIds.length ? await db.select({ orderId: orderItems.orderId, orderItemId: orderItems.orderItemId,
+      itemName: orderItems.itemName, qty: orderItems.qty, unitPrice: orderItems.unitPrice, totalAmount: orderItems.totalAmount, note: orderItems.note })
+      .from(orderItems).where(and(inArray(orderItems.orderId, acceptedOrderIds), isNull(orderItems.parentOrderItemId), eq(orderItems.itemType, "NORMAL"))) : [];
+    const acceptedTotals = acceptedOrderIds.length ? await db.select({ orderId: posOrders.orderId, totalAmount: posOrders.totalAmount })
+      .from(posOrders).where(inArray(posOrders.orderId, acceptedOrderIds)) : [];
+    const acceptedItemIds = acceptedRows.map(row => Number(row.orderItemId));
+    const acceptedOptions = acceptedItemIds.length ? await db.select({ orderItemId: orderItemOptions.orderItemId,
+      optionName: orderItemOptions.optionName, qty: orderItemOptions.qty, totalAmount: orderItemOptions.totalAmount })
+      .from(orderItemOptions).where(inArray(orderItemOptions.orderItemId, acceptedItemIds)) : [];
+
+    const resultOrders = orders.map(order => {
+      const acceptedOrderId = order.acceptedOrderId === null ? null : Number(order.acceptedOrderId);
+      const acceptedOrderItems = acceptedOrderId === null ? [] : acceptedRows.filter(item => Number(item.orderId) === acceptedOrderId).map(item => ({
+        qrOrderItemId: -Number(item.orderItemId), itemName: item.itemName, qty: Number(item.qty),
+        unitPrice: String(item.unitPrice), totalAmount: String(item.totalAmount), note: item.note,
+        options: acceptedOptions.filter(option => Number(option.orderItemId) === Number(item.orderItemId)).map(option => ({
+          optionName: option.optionName, qty: Number(option.qty), totalAmount: String(option.totalAmount),
+        })),
+      }));
+      const acceptedTotal = acceptedTotals.find(row => Number(row.orderId) === acceptedOrderId)?.totalAmount;
+      return { ...order, qrOrderId: Number(order.qrOrderId), sessionId: order.sessionId === null ? null : Number(order.sessionId),
+        totalAmount: acceptedTotal === undefined ? String(order.totalAmount) : String(acceptedTotal),
+        items: acceptedOrderId === null ? items.filter(item => Number(item.qrOrderId) === Number(order.qrOrderId)).map(item => ({
+          ...item, qrOrderItemId: Number(item.qrOrderItemId), qty: Number(item.qty),
+          options: options.filter(option => Number(option.qrOrderItemId) === Number(item.qrOrderItemId)).map(option => ({ ...option, qty: Number(option.qty) })),
+        })) : acceptedOrderItems,
+      };
+    });
 
     return Response.json({ success: true, orders: resultOrders,
-      orderCount: resultOrders.length, totalAmount: totalQrOrderAmount(orders) }, { headers: { "Cache-Control": "no-store" } });
+      orderCount: resultOrders.length, totalAmount: resultOrders.reduce((sum, order) => sum + Number(order.totalAmount), 0) }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     console.error("QR staff order history unavailable", { code: (error as { code?: string }).code });
     return Response.json({ success: false, message: "QR 주문내역을 불러오지 못했습니다." }, { status: 503, headers: { "Cache-Control": "no-store" } });

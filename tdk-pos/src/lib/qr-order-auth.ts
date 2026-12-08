@@ -88,12 +88,12 @@ export async function getQrAccessTokenFromCookies() {
   return (await cookies()).get(QR_ORDER_ACCESS_COOKIE)?.value ?? null;
 }
 
-export async function resolveQrOrderSession(token: unknown) {
+export async function resolveQrOrderSession(token: unknown, touch = true) {
   if (!validQrAccessToken(token) || token.startsWith(QR_DEV_TEST_TOKEN_PREFIX)) return null;
-  return resolveQrOrderToken(token);
+  return resolveQrOrderToken(token, false, touch);
 }
 
-async function resolveQrOrderToken(token: string, testSession = false) {
+async function resolveQrOrderToken(token: string, testSession = false, touch = true) {
   if (testSession && !(await isDevelopmentQrTestDatabase())) return null;
   const tokenHash = hashQrToken(token);
   const whereConditions = [
@@ -150,29 +150,29 @@ async function resolveQrOrderToken(token: string, testSession = false) {
       and(sql`${qrSessions.sessionId} IS NOT NULL`, eq(tableSessions.status, "OPEN"), eq(tableSessions.sessionKind, "DINE_IN"))
     )!)).limit(1);
   if (!row?.qrSessionId) return null;
-  await db.update(qrSessions).set({ lastActiveAt: new Date() }).where(eq(qrSessions.qrSessionId, row.qrSessionId));
+  if (touch) await db.update(qrSessions).set({ lastActiveAt: new Date() }).where(eq(qrSessions.qrSessionId, row.qrSessionId));
   return { ...row, isTest: testSession, canViewOrders: Boolean(row.canViewOrders), sessionId: row.sessionId === null ? null : Number(row.sessionId), qrSessionId: Number(row.qrSessionId), tableId: Number(row.tableId), capacity: Number(row.capacity) };
 }
 
-export async function resolveQrDevTestSession(token: unknown) {
+export async function resolveQrDevTestSession(token: unknown, touch = true) {
   if (!validQrAccessToken(token) || !token.startsWith(QR_DEV_TEST_TOKEN_PREFIX)) return null;
-  return resolveQrOrderToken(token, true);
+  return resolveQrOrderToken(token, true, touch);
 }
 
-export async function resolveQrOrderRequest(request: Request) {
+export async function resolveQrOrderRequest(request: Request, touch = true) {
   const testPrefix = `${QR_DEV_TEST_COOKIE}=`;
   const rawTest = request.headers.get("cookie")?.split(";").map(part => part.trim()).find(part => part.startsWith(testPrefix));
   if (rawTest) {
     let testToken: string | null = null;
     try { testToken = decodeURIComponent(rawTest.slice(testPrefix.length)); } catch { /* Ignore malformed or stale test cookies and check the customer token below. */ }
-    const testSession = await resolveQrDevTestSession(testToken);
+    const testSession = await resolveQrDevTestSession(testToken, touch);
     if (testSession) return testSession;
   }
   const prefix = `${QR_ORDER_ACCESS_COOKIE}=`;
   const raw = request.headers.get("cookie")?.split(";").map(part => part.trim()).find(part => part.startsWith(prefix));
   let token: string | null = null;
   try { token = raw ? decodeURIComponent(raw.slice(prefix.length)) : null; } catch { return null; }
-  return resolveQrOrderSession(token);
+  return resolveQrOrderSession(token, touch);
 }
 
 /** Classifies a failed customer request without returning any prior order data. */

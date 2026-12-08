@@ -15,7 +15,7 @@ const alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 const identifier = Array.from(randomBytes(16), byte => alphabet[byte % alphabet.length]).join("");
 const fixture = { table: null, code: null, visit: null, priorVisit: null, cancelledVisit: null, cancellingStaff: null,
   trust: null, staffSession: null, hosTrust: null, hosStaffSession: null,
-  adminTrust: null, adminStaffSession: null };
+  adminTrust: null, adminStaffSession: null, kdsTrust: null, kdsStaffSession: null };
 const one = async (sql, args = []) => (await db.execute(sql, args))[0][0] ?? null;
 const savedSettings = new Map();
 const testSettings = new Map();
@@ -82,6 +82,7 @@ async function cleanup() {
       await db.execute("DELETE FROM qr_order_items WHERE qr_order_id=?", [order.qr_order_id]);
       await db.execute("DELETE FROM qr_orders WHERE qr_order_id=?", [order.qr_order_id]);
       if (order.accepted_order_id) {
+        await db.execute("DELETE FROM kds_tasks WHERE order_id=?", [order.accepted_order_id]);
         await db.execute("DELETE FROM order_item_options WHERE order_item_id IN (SELECT order_item_id FROM order_items WHERE order_id=?)", [order.accepted_order_id]);
         await db.execute("DELETE FROM order_item_cancellations WHERE order_item_id IN (SELECT order_item_id FROM order_items WHERE order_id=?)", [order.accepted_order_id]);
         await db.execute("DELETE FROM order_items WHERE order_id=?", [order.accepted_order_id]);
@@ -89,12 +90,13 @@ async function cleanup() {
       }
     }
     await db.execute("DELETE FROM qr_sessions WHERE table_id=?", [fixture.table]);
+    await db.execute("DELETE FROM kds_table_order WHERE session_id IN (SELECT session_id FROM table_sessions WHERE table_id=?)", [fixture.table]);
     for (const id of [fixture.visit, fixture.priorVisit, fixture.cancelledVisit]) {
       if (id !== null) await db.execute("DELETE FROM table_sessions WHERE session_id=? AND table_id=?", [id, fixture.table]);
     }
     if (fixture.cancellingStaff !== null) await db.execute("DELETE FROM staff WHERE staff_id=?", [fixture.cancellingStaff]);
-    for (const id of [fixture.staffSession, fixture.hosStaffSession, fixture.adminStaffSession]) if (id !== null) await db.execute("DELETE FROM staff_sessions WHERE staff_session_id=?", [id]);
-    for (const id of [fixture.trust, fixture.hosTrust, fixture.adminTrust]) if (id !== null) await db.execute("DELETE FROM program_trust_tokens WHERE token_id=?", [id]);
+    for (const id of [fixture.staffSession, fixture.hosStaffSession, fixture.adminStaffSession,fixture.kdsStaffSession]) if (id !== null) await db.execute("DELETE FROM staff_sessions WHERE staff_session_id=?", [id]);
+    for (const id of [fixture.trust, fixture.hosTrust, fixture.adminTrust,fixture.kdsTrust]) if (id !== null) await db.execute("DELETE FROM program_trust_tokens WHERE token_id=?", [id]);
     if (fixture.code !== null) {
       await db.execute("DELETE FROM qr_table_links WHERE qr_code_id=? AND table_id=?", [fixture.code, fixture.table]);
       await db.execute("DELETE FROM audit_logs WHERE entity_type='QR_CODE' AND entity_id=?", [fixture.code]);
@@ -135,6 +137,10 @@ try {
   const catalog = (await call("/api/qr/menu-catalog")).body;
   const plainMenus = catalog.menus.filter(item => !item.name.replaceAll(" ", "").includes("공기밥") &&
     !catalog.modifierGroups.some(group => Number(group.menuId) === Number(item.menuId) && (group.isRequired || Number(group.minSelect) > 0)));
+  if(process.argv.includes('--kds-e2e')) {
+    const available=(await db.execute("SELECT menu_id FROM menus WHERE kds_visible=1 AND kds_kind='SOLO' AND is_active=1"))[0];
+    plainMenus.sort((a,b)=>Number(available.some(m=>Number(m.menu_id)===Number(b.menuId)))-Number(available.some(m=>Number(m.menu_id)===Number(a.menuId))));
+  }
   const [menu, secondMenu] = plainMenus;
   assert.ok(menu);
   const cart = [{ menuId: Number(menu.menuId), qty: 1, options: [] }];
@@ -143,6 +149,62 @@ try {
     call("/api/qr/table-orders", { method: "POST", cookie, body: { requestId, cart, authAttemptId } });
   const issue = (cookie, requestId = randomUUID()) =>
     call("/api/qr/order-auth", { method: "POST", cookie, body: { requestId, cart } });
+  if (process.argv.includes("--visitor-only")) {
+    const token = randomBytes(32).toString("base64url"), trust = randomBytes(32).toString("base64url");
+    fixture.hosTrust = Number((await db.execute("INSERT INTO program_trust_tokens (program,token_hash,enrolled_by_staff_id) VALUES ('HOS',?,?)", [createHash("sha256").update(trust).digest("hex"), staff.staff_id]))[0].insertId);
+    fixture.hosStaffSession = Number((await db.execute("INSERT INTO staff_sessions (staff_id,trust_token_id,session_token_hash,session_type,status) VALUES (?,?,?,'HOS','ACTIVE')", [staff.staff_id, fixture.hosTrust, createHash("sha256").update(token).digest("hex")]))[0].insertId);
+    const hosCookie = `tdk_hos_session=${token}; tdk_hos_trust_${fixture.hosTrust}=${trust}`;
+    await set("auth_enabled", "false");
+    await db.execute("UPDATE table_sessions SET people_count_source='UNSET' WHERE session_id=?", [fixture.visit]);
+    assert.equal((await status()).body.visitorInputAllowed, true);
+    for (const visitors of [{ visitorAdultCount: -1, visitorChildCount: 0 }, { visitorAdultCount: 0, visitorChildCount: 0 }, { visitorAdultCount: 1 }]) {
+      assert.equal((await call("/api/qr/table-orders", { method: "POST", cookie: customers[0], body: { requestId: randomUUID(), cart, visitors } })).status, 400);
+    }
+    for (const visitors of [{ visitorAdultCount: 2, visitorChildCount: 0 }, { visitorAdultCount: 2, visitorChildCount: 1 }, { visitorAdultCount: 0, visitorChildCount: 2 }, undefined]) {
+      const id = randomUUID();
+      const body = { requestId: id, cart, ...(visitors ? { visitors } : {}) };
+      const saved = await call("/api/qr/table-orders", { method: "POST", cookie: customers[0], body });
+      assert.equal(saved.status, 201, JSON.stringify(saved.body));
+      const row = await one("SELECT visitor_adult_count a,visitor_child_count b FROM qr_orders WHERE qr_order_id=?", [saved.body.qrOrderId]);
+      assert.deepEqual([row.a, row.b], visitors ? [visitors.visitorAdultCount, visitors.visitorChildCount] : [null, null]);
+      const queue = await call("/api/pos/qr-table-orders", { cookie: hosCookie });
+      assert.equal(queue.status, 200, JSON.stringify(queue.body));
+      const shown = queue.body.orders.find(order => order.qrOrderId === saved.body.qrOrderId);
+      assert.deepEqual([shown.people.adult, shown.people.child], visitors ? [visitors.visitorAdultCount, visitors.visitorChildCount] : [null, null]);
+      const history = await call(`/api/qr/staff-order-history?tableId=${fixture.table}`, { cookie: hosCookie });
+      assert.equal(history.status, 200, JSON.stringify(history.body));
+      const detail = history.body.orders.find(order => order.qrOrderId === saved.body.qrOrderId);
+      assert.deepEqual([detail.visitorAdultCount, detail.visitorChildCount], visitors ? [visitors.visitorAdultCount, visitors.visitorChildCount] : [null, null]);
+      const notifications = await call("/api/qr/staff-order-notifications?afterId=0", { cookie: hosCookie });
+      assert.equal(notifications.status, 200, JSON.stringify(notifications.body));
+      const table = notifications.body.qrOrderTables.find(item => item.tableId === fixture.table);
+      assert.deepEqual([table.adultCount, table.babyCount], visitors ? [visitors.visitorAdultCount, visitors.visitorChildCount] : [null, null]);
+      if (visitors?.visitorAdultCount === 2 && visitors?.visitorChildCount === 0) {
+        await db.execute("UPDATE table_sessions SET person_count=0,baby_count=0,people_count_source='STAFF' WHERE session_id=?", [fixture.visit]);
+        const staffQueue = await call("/api/pos/qr-table-orders", { cookie: hosCookie });
+        const staffOrder = staffQueue.body.orders.find(order => order.qrOrderId === saved.body.qrOrderId);
+        assert.deepEqual(staffOrder.people, { adult: 0, child: 0, source: "STAFF", origin: "CONFIRMED" });
+        const staffList = await call("/api/qr/staff-order-notifications?afterId=0", { cookie: hosCookie });
+        const staffTable = staffList.body.qrOrderTables.find(item => item.tableId === fixture.table);
+        assert.deepEqual([staffTable.adultCount, staffTable.babyCount], [0, 0]);
+        await db.execute("UPDATE table_sessions SET people_count_source='UNSET' WHERE session_id=?", [fixture.visit]);
+      }
+      assert.equal((await call("/api/qr/table-orders", { method: "POST", cookie: customers[0], body })).body.duplicate, true);
+      if (visitors) assert.equal((await call("/api/qr/table-orders", { method: "POST", cookie: customers[0], body: { ...body, visitors: { visitorAdultCount: 9, visitorChildCount: 0 } } })).status, 409);
+      assert.equal((await status()).body.visitorInputAllowed, false);
+      await db.execute("DELETE FROM qr_table_order_claims WHERE table_id=? AND first_qr_order_id=?", [fixture.table, saved.body.qrOrderId]);
+      await db.execute("UPDATE qr_orders SET status='REJECTED' WHERE qr_order_id=? AND status='PENDING'", [saved.body.qrOrderId]);
+    }
+    const visit = await one("SELECT person_count,baby_count,people_count_source FROM table_sessions WHERE session_id=?", [fixture.visit]);
+    assert.deepEqual([visit.person_count, visit.baby_count, visit.people_count_source], [0, 0, "UNSET"]);
+    for (const source of ["STAFF", "QR", null]) {
+      await db.execute("UPDATE table_sessions SET people_count_source=? WHERE session_id=?", [source, fixture.visit]);
+      assert.equal((await status()).body.visitorInputAllowed, false);
+      assert.equal((await call("/api/qr/table-orders", { method: "POST", cookie: customers[0], body: { requestId: randomUUID(), cart, visitors: { visitorAdultCount: 2, visitorChildCount: 0 } } })).status, 409);
+    }
+    console.log("PASS visitor API validation, persistence, retries and unchanged visit");
+    throw new Error("VISITOR_ONLY_COMPLETED");
+  }
   fixture.priorVisit = Number((await db.execute(`INSERT INTO table_sessions
     (table_id,status,session_kind,opened_by_staff_id,closed_at) VALUES (?,'CANCELLED','DINE_IN',?,NOW())`,
   [fixture.table, staff.staff_id]))[0].insertId);
@@ -264,6 +326,43 @@ try {
   if (!await readClaim()) await seedCancelledClaim();
   await save(defaults);
 
+  if (process.argv.includes("--edited-approval-only")) {
+    await save({ ...defaults, authEnabled: false });
+    await db.execute("UPDATE table_sessions SET person_count=0,baby_count=0,people_count_source='UNSET' WHERE session_id=?", [fixture.visit]);
+    const submitted = await call("/api/qr/table-orders", { method: "POST", cookie: customers[0], body: {
+      requestId: randomUUID(), cart, visitors: { visitorAdultCount: 1, visitorChildCount: 0 } } });
+    assert.equal(submitted.status, 201, JSON.stringify(submitted.body));
+    const queue = await call("/api/pos/qr-table-orders", { cookie: hosCookie });
+    assert.equal(queue.status, 200, JSON.stringify(queue.body));
+    const pending = queue.body.orders.find(order => Number(order.qrOrderId) === Number(submitted.body.qrOrderId));
+    assert.ok(pending);
+    const originalRows = await db.execute("SELECT qr_order_item_id,qty FROM qr_order_items WHERE qr_order_id=? ORDER BY qr_order_item_id", [submitted.body.qrOrderId]);
+    assert.equal(originalRows[0].length, 1);
+    const baseline = { sessionId: pending.sessionId, visitorAdultCount: pending.visitorAdultCount,
+      visitorChildCount: pending.visitorChildCount, totalAmount: pending.totalAmount,
+      people: { origin: pending.people.origin, adult: pending.people.adult, child: pending.people.child },
+      items: originalRows[0].map(row => ({ qrOrderItemId: Number(row.qr_order_item_id), qty: Number(row.qty) })) };
+    const acceptedQty = Number(originalRows[0][0].qty) + 1;
+    const approved = await call("/api/pos/qr-table-orders", { method: "PATCH", cookie: hosCookie, body: {
+      qrOrderId: submitted.body.qrOrderId, action: "ACCEPT",
+      edit: { baseline, visitors: { adult: 2, child: 0 },
+        quantities: baseline.items.map(item => ({ ...item, qty: acceptedQty })) } } });
+    assert.equal(approved.status, 200, JSON.stringify(approved.body));
+    const acceptedRow = await one("SELECT qty,total_amount FROM order_items WHERE order_id=? AND item_type='NORMAL' AND parent_order_item_id IS NULL", [approved.body.acceptedOrderId]);
+    assert.equal(Number(acceptedRow.qty), acceptedQty);
+    assert.equal(Number(acceptedRow.total_amount), Number(menu.price) * acceptedQty);
+    assert.equal(Number((await one("SELECT qty FROM qr_order_items WHERE qr_order_id=?", [submitted.body.qrOrderId])).qty), 1);
+    const visit = await one("SELECT person_count,baby_count,people_count_source FROM table_sessions WHERE session_id=?", [fixture.visit]);
+    assert.deepEqual([Number(visit.person_count), Number(visit.baby_count), visit.people_count_source], [2, 0, "STAFF"]);
+    const history = await call(`/api/qr/staff-order-history?tableId=${fixture.table}`, { cookie: hosCookie });
+    assert.equal(history.status, 200, JSON.stringify(history.body));
+    const acceptedHistory = history.body.orders.find(order => Number(order.qrOrderId) === Number(submitted.body.qrOrderId));
+    assert.deepEqual(acceptedHistory.items.map(item => Number(item.qty)), [acceptedQty]);
+    assert.equal(Number(acceptedHistory.totalAmount), Number(menu.price) * acceptedQty);
+    console.log("PASS edited approval: final quantity/amount, STAFF visitor source, unchanged original QR item, accepted HOS history");
+    throw new Error("EDITED_APPROVAL_ONLY_COMPLETED");
+  }
+
   const priorTvCode = await one("SELECT * FROM tv_qr_auth_code_state WHERE state_id=1");
   assert.equal(priorTvCode?.issuance_id, null, "Refusing to disturb an existing TV authentication number");
   assert.equal(Number((await one(`SELECT COUNT(*) AS n FROM qr_order_auth_attempts
@@ -328,14 +427,66 @@ try {
   const hosList = await call("/api/pos/qr-table-orders", { cookie: hosCookie });
   assert.equal(hosList.status, 200, JSON.stringify(hosList.body));
   assert.ok(hosList.body.orders.some(order => Number(order.qrOrderId) === Number(submitted.body.qrOrderId)));
-  const approved = await call("/api/pos/qr-table-orders", { method: "PATCH", cookie: hosCookie,
-    body: { qrOrderId: submitted.body.qrOrderId, action: "ACCEPT" } });
+  let approvalBody = { qrOrderId: submitted.body.qrOrderId, action: "ACCEPT" };
+  let expectedAcceptedQty = 1;
+  if (process.argv.includes("--edited-approval")) {
+    await db.execute("UPDATE table_sessions SET person_count=0,baby_count=0,people_count_source='UNSET' WHERE session_id=?", [fixture.visit]);
+    const refreshedQueue = await call("/api/pos/qr-table-orders", { cookie: hosCookie });
+    const baselineOrder = refreshedQueue.body.orders.find(order => Number(order.qrOrderId) === Number(submitted.body.qrOrderId));
+    const originalRows = await db.execute("SELECT qr_order_item_id,qty FROM qr_order_items WHERE qr_order_id=? ORDER BY qr_order_item_id", [submitted.body.qrOrderId]);
+    assert.equal(originalRows[0].length, 1);
+    expectedAcceptedQty = Number(originalRows[0][0].qty) + 1;
+    const baseline = { sessionId: baselineOrder.sessionId, visitorAdultCount: baselineOrder.visitorAdultCount,
+      visitorChildCount: baselineOrder.visitorChildCount, totalAmount: baselineOrder.totalAmount,
+      people: { origin: baselineOrder.people.origin, adult: baselineOrder.people.adult, child: baselineOrder.people.child },
+      items: originalRows[0].map(row => ({ qrOrderItemId: Number(row.qr_order_item_id), qty: Number(row.qty) })) };
+    approvalBody = { ...approvalBody, edit: { baseline, visitors: { adult: 2, child: 0 },
+      quantities: baseline.items.map(item => ({ ...item, qty: expectedAcceptedQty })) } };
+  }
+  const approved = await call("/api/pos/qr-table-orders", { method: "PATCH", cookie: hosCookie, body: approvalBody });
   assert.equal(approved.status, 200, JSON.stringify(approved.body));
+  if (process.argv.includes("--edited-approval")) {
+    const acceptedRow = await one("SELECT qty,total_amount FROM order_items WHERE order_id=? AND item_type='NORMAL' AND parent_order_item_id IS NULL", [approved.body.acceptedOrderId]);
+    assert.equal(Number(acceptedRow.qty), expectedAcceptedQty);
+    assert.equal(Number(acceptedRow.total_amount), Number(menu.price) * expectedAcceptedQty);
+    const originalRow = await one("SELECT qty FROM qr_order_items WHERE qr_order_id=?", [submitted.body.qrOrderId]);
+    assert.equal(Number(originalRow.qty), 1, "original customer request remains unchanged");
+    const visit = await one("SELECT person_count,baby_count,people_count_source FROM table_sessions WHERE session_id=?", [fixture.visit]);
+    assert.deepEqual([Number(visit.person_count), Number(visit.baby_count), visit.people_count_source], [2, 0, "STAFF"]);
+    const staffHistory = await call(`/api/qr/staff-order-history?tableId=${fixture.table}`, { cookie: hosCookie });
+    const finalHistory = staffHistory.body.orders.find(order => order.qrOrderId === submitted.body.qrOrderId);
+    assert.deepEqual(finalHistory.items.map(item => item.qty), [expectedAcceptedQty]);
+    assert.equal(Number(finalHistory.totalAmount), Number(menu.price) * expectedAcceptedQty);
+    console.log("PASS edited approval: server quantity/amount, STAFF visitor source, preserved original QR request, final staff history");
+  }
+  if(process.argv.includes('--kds-e2e')) {
+    const kdsStaff=await one("SELECT staff_id FROM staff WHERE is_active=1 AND kds_enabled=1 AND terminated_at IS NULL ORDER BY staff_id LIMIT 1");
+    assert.ok(kdsStaff);
+    const trust=randomBytes(32).toString('base64url'),session=randomBytes(32).toString('base64url');
+    fixture.kdsTrust=Number((await db.execute("INSERT INTO program_trust_tokens(program,token_hash,enrolled_by_staff_id) VALUES('KDS',?,?)",[createHash('sha256').update(trust).digest('hex'),kdsStaff.staff_id]))[0].insertId);
+    fixture.kdsStaffSession=Number((await db.execute("INSERT INTO staff_sessions(staff_id,trust_token_id,session_token_hash,session_type,status) VALUES(?,?,?,'KDS','ACTIVE')",[kdsStaff.staff_id,fixture.kdsTrust,createHash('sha256').update(session).digest('hex')]))[0].insertId);
+    const cookie=`tdk_kds_session=${session}; tdk_kds_trust_${fixture.kdsTrust}=${trust}`;
+    const tasks=(await call('/api/kitchen',{cookie})).body.tasks.filter(t=>t.orderId===approved.body.acceptedOrderId);
+    assert.ok(tasks.length);
+    for(const task of tasks){
+      const started=await call(`/api/kitchen/tasks/${task.taskId}`,{method:'POST',cookie,body:{action:'MENU',expectedStatus:task.status,expectedChangedAtMs:task.changedAtMs}});
+      assert.equal(started.status,200,JSON.stringify(started.body));
+      await new Promise(done=>setTimeout(done,(started.body.startUndoWindowMs??3000)+100));
+      const cooking=(await call('/api/kitchen',{cookie})).body.tasks.find(t=>t.taskId===task.taskId);
+      const requested=await call(`/api/kitchen/tasks/${task.taskId}`,{method:'POST',cookie,body:{action:'REQUEST_COMPLETION',expectedStatus:cooking.status,expectedChangedAtMs:cooking.changedAtMs,completionInputButton:'MENU'}});
+      assert.equal(requested.status,200,JSON.stringify(requested.body));
+      await new Promise(done=>setTimeout(done,(requested.body.completionCountdownSeconds??3)*1000+100));
+      const done=await call(`/api/kitchen/tasks/${task.taskId}`,{method:'POST',cookie,body:{action:'FINALIZE_COMPLETION',expectedStatus:'COOKING',expectedChangedAtMs:cooking.changedAtMs,expectedRequestAtMs:requested.body.requestedAtMs}});
+      assert.equal(done.status,200,JSON.stringify(done.body));
+      assert.equal((await one('SELECT status FROM kds_tasks WHERE task_id=?',[task.taskId])).status,'DONE');
+    }
+    console.log('PASS QR-E2E',JSON.stringify({qrOrderId:submitted.body.qrOrderId,orderId:approved.body.acceptedOrderId,taskIds:tasks.map(t=>t.taskId),menuId:menu.menuId,status:'DONE'}));
+  }
   const otherHistory = await call("/api/qr/table-orders", { cookie: customers[1 - winner] });
   assert.equal(otherHistory.status, 200);
   assert.equal(otherHistory.body.canViewCurrentVisitOrders, true);
   assert.equal(otherHistory.body.posOrders.length, 1);
-  assert.equal(Number(otherHistory.body.confirmedSummary.grossAmount), Number(menu.price));
+  assert.equal(Number(otherHistory.body.confirmedSummary.grossAmount), Number(menu.price) * expectedAcceptedQty);
   await save({ ...defaults, authEnabled: false });
   assert.equal((await postOrder(customers[1 - winner])).body.code, "OTHER_REPRESENTATIVE");
   const followupId = randomUUID();
@@ -383,6 +534,9 @@ try {
   assert.equal((await postOrder(afterPosCancel)).status, 201);
   console.log("POS cancellation regression PASS: closed customer, released claim, and a new pending order");
   console.log("QR ordering HTTP integration PASS: live manual, scheduled and business settings; safe closure; authentication ON/OFF; concurrent claim; HOS approval while closed; representative follow-up and COMPLETE isolation");
+} catch (error) {
+  if (!(process.argv.includes("--visitor-only") && error instanceof Error && error.message === "VISITOR_ONLY_COMPLETED") &&
+    !(process.argv.includes("--edited-approval-only") && error instanceof Error && error.message === "EDITED_APPROVAL_ONLY_COMPLETED")) throw error;
 } finally {
   try {
     try { await restoreSettings(); console.log("QR ordering settings restored"); }

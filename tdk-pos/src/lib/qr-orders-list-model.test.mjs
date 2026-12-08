@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { qrOrderIssuedTimeLabel, qrOrderPeopleLabel, sortQrOrderTables } from "./qr-orders-list-model.ts";
+import { qrOrderIssuedTimeLabel, qrOrderPeopleLabel, qrOrderPeople, sortQrOrderTables } from "./qr-orders-list-model.ts";
 
 const item = (tableId, issuedAt, overrides = {}) => ({
   tableId, tableNo: String(tableId), issuedAt, adultCount: null, babyCount: null,
@@ -16,11 +16,14 @@ test("QR tables are ordered by token issuance time, removing expired idle tokens
   ]).map(row => row.tableId), [4, 1, 3]);
 });
 
-test("registered adult and child counts omit child zero and unentered counts stay explicit", () => {
+test("registered counts distinguish zeros and missing values", () => {
   assert.equal(qrOrderPeopleLabel(null, null), "인원 미입력");
-  assert.equal(qrOrderPeopleLabel(0, 0), "인원 미입력");
-  assert.equal(qrOrderPeopleLabel(2, 0), "성인 2 /");
-  assert.equal(qrOrderPeopleLabel(2, 1), "성인 2 / 아동 1");
+  assert.equal(qrOrderPeopleLabel(0, 0), "성인 0 · 아동 0");
+  assert.equal(qrOrderPeopleLabel(2, 0), "성인 2 · 아동 0");
+  assert.equal(qrOrderPeopleLabel(0, 2), "성인 0 · 아동 2");
+  assert.equal(qrOrderPeople({adult:0,child:0,source:"STAFF"},{adult:2,child:1}).origin, "CONFIRMED");
+  assert.deepEqual(qrOrderPeople({adult:0,child:0,source:"UNSET"},{adult:2,child:0}), {adult:2,child:0,origin:"PENDING"});
+  assert.equal(qrOrderPeople(null,{adult:null,child:null}).origin, "UNSPECIFIED");
 });
 
 test("issuance time label uses the stored table-local time", () => {

@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@source not "../../.next";
 
 /* Local copies of the Geist variable fonts remove build-time Google Fonts access. */
 @font-face {

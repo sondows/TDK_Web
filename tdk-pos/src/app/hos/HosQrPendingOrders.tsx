@@ -4,6 +4,8 @@ import { readJsonResponse } from "@/lib/api-response";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getHosQrOrderNetworkError, getHosQrOrderResponseError } from "@/lib/hos-qr-order-errors";
 import type { previewOrderPromotions } from "@/lib/promotion-store";
+import { qrOrderPeopleLabel } from "@/lib/qr-orders-list-model";
+import { qrApprovalEstimatedLineAmount } from "@/lib/qr-order-approval-edit";
 
 type PendingQrOrder = {
   qrOrderId: number;
@@ -12,18 +14,38 @@ type PendingQrOrder = {
   sessionId: number | null;
   roundNumber: number;
   orderedAt: string;
+  visitorAdultCount: number | null;
+  visitorChildCount: number | null;
   totalAmount: string;
   note: string | null;
+  people: { adult: number | null; child: number | null; origin: "CONFIRMED" | "PENDING" | "UNSPECIFIED" };
   canAccept: boolean;
   blockedReason: "EXPIRED" | "SESSION_CLOSED" | "TABLE_MISMATCH" | "INVITE_REQUIRED" | "QR_INVALID" | null;
   items: Array<{
     qrOrderItemId: number;
     itemName: string;
     qty: number;
+    unitPrice: string;
     totalAmount: string;
     options: Array<{ optionName: string; qty: number }>;
   }>;
 };
+type HosOrderDraft = { adult: number | null; child: number | null; initialAdult: number | null; initialChild: number | null;
+  quantities: Record<number, number>; signature: string;
+  baseline: { sessionId: number | null; visitorAdultCount: number | null; visitorChildCount: number | null; totalAmount: string;
+    people: { origin: "CONFIRMED" | "PENDING" | "UNSPECIFIED"; adult: number | null; child: number | null };
+    items: Array<{ qrOrderItemId: number; qty: number }> } };
+const orderSignature = (order: PendingQrOrder) => JSON.stringify([order.sessionId, order.people, order.items.map(item => [item.qrOrderItemId, item.qty, item.totalAmount, item.options])]);
+function buildApprovalEdit(draft: HosOrderDraft) {
+  const visitorsChanged = draft.adult !== draft.initialAdult || draft.child !== draft.initialChild;
+  const quantities = draft.baseline.items.map(item => ({ qrOrderItemId: item.qrOrderItemId,
+    qty: draft.quantities[item.qrOrderItemId] ?? item.qty }));
+  const quantitiesChanged = quantities.some(item => item.qty !== draft.baseline.items.find(original => original.qrOrderItemId === item.qrOrderItemId)?.qty);
+  if (!visitorsChanged && !quantitiesChanged) return undefined;
+  return { baseline: draft.baseline,
+    visitors: visitorsChanged && draft.adult !== null && draft.child !== null ? { adult: draft.adult, child: draft.child } : null,
+    quantities };
+}
 
 const money = (value: number | string) => `${new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 0 }).format(Number(value) || 0)}원`;
 const orderTime = (value: string) => {
@@ -56,6 +78,7 @@ export default function HosQrPendingOrders({ onChanged, onBlockingUiChange, onPe
   const [loadError, setLoadError] = useState("");
   const [decisionError, setDecisionError] = useState("");
   const [processingId, setProcessingId] = useState<number | null>(null);
+  const [drafts, setDrafts] = useState<Record<number, HosOrderDraft>>({});
   const [rejectPromptId, setRejectPromptId] = useState<number | null>(null);
   const [promotionPreview, setPromotionPreview] = useState<{
     id: number; lines?: Awaited<ReturnType<typeof previewOrderPromotions>>; failed?: boolean;
@@ -63,6 +86,13 @@ export default function HosQrPendingOrders({ onChanged, onBlockingUiChange, onPe
   const requestSequenceRef = useRef(0);
   const loadInFlightRef = useRef(false);
   const processingIdRef = useRef<number | null>(null);
+  const beginEdit = (order: PendingQrOrder) => setDrafts(current => ({ ...current, [order.qrOrderId]: {
+    adult: order.people.adult, child: order.people.child, initialAdult: order.people.adult, initialChild: order.people.child,
+    quantities: Object.fromEntries(order.items.map(item => [item.qrOrderItemId, item.qty])), signature: orderSignature(order),
+    baseline: { sessionId: order.sessionId, visitorAdultCount: order.visitorAdultCount, visitorChildCount: order.visitorChildCount,
+      totalAmount: order.totalAmount, people: { origin: order.people.origin, adult: order.people.adult, child: order.people.child },
+      items: order.items.map(item => ({ qrOrderItemId: item.qrOrderItemId, qty: item.qty })) },
+  } }));
 
   const loadPendingOrders = useCallback(async () => {
     if (document.visibilityState === "hidden" || loadInFlightRef.current) return;
@@ -106,7 +136,7 @@ export default function HosQrPendingOrders({ onChanged, onBlockingUiChange, onPe
   }, [onBlockingUiChange, processingId, rejectPromptId]);
   useEffect(() => () => onBlockingUiChange?.(false), [onBlockingUiChange]);
 
-  const decideOrder = async (qrOrderId: number, action: "ACCEPT" | "REJECT") => {
+  const decideOrder = async (qrOrderId: number, action: "ACCEPT" | "REJECT", edit?: HosOrderDraft) => {
     if (processingIdRef.current !== null) return;
     processingIdRef.current = qrOrderId;
     setProcessingId(qrOrderId);
@@ -114,7 +144,7 @@ export default function HosQrPendingOrders({ onChanged, onBlockingUiChange, onPe
     try {
       const response = await fetch("/api/pos/qr-table-orders", {
         method: "PATCH", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ qrOrderId, action }),
+        body: JSON.stringify({ qrOrderId, action, ...(edit ? { edit: buildApprovalEdit(edit) } : {}) }),
       });
       const result = await readJsonResponse(response, response.url, "API request").catch(() => null) as { success?: boolean; message?: string } | null;
       if (response.status === 401) window.dispatchEvent(new Event("tdk-hos-session-expired"));
@@ -122,6 +152,7 @@ export default function HosQrPendingOrders({ onChanged, onBlockingUiChange, onPe
       if (!result?.success) throw new Error(getHosQrOrderResponseError(response.status, result?.message, "decision"));
       requestSequenceRef.current += 1;
       setOrders(current => current.filter(order => order.qrOrderId !== qrOrderId));
+      if (action === "REJECT" || action === "ACCEPT") setDrafts(current => { const next = { ...current }; delete next[qrOrderId]; return next; });
       onPendingCountChange?.(Math.max(0, orders.length - 1));
       setRejectPromptId(null);
       onChanged?.();
@@ -170,30 +201,26 @@ export default function HosQrPendingOrders({ onChanged, onBlockingUiChange, onPe
                 </div>
                 <div className="flex shrink-0 gap-1.5">
                   <button className="min-h-9 rounded-md bg-slate-200 px-2.5 text-xs font-bold text-slate-600 disabled:opacity-50" disabled={processingId !== null} onClick={() => { setDecisionError(""); setRejectPromptId(order.qrOrderId); }} type="button">거절</button>
-                  <button className="min-h-9 rounded-md bg-blue-700 px-2.5 text-xs font-bold text-white disabled:opacity-50" disabled={processingId !== null || !order.canAccept} onClick={() => void decideOrder(order.qrOrderId, "ACCEPT")} type="button">{processingId === order.qrOrderId ? "처리 중…" : "승인"}</button>
+                  <button className="min-h-9 rounded-md bg-slate-100 px-2.5 text-xs font-bold text-slate-700 disabled:opacity-50" disabled={processingId !== null} onClick={() => { if (drafts[order.qrOrderId]) setDrafts(current => { const next = { ...current }; delete next[order.qrOrderId]; return next; }); else beginEdit(order); }} type="button">{drafts[order.qrOrderId] ? "수정취소" : "수정"}</button>
+                  <button className="min-h-9 rounded-md bg-blue-700 px-2.5 text-xs font-bold text-white disabled:opacity-50" disabled={processingId !== null || !order.canAccept || Boolean(drafts[order.qrOrderId] && (drafts[order.qrOrderId].signature !== orderSignature(order) || Object.values(drafts[order.qrOrderId].quantities).every(qty => qty === 0)))} onClick={() => void decideOrder(order.qrOrderId, "ACCEPT", drafts[order.qrOrderId])} type="button">{processingId === order.qrOrderId ? "처리 중…" : "승인"}</button>
                 </div>
               </div>
+              {(() => { const draft = drafts[order.qrOrderId]; const stale = Boolean(draft && draft.signature !== orderSignature(order)); const activeDraft = stale ? null : draft; const editPeople = (field: "adult" | "child", delta: number) => setDrafts(current => { const existing = current[order.qrOrderId]; if (!existing) return current; const value = existing[field]; if (value === null) return current; return { ...current, [order.qrOrderId]: { ...existing, [field]: Math.max(0, Math.min(99, value + delta)) } }; }); return <><div className="mt-1 text-xs text-slate-600" data-qr-people>{activeDraft ? <div className="flex gap-4"><span>성인 <button aria-label="성인 인원 감소" className="min-h-8 min-w-8" disabled={activeDraft.adult === null || activeDraft.adult <= 0} onClick={() => editPeople("adult", -1)} type="button">−</button> {activeDraft.adult ?? "미입력"} <button aria-label="성인 인원 증가" className="min-h-8 min-w-8" disabled={activeDraft.adult === null || activeDraft.adult >= 99} onClick={() => editPeople("adult", 1)} type="button">＋</button></span><span>아동 <button aria-label="아동 인원 감소" className="min-h-8 min-w-8" disabled={activeDraft.child === null || activeDraft.child <= 0} onClick={() => editPeople("child", -1)} type="button">−</button> {activeDraft.child ?? "미입력"} <button aria-label="아동 인원 증가" className="min-h-8 min-w-8" disabled={activeDraft.child === null || activeDraft.child >= 99} onClick={() => editPeople("child", 1)} type="button">＋</button></span></div> : qrOrderPeopleLabel(order.people?.adult ?? null, order.people?.child ?? null)}</div>{stale ? <p className="mt-1 text-xs font-semibold text-amber-700" role="status">주문 정보가 변경되어 편집을 취소했습니다. 다시 수정해 주세요.</p> : activeDraft && <p className="mt-1 text-xs font-semibold text-amber-700" role="status">승인 시 수정한 수량과 인원이 반영됩니다. 금액과 할인은 서버에서 다시 계산됩니다.</p>}</>; })()}
               {order.note && <p className="mt-1 text-xs leading-5 text-slate-500">{order.note}</p>}
               {blockedLabel(order.blockedReason) && <p className="mt-1 rounded-md bg-amber-50 px-2 py-1.5 text-xs font-semibold text-amber-800" role="status">{blockedLabel(order.blockedReason)}</p>}
               <div className="mt-2 space-y-1.5">
                 {order.items.map(item => {
                   const optionText = item.options.map(option => `${option.optionName}${option.qty > 1 ? ` × ${option.qty}` : ""}`).join(", ");
-                  return <div className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3" key={item.qrOrderItemId}>
-                    <div className="flex min-w-0 items-baseline gap-1 whitespace-nowrap text-sm">
-                      <span className="min-w-0 truncate font-medium text-slate-800" title={item.itemName}>{item.itemName}</span>
-                      {optionText && <span className="min-w-0 truncate text-xs text-slate-500" title={optionText}>{optionText}</span>}
-                      <strong className="shrink-0 font-semibold text-slate-700">× {item.qty}</strong>
-                    </div>
-                    <strong className="shrink-0 text-right text-sm tabular-nums text-slate-800">{money(item.totalAmount)}</strong>
-                  </div>;
+                  const draft = drafts[order.qrOrderId]; const stale = Boolean(draft && draft.signature !== orderSignature(order)); const activeDraft = stale ? null : draft; const qty = activeDraft?.quantities[item.qrOrderItemId] ?? item.qty; const amount = qrApprovalEstimatedLineAmount(item, qty);
+                  return <div className="py-1" key={item.qrOrderItemId}><div className="grid grid-cols-[minmax(0,1fr)_104px_minmax(64px,auto)] items-start gap-1.5 text-sm"><span className={`min-w-0 break-words font-medium ${qty === 0 ? "text-slate-400 line-through" : "text-slate-800"}`} title={item.itemName}>{item.itemName}</span><span className="flex items-center justify-center gap-0.5 tabular-nums"><button aria-label="품목 수량 감소" className="min-h-8 min-w-8" disabled={!activeDraft || qty <= 0} onClick={() => setDrafts(current => { const currentDraft = current[order.qrOrderId]; if (!currentDraft) return current; return { ...current, [order.qrOrderId]: { ...currentDraft, quantities: { ...currentDraft.quantities, [item.qrOrderItemId]: Math.max(0, qty - 1) } } }; })} style={{ visibility: activeDraft ? "visible" : "hidden" }} tabIndex={activeDraft ? 0 : -1} type="button">−</button><span className="w-6 text-center">{qty}</span><button aria-label="품목 수량 증가" className="min-h-8 min-w-8" disabled={!activeDraft || qty >= 99} onClick={() => setDrafts(current => { const currentDraft = current[order.qrOrderId]; if (!currentDraft) return current; return { ...current, [order.qrOrderId]: { ...currentDraft, quantities: { ...currentDraft.quantities, [item.qrOrderItemId]: Math.min(99, qty + 1) } } }; })} style={{ visibility: activeDraft ? "visible" : "hidden" }} tabIndex={activeDraft ? 0 : -1} type="button">＋</button></span><strong className="shrink-0 text-right tabular-nums text-slate-800">{money(amount)}</strong></div>{optionText && <p className="break-words pl-1 text-xs text-slate-500">{optionText}</p>}</div>;
                 })}
               </div>
               <div className="mt-2 flex items-center justify-between gap-3 pt-1 text-sm font-bold text-slate-800">
-                <span>회차합계</span><strong className="shrink-0 text-right tabular-nums">{money(order.totalAmount)}</strong>
+                <span>{drafts[order.qrOrderId] ? "임시 회차합계" : "회차합계"}</span><strong className="shrink-0 text-right tabular-nums">{money(drafts[order.qrOrderId] && drafts[order.qrOrderId].signature === orderSignature(order) ? order.items.reduce((sum, item) => sum + qrApprovalEstimatedLineAmount(item, drafts[order.qrOrderId].quantities[item.qrOrderItemId] ?? item.qty), 0) : order.totalAmount)}</strong>
               </div>
-              {order.canAccept && <button className="mt-2 text-xs font-semibold text-blue-700" type="button"
+              {order.canAccept && !drafts[order.qrOrderId] && <button className="mt-2 text-xs font-semibold text-blue-700" type="button"
                 onClick={() => void inspectPromotion(order.qrOrderId)}>예상 행사 할인 확인</button>}
-              {promotionPreview?.id === order.qrOrderId && <p data-hos-promotion-preview className="mt-1 text-xs text-amber-950" role="status">
+              {!drafts[order.qrOrderId] && promotionPreview?.id === order.qrOrderId && <p data-hos-promotion-preview className="mt-1 text-xs text-amber-950" role="status">
                 {promotionPreview.failed ? "행사 계산을 불러오지 못했습니다." : promotionPreview.lines
                   ? `예상 추가 할인 ${money(promotionPreview.lines.reduce((sum, line) => sum + line.additionalDiscount, 0))} · 할인 미반영 — 결제 연동 전`
                   : "행사 할인을 계산하고 있습니다."}
@@ -204,7 +231,7 @@ export default function HosQrPendingOrders({ onChanged, onBlockingUiChange, onPe
     {rejectPromptId !== null && <div className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/45 p-4" onClick={() => { if (processingId === null) setRejectPromptId(null); }}>
       <section aria-labelledby="hos-qr-reject-title" aria-modal="true" className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-2xl" onClick={event => event.stopPropagation()} role="alertdialog">
         <h2 className="text-lg font-extrabold text-slate-900" id="hos-qr-reject-title">QR 주문을 거절할까요?</h2>
-        <p className="mt-2 text-sm leading-6 text-slate-600">거절하면 고객 주문내역에 거절 상태가 표시되고 주방에는 전달되지 않습니다.</p>
+        <p className="mt-2 text-sm leading-6 text-slate-600">거절하면 고객 주문내역에 거절 상태가 표시되고 주방에는 전달되지 않습니다.{drafts[rejectPromptId] ? " 임시 수정 내용은 폐기됩니다." : ""}</p>
         {decisionError && <p className="mt-3 text-sm font-semibold text-red-600" role="alert">{decisionError}</p>}
         <div className="mt-5 grid grid-cols-2 gap-2">
           <button className="min-h-11 rounded-lg bg-slate-100 font-bold disabled:opacity-50" disabled={processingId !== null} onClick={() => setRejectPromptId(null)} type="button">취소</button>

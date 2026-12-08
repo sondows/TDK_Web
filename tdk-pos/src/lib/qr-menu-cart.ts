@@ -4,10 +4,16 @@ export type QrLocale = "ko" | "en" | "zh-CN" | "ja";
 export type QrOption = { modifierOptionId: number; optionName: string; qrDescription?: string; priceDelta: string; optionSortOrder: number };
 export type QrModifierGroup = { modifierGroupId: number; name: string; minSelect: number; maxSelect: number;
   isRequired: boolean; defaultOptionId: number | null; source: "MENU_ADDON" | "OPTION"; options: QrOption[] };
-export type QrMenu = { menuId: number; categoryId: number | null; categoryName?: string; name: string; price: string; imageUrl: string | null; qrCartOnly?: boolean; detailImages?: string[]; detailDescription?: string | null; originDescription?: string | null; shortDescription?: string | null; addonDisplayEntries?: QrMenuAddonDisplayEntry[]; groups: QrModifierGroup[] };
+export type QrMenu = { menuId: number; categoryId: number | null; categoryName?: string; name: string; price: string; imageUrl: string | null; qrTitleLabelDisplay?: { text: string; color: string }; kdsKind?: "NONE" | "POT" | "ADDON" | "SOLO"; qrCartOnly?: boolean; detailImages?: string[]; detailDescription?: string | null; originDescription?: string | null; shortDescription?: string | null; addonDisplayEntries?: QrMenuAddonDisplayEntry[]; groups: QrModifierGroup[] };
 export type QrCartOption = { modifierOptionId: number; qty: number };
 export type QrCartLine = { menuId: number; qty: number; options: QrCartOption[] };
-export type QrCatalog = { categories: Array<{ categoryId: number; name: string; tabColor: string | null }>; menus: QrMenu[] };
+export type QrCatalog = { categories: Array<{ categoryId: number; name: string; tabColor: string | null }>; menus: QrMenu[]; ageGuidance?: { adult: string; child: string } };
+
+/** Use the persisted KDS classification, never a menu's display name. */
+export function qrCartPotServingCount(cart: readonly QrCartLine[], menus: readonly QrMenu[]): number {
+  const potIds = new Set(menus.filter(menu => menu.kdsKind === "POT").map(menu => menu.menuId));
+  return cart.reduce((total, line) => total + (potIds.has(line.menuId) && Number.isSafeInteger(line.qty) && line.qty > 0 ? line.qty : 0), 0);
+}
 
 export function formatQrCartPrice(value: number): string {
   const amount = Number.isFinite(value) ? Math.round(value) : 0;

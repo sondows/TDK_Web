@@ -5,6 +5,7 @@ import { alias } from "drizzle-orm/mysql-core";
 import { db } from "@/db";
 import { menuCategories, menuImages, menuModifierGroups, menus, modifierGroups, modifierOptions, qrMenuDescriptions, qrMenuOriginItems, qrMenuOriginTranslations } from "@/db/schema";
 import { QR_LEGACY_AUTO_ADDON_GROUP_NAME, QR_MENU_ADDON_GROUP_TITLE, isQrMenuAddonGroupForMenu, isQrMenuAddonGroupName, qrMenuAddonMarkerType, qrModifierSource, type QrMenuAddonDisplayEntry } from "@/lib/qr-menu-addon-model";
+import { parseQrMenuTitleLabel, QR_MENU_TITLE_DEFAULT_COLOR } from "@/lib/qr-menu-title-label";
 
 let missingQrMenuDescriptionSchemaLogged = false;
 
@@ -52,7 +53,7 @@ export async function loadQrMenuCatalog({ includeShortDescriptions = false }: { 
     db.select({ categoryId: menuCategories.categoryId, name: menuCategories.posName, tabColor: menuCategories.tabColor })
       .from(menuCategories).where(eq(menuCategories.isActive, 1))
       .orderBy(menuCategories.sortOrder, menuCategories.categoryId),
-    db.select({ menuId: menus.menuId, categoryId: menus.categoryId, categoryName: menuCategories.posName, name: menus.posName, price: menus.price })
+    db.select({ menuId: menus.menuId, categoryId: menus.categoryId, categoryName: menuCategories.posName, name: menus.posName, price: menus.price, kdsKind: menus.kdsKind, qrTitleLabelEnabled: menus.qrTitleLabelEnabled, qrTitleLabel: menus.qrTitleLabel, qrTitleLabelColor: menus.qrTitleLabelColor })
       .from(menus).innerJoin(menuCategories, and(eq(menus.categoryId, menuCategories.categoryId), eq(menuCategories.isActive, 1)))
       .where(and(eq(menus.isActive, 1), eq(menus.isQrVisible, 1)))
       .orderBy(menuCategories.sortOrder, menus.sortOrder, menus.menuId),
@@ -120,7 +121,9 @@ export async function loadQrMenuCatalog({ includeShortDescriptions = false }: { 
     const menuImages = imagesByMenu.get(menu.menuId) ?? [];
     const image = menuImages.find(candidate => candidate.imageType === "QR_THUMBNAIL") ?? null;
     const detailImages = menuImages.filter(candidate => candidate.imageType === "QR_LARGE").map(candidate => candidate.imageUrl);
-    return { ...menu, imageUrl: image?.imageUrl ?? null, addonDisplayEntries: addonDisplayEntriesByMenu.get(menu.menuId) ?? [],
+    const titleLabel = parseQrMenuTitleLabel({ enabled: Boolean(menu.qrTitleLabelEnabled), text: menu.qrTitleLabel ?? "", color: menu.qrTitleLabelColor ?? QR_MENU_TITLE_DEFAULT_COLOR });
+    const publicMenu = { menuId: menu.menuId, categoryId: menu.categoryId, categoryName: menu.categoryName, name: menu.name, price: menu.price, kdsKind: menu.kdsKind };
+    return { ...publicMenu, ...(titleLabel?.enabled && titleLabel.text ? { qrTitleLabelDisplay: { text: titleLabel.text, color: titleLabel.color } } : {}), imageUrl: image?.imageUrl ?? null, addonDisplayEntries: addonDisplayEntriesByMenu.get(menu.menuId) ?? [],
       ...(includeShortDescriptions ? { shortDescription: descriptionsByMenu.get(menu.menuId) ?? null,
         detailDescription: detailByMenu.get(menu.menuId) ?? null, detailImages,
         originDescription: originDescriptionByMenu.get(menu.menuId)

@@ -269,6 +269,10 @@ export function kdsCompletionCountdownMs(seconds: number = DEFAULT_KDS_COMPLETIO
 export function kdsStartUndoWindowMs(completionCountdownSeconds: number = DEFAULT_KDS_COMPLETION_COUNTDOWN_SECONDS) {
   return kdsCompletionCountdownMs(completionCountdownSeconds);
 }
+
+export function kdsPotStartUndoWindowMs(startUndoWindowMs: number) {
+  return Math.min(3000, startUndoWindowMs);
+}
 export function isKdsStartUndoWindowMs(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 1000 && value <= MAX_KDS_COMPLETION_COUNTDOWN_SECONDS * 1000;
 }
@@ -356,7 +360,7 @@ export function isKdsTableDoubleClick(firstTargetKey: string, firstClickAtMs: nu
 export function getKdsTableButtonAction(
   tasks: KdsTableButtonTask[], now: number, localBatchStartId?: string | null,
   defaultStartUndoWindowMs = kdsStartUndoWindowMs(), inputButton: "MENU" | "STATUS" | "TABLE" = "TABLE",
-  postCookChoiceResolved = false, potControls = false,
+  postCookChoiceResolved = false, potControls = false, potStartElapsedMs?: number,
 ) {
   const tableCompletion = tasks.find(task => !task.cancelled && task.completionRequestScope === "TABLE" && task.completionRequestId);
   if (tableCompletion?.completionRequestId) return inputButton === "STATUS" || inputButton === "TABLE"
@@ -379,8 +383,15 @@ export function getKdsTableButtonAction(
     const activeTask = tasks.find(task => !task.cancelled && task.status !== "DONE");
     if (!activeTask) return { action: "NOOP" as const };
     if (activeTask.status === "WAITING") return { action: "START" as const };
-    if (potControls) return { action: inputButton === "STATUS" ? "REQUEST_COMPLETION" as const : "NOOP" as const };
     const windowMs = activeTask.startUndoWindowMs ?? defaultStartUndoWindowMs;
+    if (potControls) {
+      const elapsed = potStartElapsedMs ?? (activeTask.changedAtMs === null ? Infinity : now - activeTask.changedAtMs);
+      if (activeTask.bulkStartId && activeTask.startSource === inputButton && activeTask.previousStatus === "WAITING" &&
+        elapsed >= 0 && elapsed <= kdsPotStartUndoWindowMs(windowMs)) return { action: "UNDO_START" as const };
+      if (inputButton === "STATUS") return { action: "REQUEST_COMPLETION" as const };
+      return { action: tasks.some(task => !task.cancelled && task.status === "COOKING" && task.postCookTimerEligible)
+        ? "OPEN_BOIL_TIME" as const : "NOOP" as const };
+    }
     const recentlyStarted = activeTask.previousStatus === "WAITING" && activeTask.changedAtMs !== null &&
       now >= activeTask.changedAtMs && now - activeTask.changedAtMs <= windowMs;
     if (recentlyStarted && activeTask.startSource === inputButton) return { action: "UNDO_START" as const };
@@ -488,7 +499,9 @@ export function resolveKdsIndividualButtonIntent(input: KdsIndividualButtonDecis
 
   if (cancelled || status === "DONE" || completionFinalizePending || tableCompletionPending) return "NO_OP";
 
-  if (potControls && status === "COOKING" && startRequestPending) {
+  if (potControls && startRequestPending) {
+    if (pendingStartButton === button && pendingStartElapsedMs !== null && pendingStartElapsedMs >= 0 &&
+      pendingStartElapsedMs <= kdsPotStartUndoWindowMs(startUndoWindowMs)) return "QUEUE_UNDO_START";
     return button === "STATUS" ? "QUEUE_COMPLETE_AFTER_START" : "NO_OP";
   }
   if (startRequestPending && pendingStartButton !== null && pendingStartElapsedMs !== null) {
@@ -509,7 +522,10 @@ export function resolveKdsIndividualButtonIntent(input: KdsIndividualButtonDecis
   if (requestInFlight) return "NO_OP";
 
   if (potControls && status === "COOKING") {
-    return button === "STATUS" ? "REQUEST_COMPLETE" : postCookTimerEligible ? "OPEN_BOIL_TIME" : "NO_OP";
+    if (startSource === button && previousStatus === "WAITING" && elapsedSinceStartMs !== null &&
+      elapsedSinceStartMs >= 0 && elapsedSinceStartMs <= kdsPotStartUndoWindowMs(startUndoWindowMs)) return "UNDO_START";
+    if (button === "STATUS") return "REQUEST_COMPLETE";
+    return postCookTimerEligible ? "OPEN_BOIL_TIME" : "NO_OP";
   }
   if (postCookChoiceActive) return button === "STATUS" ? "RESOLVE_POST_COOK_CHOICE" : "NO_OP";
   if (status === "WAITING") return "START";
@@ -592,13 +608,13 @@ export function transitionKdsState(
 /** Synchronize a separately persisted, display-attached add-on task with its pot action. */
 export function transitionKdsLinkedAddonState(
   state: KdsState, action: "START" | "UNDO_START" | "COMPLETE" | "UNDO_COMPLETE", now: number,
-  startUndoWindowMs = kdsStartUndoWindowMs(),
+  startUndoWindowMs = kdsStartUndoWindowMs(), allowQueuedUndo = false,
 ) {
   if (action === "START" && state.status === "WAITING") {
     return transitionKdsState(state, "MENU", now, { groupId: null, startedAtMs: now }, false, startUndoWindowMs);
   }
   if (action === "UNDO_START" && state.status === "COOKING" && state.previousState?.status === "WAITING") {
-    return transitionKdsState(state, "MENU", now, undefined, false, startUndoWindowMs);
+    return transitionKdsState(state, "MENU", now, undefined, allowQueuedUndo, startUndoWindowMs);
   }
   if (action === "COMPLETE" && state.status === "COOKING") {
     return transitionKdsState(state, "TIME", now);

@@ -56,6 +56,7 @@ type Payload = {
   accessState?: "PAYMENT_COMPLETED";
   tableNo?: string;
   totalPersonCount?: number | null;
+  confirmedPeople?: { adult: number; child: number } | null;
   serverNow?: number;
   canViewOrders?: boolean;
   canViewCurrentVisitOrders?: boolean;
@@ -504,8 +505,8 @@ export default function QrOrderHistory({ titleData, notices = [] }: { titleData:
       {payload?.canViewCurrentVisitOrders && accessState !== "PAYMENT_COMPLETED" && <section aria-label="전체 주문 집계" className="mt-3">
         <div className="-mx-1 flex min-w-0 items-center justify-between gap-2 rounded-[10px] bg-[#F1F5F9] px-3 py-1.5">
           <h2 className="shrink-0 whitespace-nowrap font-bold">주문집계</h2>
-          {typeof payload.totalPersonCount === "number" && payload.totalPersonCount > 0
-            ? <strong className="shrink-0 whitespace-nowrap text-sm tabular-nums">{payload.totalPersonCount}명</strong>
+          {payload.confirmedPeople
+            ? <strong className="shrink-0 whitespace-nowrap text-sm tabular-nums">성인 {payload.confirmedPeople.adult}명 · 아동 {payload.confirmedPeople.child}명</strong>
             : <span className="shrink-0 whitespace-nowrap text-sm text-slate-500">인원 확인 불가</span>}
         </div>
         {visibleAggregateItems.length > 0 ? <ul className="divide-y divide-slate-200">{visibleAggregateItems.map(item => <li className="py-2" key={item.menuId}>

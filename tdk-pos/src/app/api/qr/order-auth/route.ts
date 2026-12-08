@@ -31,7 +31,11 @@ export async function GET(request: Request) {
     const member = await resolveQrOrderRequest(request);
     if (!member) return Response.json({ success: false }, { status: 401, headers });
     const policy = await getQrOrderingStatus();
-    const status = (representativeState: string) => Response.json({ success: true, ...policy, representativeState }, { headers });
+    const [visits] = await pool.query<RowDataPacket[]>("SELECT session_id, people_count_source FROM table_sessions WHERE table_id=? AND status='OPEN' AND session_kind='DINE_IN' LIMIT 2", [member.tableId]);
+    const visitKey = visits.length === 0 ? "new" : visits.length === 1 ? String(visits[0].session_id) : "conflict";
+    const visitorInputAllowed = visits.length === 0 || (visits.length === 1 && visits[0].people_count_source === "UNSET");
+    const status = (representativeState: string) => Response.json({ success: true, ...policy, representativeState,
+      visitorInputAllowed: representativeState === "NO_REPRESENTATIVE" && visitorInputAllowed, visitKey }, { headers });
     if (!policy.availability.allowed || policy.authUnavailable) return status("UNKNOWN");
     const claim = await readQrTableOrderClaimStatus(member.tableId);
     if (!claim) return status("NO_REPRESENTATIVE");

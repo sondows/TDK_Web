@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { getCurrentKdsStaff } from "@/lib/kds-auth";
 import { isKdsPostCookTimerMinutes, kdsStartUndoWindowMs, MAX_KDS_COMPLETION_COUNTDOWN_SECONDS } from "@/lib/kds-model";
-import { cancelKdsTaskCompletion, completeWaitingKdsTask, finalizeKdsTaskCompletion, KdsActionError, requestKdsTaskCompletion, saveKdsBoilTime, updateKdsTask } from "@/lib/kds-server";
+import { cancelKdsTaskCompletion, completeWaitingKdsTask, finalizeKdsTaskCompletion, KdsActionError, requestKdsTaskCompletion, resetKdsCompletedTask, saveKdsBoilTime, updateKdsTask, type KdsResetTaskSnapshot } from "@/lib/kds-server";
 import { getKdsCookingSettings } from "@/lib/kds-cooking-settings";
 import { getKdsCompletionCountdownSeconds } from "@/lib/kds-completion-countdown-setting";
 
@@ -43,7 +43,28 @@ export async function POST(request: Request, { params }: { params: Promise<{ tas
     return Response.json({ success: false, message: "KDS 로그인이 필요합니다." }, { status: 401 });
   }
   const taskId = Number((await params).taskId);
-  const body = await request.json().catch(() => null) as { action?: unknown; expectedStatus?: unknown; expectedChangedAtMs?: unknown; postCookTimerMinutes?: unknown; boilTasks?: unknown; potStatusCompletion?: unknown; tableMenu?: unknown; completionInputButton?: unknown; expectedRequestAtMs?: unknown; immediate?: unknown; queuedUndoDelayMs?: unknown } | null;
+  const body = await request.json().catch(() => null) as { action?: unknown; expectedStatus?: unknown; expectedChangedAtMs?: unknown; postCookTimerMinutes?: unknown; boilTasks?: unknown; potStatusCompletion?: unknown; tableMenu?: unknown; completionInputButton?: unknown; expectedRequestAtMs?: unknown; immediate?: unknown; queuedUndoDelayMs?: unknown; tableSessionId?: unknown; resetTasks?: unknown } | null;
+  if (body?.action === "RESET_TO_WAITING") {
+    const validSnapshot = (item: unknown): item is KdsResetTaskSnapshot => {
+      if (!item || typeof item !== "object") return false;
+      const { taskId, changedAtMs } = item as Record<string, unknown>;
+      return typeof taskId === "number" && Number.isSafeInteger(taskId) && taskId > 0 &&
+        typeof changedAtMs === "number" && Number.isSafeInteger(changedAtMs) && changedAtMs >= 0;
+    };
+    if (!Number.isSafeInteger(taskId) || taskId <= 0 || typeof body.tableSessionId !== "number" ||
+      !Number.isSafeInteger(body.tableSessionId) || body.tableSessionId <= 0 || !Array.isArray(body.resetTasks) ||
+      !body.resetTasks.length || body.resetTasks.length > 1000 || !body.resetTasks.every(validSnapshot)) {
+      return Response.json({ success: false, message: "리셋할 이용 회차와 완료 메뉴를 확인해 주세요." }, { status: 400 });
+    }
+    try {
+      const result = await resetKdsCompletedTask(taskId, body.tableSessionId, body.resetTasks);
+      return Response.json({ success: true, ...result }, { headers: { "Cache-Control": "no-store" } });
+    } catch (error) {
+      if (error instanceof KdsActionError) return Response.json({ success: false, message: error.message }, { status: error.statusCode });
+      logUnexpectedKdsError(error, taskId, body.action, requestStartedAt);
+      return Response.json({ success: false, message: "조리 작업을 리셋하지 못했습니다." }, { status: 500 });
+    }
+  }
   const actions = ["MENU", "STATUS", "TIME", "ACK", "REQUEST_COMPLETION", "CANCEL_COMPLETION", "FINALIZE_COMPLETION", "SIMPLE_COMPLETE", "ADDON_COMPLETE", "SET_BOIL_TIME"];
   if (!Number.isSafeInteger(taskId) || taskId <= 0 || !body || !actions.includes(String(body.action)) ||
     !["WAITING", "COOKING", "DONE"].includes(String(body.expectedStatus)) ||
@@ -100,7 +121,11 @@ export async function POST(request: Request, { params }: { params: Promise<{ tas
       return Response.json({ success: true, ...result, serverNowMs: Date.now() }, { headers: { "Cache-Control": "no-store" } });
     }
     if (body.action === "CANCEL_COMPLETION") {
-      const result = await cancelKdsTaskCompletion(taskId, body.expectedRequestAtMs as number);
+      const sessionId = body.tableSessionId;
+      if (sessionId !== undefined && (typeof sessionId !== "number" || !Number.isSafeInteger(sessionId) || sessionId <= 0)) {
+        return Response.json({ success: false, message: "테이블 이용 회차를 확인해 주세요." }, { status: 400 });
+      }
+      const result = await cancelKdsTaskCompletion(taskId, body.expectedRequestAtMs as number, sessionId);
       return Response.json({ success: true, ...result }, { headers: { "Cache-Control": "no-store" } });
     }
     if (body.action === "FINALIZE_COMPLETION") {

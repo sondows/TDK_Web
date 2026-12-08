@@ -272,7 +272,11 @@ export default function PosShell({ staffName, tables, takeouts, qrOrderTables: i
  useEffect(() => {
   if (isOpeningPromptDismissed()) return;
   let active = true;
-  const request = openingStatusRequest.current ??= fetch("/api/pos/opening-fund", { cache: "no-store" }).then(async response => {
+  const request = openingStatusRequest.current ??= fetch("/api/pos/opening-fund", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ initialize: true }), cache: "no-store" }).then(async response => {
+   const result = await readJsonResponse(response, response.url, "API request") as { success?: boolean; message?: string };
+   if (!response.ok || !result.success) throw new Error(result.message ?? "오늘 준비금 초기화를 확인하지 못했습니다.");
+   return fetch("/api/pos/opening-fund", { cache: "no-store" });
+  }).then(async response => {
    const result = await readJsonResponse(response, response.url, "API request") as { success?: boolean; openingStatus?: { enabled: boolean; registered: boolean }; message?: string };
    if (!response.ok || !result.success || !result.openingStatus) throw new Error(result.message ?? "오늘 준비금 등록 여부를 확인하지 못했습니다.");
    return result;

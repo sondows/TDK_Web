@@ -34,10 +34,17 @@ export async function verifyQrOrderingInBrowser({ chrome, base, cookie, menuName
     const pending = new Map();
     let nextId = 0;
     let issueRequests = 0;
+    let tableOrderRequests = 0;
+    const tableOrderPayloads = [];
     socket.addEventListener("message", event => {
       const message = JSON.parse(event.data);
       if (message.method === "Network.requestWillBeSent" && message.params.request.method === "POST" &&
           new URL(message.params.request.url).pathname === "/api/qr/order-auth") issueRequests++;
+      if (message.method === "Network.requestWillBeSent" && message.params.request.method === "POST" &&
+          new URL(message.params.request.url).pathname === "/api/qr/table-orders") {
+        tableOrderRequests++;
+        try { tableOrderPayloads.push(JSON.parse(message.params.request.postData ?? "{}")); } catch { /* malformed payload is checked by the endpoint */ }
+      }
       pending.get(message.id)?.(message);
       pending.delete(message.id);
     });
@@ -94,6 +101,43 @@ export async function verifyQrOrderingInBrowser({ chrome, base, cookie, menuName
     const keypad = `[...document.querySelectorAll('[aria-label="인증번호 숫자 키패드"] button:not(:disabled)')]`;
     const readyForDigits = () => evaluate(`!!${modal} && ${keypad}.length > 0 && window.qrAuthQuotaError === true`);
     await openCart();
+    const submitAndConfirmVisitorPrompt = async () => {
+      await evaluate(`(${submit})?.click()`);
+      await waitFor(() => evaluate(`!!document.querySelector('[aria-labelledby="qr-visitor-dialog-title"]') || !!${modal} || location.pathname === "/qrorder"`), "visitor confirmation or order flow");
+      if (await evaluate(`!!document.querySelector('[aria-labelledby="qr-visitor-dialog-title"]')`)) {
+        await evaluate(`(() => { const button = Array.from(document.querySelectorAll('[aria-labelledby="qr-visitor-dialog-title"] button')).find(candidate => candidate.textContent.trim() === "확인" && !candidate.disabled); button?.click(); button?.click(); return true; })()`);
+        await waitFor(() => evaluate(`!document.querySelector('[aria-labelledby="qr-visitor-dialog-title"]') || !!${modal} || location.pathname === "/qrorder"`), "visitor confirmation continues to order flow");
+      }
+    };
+    if (process.env.QR_VISITOR_UI_TEST === "1") {
+      const panel = '[aria-labelledby="qr-visitor-dialog-title"]';
+      assert.equal(await evaluate(`!!document.querySelector('${cart} [data-qr-visitor-count]')`), false, "visitor controls are not embedded in the cart footer");
+      await waitFor(() => evaluate(`(${submit})?.disabled === false`), "order available for visitor prompt");
+      await evaluate(`(${submit}).click()`);
+      await waitFor(() => evaluate(`!!document.querySelector('${panel}')`), "visitor confirmation popup");
+      assert.equal(await evaluate(`document.querySelector('${panel} h2').textContent`), "인원");
+      assert.equal(await evaluate(`document.querySelector('${panel} header p').textContent`), "실제 방문 인원");
+      assert.equal(await evaluate(`document.querySelector('${panel} [data-visitor-value="child"]').textContent`), "0");
+      assert.equal(await evaluate(`document.querySelector('${panel} [aria-label="아동 인원 감소"]').disabled`), true);
+      const before = await evaluate(`document.querySelector('${panel} [aria-label="아동 인원 증가"]').getBoundingClientRect().x`);
+      for (let i = 0; i < 10; i++) await evaluate(`document.querySelector('${panel} [aria-label="아동 인원 증가"]').click()`);
+      assert.equal(await evaluate(`document.querySelector('${panel} [data-visitor-value="child"]').textContent`), "10");
+      assert.equal(await evaluate(`document.querySelector('${panel} [aria-label="아동 인원 증가"]').getBoundingClientRect().x`), before);
+      const beforeCancel = tableOrderRequests;
+      const authBeforeCancel = issueRequests;
+      await evaluate(`Array.from(document.querySelectorAll('${panel} button')).find(button => button.textContent.trim() === "취소")?.click()`);
+      assert.equal(await evaluate(`!!document.querySelector('${panel}')`), false);
+      assert.equal(await evaluate(`!!document.querySelector('${cart} [aria-label="2개"]')`), true, "cancel preserves cart contents");
+      assert.equal(tableOrderRequests, beforeCancel, "cancel sends no table order");
+      assert.equal(issueRequests, authBeforeCancel, "cancel starts no order authentication");
+      await evaluate(`(${submit}).click()`);
+      await waitFor(() => evaluate(`!!document.querySelector('${panel}')`), "reopen visitor popup");
+      assert.equal(await evaluate(`document.querySelector('${panel} [data-visitor-value="child"]').textContent`), "10", "cancel preserves selected visitor counts");
+      await evaluate(`Array.from(document.querySelectorAll('${panel} button')).find(button => button.textContent.trim() === "취소")?.click()`);
+      assert.equal(tableOrderRequests, beforeCancel, "reopening and cancelling still sends no table order");
+      assert.equal(issueRequests, authBeforeCancel, "reopening and cancelling still starts no authentication");
+      console.log("PASS QR visitor prompt: footer removed, defaults, controls, cancel and retained counts");
+    }
     await waitFor(() => evaluate(`(${submit})?.disabled === false`), "order available");
     await setManualEnabled(false);
     await waitFor(() => evaluate(`(${submit})?.disabled === true && document.body.innerText.includes("현재 QR 주문을 이용할 수 없습니다.")`), "order closed in the open page");
@@ -108,7 +152,7 @@ export async function verifyQrOrderingInBrowser({ chrome, base, cookie, menuName
     await waitFor(() => evaluate(`(${submit})?.disabled === false`), "visibility refresh applies only the scheduled policy");
     await setManualEnabled(true);
     assert.equal(await evaluate(`!!document.querySelector('${cart} [aria-label="2개"]')`), true);
-    await evaluate(`(${submit}).click()`);
+    await submitAndConfirmVisitorPrompt();
     try {
       await waitFor(readyForDigits, "TV auth dialog and enabled keypad after simulated storage quota failure");
     } catch (error) {
@@ -124,16 +168,19 @@ export async function verifyQrOrderingInBrowser({ chrome, base, cookie, menuName
     await waitFor(() => evaluate(`!${modal} && (${submit})?.disabled === false`), "open dialog closes on auth OFF");
     assert.equal(await evaluate(`!!document.querySelector('${cart} [aria-label="2개"]')`), true);
     const issuedBeforeDirectOrder = issueRequests;
-    await evaluate(`(${submit}).click()`);
+    const ordersBeforeDirectOrder = tableOrderRequests;
+    await submitAndConfirmVisitorPrompt();
     await waitFor(() => evaluate('location.pathname === "/qrorder"'), "direct auth OFF order submitted");
     assert.equal(issueRequests, issuedBeforeDirectOrder, "Auth OFF orders must never call the issue endpoint");
+    assert.equal(tableOrderRequests, ordersBeforeDirectOrder + 1, "confirm submits one table order even after a double click");
+    if (process.env.QR_VISITOR_UI_TEST === "1") assert.ok(tableOrderPayloads.at(-1)?.visitors?.visitorChildCount === 10, "confirmed visitor counts are included in the first order");
     await rejectPending();
 
     await openCart();
     await setAuthEnabled(true);
     await evaluate('window.dispatchEvent(new Event("focus"))');
     await waitFor(() => evaluate(`(${submit})?.disabled === false`), "ON mode becomes ready in open page");
-    await evaluate(`(${submit}).click()`);
+    await submitAndConfirmVisitorPrompt();
     await waitFor(readyForDigits, "OFF to ON opens the authentication modal");
     const enter = async code => {
       assert.match(code, /^\d{2}$/);

@@ -9,7 +9,7 @@ import { getMenuChoice } from "@/lib/menu-choice-selection";
 import { qrOriginHasDisplayText, qrOriginTextRuns } from "@/lib/qr-menu-description-model";
 import { hasQrOrderHistory } from "@/lib/qr-order-history-model";
 import { addQrCartLine, defaultQrSelections, formatQrCartPrice, groupQrModifiers, normalizeQrCart, qrCartItemCount, qrCartTotal, qrImmediateAddLine, qrMenuAddonGroups, qrOtherOptionalGroups,
-  QR_CART_STORAGE_KEY, qrLineItemCount, qrLineTotal,
+  QR_CART_STORAGE_KEY, qrCartPotServingCount, qrLineItemCount, qrLineTotal, qrLineUnitPrice,
   selectedQrOptions, splitQrCartAddonLines, validQrSelections, isQrSpiceGroupName, type QrCartLine, type QrCatalog, type QrLocale, type QrMenu } from "@/lib/qr-menu-cart";
 import { acknowledgeQrCartEvents, appendQrCartEvents, normalizeQrCartEventOutbox, QR_CART_EVENT_BATCH_SIZE, QR_CART_EVENT_OUTBOX_KEY,
   qrCartEventSourceFromSearch, type QrCartAnalyticsEvent, type QrCartEventSource, type QrCartEventType } from "@/lib/qr-cart-analytics";
@@ -25,6 +25,7 @@ import { DEFAULT_QR_AUTH_GUIDE, type QrAuthGuide } from "@/lib/qr-auth-guide-mod
 import { createQrAuthRequestStorage } from "@/lib/qr-auth-request-storage";
 import { QR_OTHER_REPRESENTATIVE_MESSAGE } from "@/lib/qr-table-order-claim-policy";
 import { QR_ORDERING_UNAVAILABLE, type QrOrderingStatus } from "@/lib/qr-ordering-policy";
+import { mapQrPromotionDiscounts, qrPromotionRequestKey, type QrPromotionDiscount } from "@/lib/qr-promotion-preview-model";
 
 const copy: Record<QrLocale, Record<string, string>> = {
   ko: { title: "메뉴", cart: "장바구니", count: "개", empty: "장바구니가 비어 있습니다.", add: "장바구니에 담기", close: "닫기", qty: "수량", total: "주문금액", remove: "삭제", required: "필수", optional: "선택", none: "선택 안 함", loading: "메뉴를 불러오는 중입니다.", error: "메뉴를 불러오지 못했습니다.", networkError: "네트워크 연결을 확인해 주세요.", invalidError: "메뉴 서버 응답을 확인할 수 없습니다.", retry: "다시 시도", noMenus: "이 분류에 표시할 메뉴가 없습니다.", noImage: "메뉴 사진", optionPrice: "추가", language: "언어" },
@@ -38,7 +39,7 @@ const QR_STALE_CLAIM_MESSAGE = "테이블의 주문 기기 상태를 확인할 �
 const qrAuthClockNow = () => Date.now();
 type QrAuthAttemptUi = { attemptId: string; requestId: string; state: string; requestExpiresAtMs: number; codeExpiresAtMs: number | null; serverNowMs: number; expiresAtLocalMs: number; verified: boolean };
 type WaitOrder = { waitOrderId: number; publicReference: string; status: string; version: number; estimatedTotal: string; items: Array<{ menuId: number; itemName: string; quantity: number; options: QrCartLine["options"] }> };
-type ApiCatalog = { categories: Array<{ categoryId: number; name: string; tabColor: string | null }>; menus: Array<Omit<QrMenu, "groups">>; modifierGroups: Array<{ menuId: number; modifierGroupId: number; name: string; minSelect: number; maxSelect: number; isRequired: boolean; defaultOptionId: number | null; modifierOptionId: number; optionName: string; qrDescription?: string; priceDelta: string; groupSortOrder: number; optionSortOrder: number; source: "MENU_ADDON" | "OPTION" }> };
+type ApiCatalog = { ageGuidance?: QrCatalog["ageGuidance"]; categories: Array<{ categoryId: number; name: string; tabColor: string | null }>; menus: Array<Omit<QrMenu, "groups">>; modifierGroups: Array<{ menuId: number; modifierGroupId: number; name: string; minSelect: number; maxSelect: number; isRequired: boolean; defaultOptionId: number | null; modifierOptionId: number; optionName: string; qrDescription?: string; priceDelta: string; groupSortOrder: number; optionSortOrder: number; source: "MENU_ADDON" | "OPTION" }> };
 type CatalogError = { kind: "http"; status: number } | { kind: "network" | "invalid" } | null;
 
 function won(value: number, locale: QrLocale = "ko") {
@@ -68,31 +69,43 @@ function hosDefaultSelections(groups: QrMenu["groups"]) {
   return selections;
 }
 
-function QrCartPromotionPreview({ cart }: { cart: QrCartLine[] }) {
-  const body = JSON.stringify({ previewPromotion: true, cart });
-  const [result, setResult] = useState<{ body: string; discount: number } | null>(null);
+type QrPromotionPreview = { subtotal: number; discount: number; expectedTotal: number; discounts: QrPromotionDiscount[] };
+
+function useQrPromotionPreview(cart: QrCartLine[], catalog: QrCatalog | null, open: boolean, tableOrderMode: boolean, tableId: number | null, visitKey: string | null) {
+  const mode = tableOrderMode ? "table" : "entrance";
+  const key = qrPromotionRequestKey(mode, tableId, visitKey, cart);
+  const [result, setResult] = useState<{ key: string; data: QrPromotionPreview } | null>(null);
+  const [failedKey, setFailedKey] = useState<string | null>(null);
+  const cartWithPrices = useMemo(() => cart.flatMap(line => {
+    const menu = catalog?.menus.find(candidate => candidate.menuId === line.menuId);
+    return menu ? [{ menuId: line.menuId, unitPrice: qrLineUnitPrice(menu, line.options), cartIndex: cart.indexOf(line) }] : [];
+  }), [cart, catalog]);
+  const mappedDiscounts = useMemo(() => result?.key === key ? mapQrPromotionDiscounts(cartWithPrices, result.data.discounts) : null,
+    [cartWithPrices, key, result]);
+
   useEffect(() => {
+    if (!open || !cart.length || !catalog) return;
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
-      void fetch("/api/qr/table-orders", { method: "POST", headers: { "Content-Type": "application/json" },
-        body, signal: controller.signal })
+      void fetch("/api/qr/promotion-preview", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode, cart }), signal: controller.signal, cache: "no-store" })
         .then(async response => {
-          const data = await readJsonResponse(response, response.url, "행사 미리보기") as { preview?: { additionalDiscount: number }[] };
-          if (response.ok && data.preview && !controller.signal.aborted) {
-            setResult({ body, discount: data.preview.reduce((sum, entry) => sum + entry.additionalDiscount, 0) });
-          }
-        }).catch(() => undefined);
+          const data = await readJsonResponse(response, response.url, "예상 행사 할인") as QrPromotionPreview & { success?: boolean };
+          if (!response.ok || !data.success || !Array.isArray(data.discounts) || !Number.isFinite(data.subtotal) ||
+            !Number.isFinite(data.discount) || !Number.isFinite(data.expectedTotal)) throw new Error("예상 할인 조회 실패");
+          if (!controller.signal.aborted) { setResult({ key, data }); setFailedKey(null); }
+        }).catch(() => { if (!controller.signal.aborted) { setResult(null); setFailedKey(key); } });
     }, 250);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [body]);
-  return result?.body === body ? <p data-qr-promotion-preview className="mt-2 rounded bg-amber-50 p-2 text-xs font-semibold text-amber-950">
-    개발 확인용 예상 추가 할인 {formatQrCartPrice(result.discount)} · 할인 미반영 — 결제 연동 전
-  </p> : null;
+  }, [cart, catalog, key, mode, open]);
+  return { preview: result?.key === key ? result.data : null, mappedDiscounts,
+    loading: open && cart.length > 0 && result?.key !== key && failedKey !== key,
+    failed: open && failedKey === key };
 }
 
-export default function QrMenuClient({ waitingMode = false, tableOrderMode = false, initialOrderingStatus, promotionPreviewEnabled = false,
+export default function QrMenuClient({ waitingMode = false, tableOrderMode = false, initialOrderingStatus,
   qrAuthGuide = DEFAULT_QR_AUTH_GUIDE, cartTableId = null, initialTitleData, notices = [] }: {
-  waitingMode?: boolean; tableOrderMode?: boolean; initialOrderingStatus?: QrOrderingStatus; promotionPreviewEnabled?: boolean;
+  waitingMode?: boolean; tableOrderMode?: boolean; initialOrderingStatus?: QrOrderingStatus;
   qrAuthGuide?: QrAuthGuide; cartTableId?: number | null; initialTitleData: QrPublicTitleSettings; notices?: QrPublicNotice[];
 }) {
   const router = useRouter();
@@ -104,6 +117,12 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
   const [loading, setLoading] = useState(true);
   const [selectedCategoryId, setSelectedCategoryId] = useState<number | null>(null);
   const [cart, setCart] = useState<QrCartLine[]>([]);
+  const [visitorOverride, setVisitorOverride] = useState<{ tableId: number | null; visitKey: string | null; adult: number; child: number } | null>(null);
+  const [visitorStatus, setVisitorStatus] = useState<{ allowed: boolean; visitKey: string | null }>({ allowed: false, visitKey: null });
+  const [visitorDialogOpen, setVisitorDialogOpen] = useState(false);
+  const [visitorDialogVisitKey, setVisitorDialogVisitKey] = useState<string | null>(null);
+  const [visitorDialogError, setVisitorDialogError] = useState("");
+  const visitorSubmissionRef = useRef<{ visitKey: string | null; adult: number; child: number } | null>(null);
   const [cartReady, setCartReady] = useState(false);
   const [quickAddFeedback, setQuickAddFeedback] = useState("");
   const quickAddFeedbackTimerRef = useRef<number | null>(null);
@@ -166,6 +185,7 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
   const [waitOrder, setWaitOrder] = useState<WaitOrder | null>(null);
   const [waitBusy, setWaitBusy] = useState(false);
   const [tableOrderBusy, setTableOrderBusy] = useState(false);
+  const tableOrderSubmitRef = useRef(false);
   const [qrAuthDialogOpen, setQrAuthDialogOpen] = useState(false);
   const [qrAuthAttempt, setQrAuthAttempt] = useState<QrAuthAttemptUi | null>(null);
   const [qrAuthCode, setQrAuthCode] = useState("");
@@ -482,7 +502,7 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
       }
       const menus: QrMenu[] = data.menus.map(menu => ({ ...menu,
         groups: groupQrModifiers(data.modifierGroups ?? [], menu.menuId) }));
-      const next = { categories: data.categories, menus };
+      const next = { categories: data.categories, menus, ageGuidance: data.ageGuidance };
       const firstAvailableCategoryId = next.categories.find(category => next.menus.some(menu => menu.categoryId === category.categoryId))?.categoryId ?? null;
       catalogSnapshotRef.current = next;
       setCatalog(next);
@@ -592,6 +612,19 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
   const cartHeaderVisible = cartSheetOpen || cartHasItems;
   const cartPeekHeight = cartHasItems ? 57.6 : 17.28;
   const total = catalog ? qrCartTotal(cart, catalog.menus) : 0;
+  const promotionPreview = useQrPromotionPreview(cart, catalog, cartSheetOpen, tableOrderMode, cartTableId, visitorStatus.visitKey);
+  const paymentSubtotal = promotionPreview.preview?.subtotal ?? total;
+  const paymentTotal = promotionPreview.preview?.expectedTotal ?? total;
+  const paymentHasDiscount = Boolean(promotionPreview.preview && paymentSubtotal !== paymentTotal);
+  const visitors = visitorOverride?.tableId === cartTableId && visitorOverride.visitKey === visitorStatus.visitKey && cart.length > 0
+    ? visitorOverride : { tableId: cartTableId, visitKey: visitorStatus.visitKey, adult: Math.min(99, qrCartPotServingCount(cart, catalog?.menus ?? [])), child: 0 };
+  const changeVisitors = (field: "adult" | "child", delta: number) => {
+    setVisitorDialogError("");
+    setVisitorOverride(previous => {
+      const current = previous?.tableId === cartTableId && previous.visitKey === visitorStatus.visitKey ? previous : { tableId: cartTableId, visitKey: visitorStatus.visitKey, adult: Math.min(99, qrCartPotServingCount(cart, catalog?.menus ?? [])), child: 0 };
+      return { ...current, [field]: Math.max(0, Math.min(99, current[field] + delta)) };
+    });
+  };
   const openDetailGallery = () => {
     if (detailGalleryOpenRef.current || !currentDetailImages.length) return;
     detailGalleryOpenRef.current = true;
@@ -999,6 +1032,7 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
   const changeCartQty = (line: QrCartLine, delta: number) => {
     const nextQty = Math.max(0, Math.min(99, line.qty + delta));
     if (nextQty === line.qty) return;
+    if (nextQty === 0 && cart.length === 1) setVisitorOverride(null);
     setCart(current => current.flatMap(item => {
       if (item.menuId !== line.menuId || JSON.stringify(item.options) !== JSON.stringify(line.options)) return [item];
       return nextQty === 0 ? [] : [{ ...item, qty: nextQty }];
@@ -1007,6 +1041,7 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
       line.options.map(option => option.modifierOptionId), line.qty, nextQty);
   };
   const removeCartLine = (line: QrCartLine) => {
+    if (cart.length === 1) setVisitorOverride(null);
     setCart(current => current.filter(item => item.menuId !== line.menuId || JSON.stringify(item.options) !== JSON.stringify(line.options)));
     queueCartEvent("REMOVE", line.menuId, line.options.map(option => option.modifierOptionId), line.qty, 0);
   };
@@ -1015,6 +1050,7 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
       queueCartEvent("REMOVE", line.menuId, line.options.map(option => option.modifierOptionId), line.qty, 0);
     }
     setCart([]);
+    setVisitorOverride(null);
     setClearCartDialogOpen(false);
   };
 
@@ -1081,12 +1117,13 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
       const response = await fetch("/api/qr/order-auth", { cache: "no-store", credentials: "same-origin", signal });
       if (response.status === 401) throw new Error(QR_SESSION_INVALID_MESSAGE);
       const result = await readJsonResponse(response, response.url, "API request") as
-        QrOrderingStatus & { success?: boolean; representativeState?: string };
+        QrOrderingStatus & { success?: boolean; representativeState?: string; visitorInputAllowed?: boolean; visitKey?: string };
       if (!response.ok || !result.success || !result.availability || !result.representativeState) throw new Error("QR 주문 상태를 확인하지 못했습니다.");
       if (signal?.aborted) return null;
       if (version === statusRefreshVersion.current) {
         setOrderingStatus(result);
         setRepresentativeState(result.representativeState);
+        setVisitorStatus({ allowed: result.visitorInputAllowed === true, visitKey: result.visitKey ?? null });
         if (!result.authEnabled) {
           setQrAuthDialogOpen(false);
           setQrAuthAttempt(null);
@@ -1108,18 +1145,63 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
     }
   }, [qrAuthRequests, qrAuthStorageKey]);
 
-  const submitTableOrder = async () => {
-    if (!tableOrderMode || tableOrderBusy || !cart.length) return;
+  const submitTableOrder = async (visitorConfirmed = false) => {
+    if (!tableOrderMode || tableOrderBusy || tableOrderSubmitRef.current || !cart.length) return;
     if (!qrAuthStorageKey) { setWaitError("QR 테이블 세션을 확인할 수 없습니다."); return; }
+    tableOrderSubmitRef.current = true;
     setTableOrderBusy(true);
     setWaitError("");
+    if (visitorConfirmed) setVisitorDialogError("");
     let openingAuth = false;
+    let visitorDialogClosed = false;
     try {
       const current = await refreshOrderingStatus();
       if (!current) throw new Error("QR 주문 상태를 확인하지 못했습니다.");
       if (!current.availability.allowed) throw new Error(current.availability.message ?? "현재 QR 주문을 이용할 수 없습니다.");
       if (current.authUnavailable) throw new Error("QR 주문 인증을 사용할 수 없습니다. 직원에게 문의해 주세요.");
       const currentRepresentativeState = current.representativeState;
+      const currentVisitKey = current.visitKey ?? null;
+      const visitorVisitChanged = currentVisitKey !== visitorDialogVisitKey;
+      if (visitorConfirmed && visitorVisitChanged) {
+        setVisitorOverride(null);
+        setVisitorStatus({ allowed: current.visitorInputAllowed === true, visitKey: currentVisitKey });
+        visitorSubmissionRef.current = null;
+        if (current.visitorInputAllowed) {
+          setVisitorDialogVisitKey(currentVisitKey);
+          setVisitorDialogError("테이블 이용 회차가 변경되었습니다. 인원을 다시 확인해 주세요.");
+          setVisitorDialogOpen(true);
+          return;
+        }
+        setVisitorDialogOpen(false);
+        setVisitorDialogError("");
+        visitorDialogClosed = true;
+      } else if (current.visitorInputAllowed) {
+        setVisitorStatus({ allowed: true, visitKey: currentVisitKey });
+        if (!visitorConfirmed) {
+          if (!visitorStatus.allowed || visitorStatus.visitKey !== currentVisitKey) setVisitorOverride(null);
+          setVisitorDialogVisitKey(currentVisitKey);
+          setVisitorDialogError("");
+          setVisitorDialogOpen(true);
+          return;
+        }
+        if (visitors.adult + visitors.child === 0) {
+          setVisitorDialogError("성인 또는 아동 인원을 1명 이상 입력해 주세요.");
+          return;
+        }
+        visitorSubmissionRef.current = { visitKey: currentVisitKey, adult: visitors.adult, child: visitors.child };
+        setVisitorDialogOpen(false);
+        setVisitorDialogError("");
+        visitorDialogClosed = true;
+      } else {
+        if (visitorStatus.visitKey !== currentVisitKey) setVisitorOverride(null);
+        setVisitorStatus({ allowed: false, visitKey: currentVisitKey });
+        visitorSubmissionRef.current = null;
+        if (visitorConfirmed) {
+          setVisitorDialogOpen(false);
+          setVisitorDialogError("");
+          visitorDialogClosed = true;
+        }
+      }
       if (currentRepresentativeState === "STALE") throw new Error(QR_STALE_CLAIM_MESSAGE);
       if (currentRepresentativeState !== "NO_REPRESENTATIVE" && currentRepresentativeState !== "OWN_CONFIRMED") {
         throw new Error(currentRepresentativeState === "OWN_PENDING" ? "주문 승인 대기 중입니다." : QR_OTHER_REPRESENTATIVE_MESSAGE);
@@ -1170,23 +1252,49 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
       if (openingAuth) {
         setQrAuthMessage(message);
         setQrAuthRequiresRestart(true);
-      } else setWaitError(message);
+      } else if (visitorConfirmed && !visitorDialogClosed) setVisitorDialogError(message);
+      else setWaitError(message);
       if (openingAuth && (await refreshOrderingStatus())?.authEnabled === false) setWaitError(message);
     }
-    finally { setTableOrderBusy(false); }
+    finally { tableOrderSubmitRef.current = false; setTableOrderBusy(false); }
   };
 
-  const sendRepresentativeOrder = async (requestId: string, authAttemptId?: string) => {
+  const sendRepresentativeOrder = async (requestId: string, authAttemptId?: string, visitorSubmission = visitorSubmissionRef.current) => {
+    let visitorPayload = visitorSubmission;
+    if (visitorSubmission) {
+      const latest = await refreshOrderingStatus();
+      if (!latest) throw new Error("테이블 상태를 다시 확인하지 못했습니다. 주문을 다시 시도해 주세요.");
+      const latestVisitKey = latest.visitKey ?? null;
+      if (latest.visitorInputAllowed && latestVisitKey !== visitorSubmission.visitKey) {
+        visitorSubmissionRef.current = null;
+        setVisitorOverride(null);
+        setVisitorStatus({ allowed: true, visitKey: latestVisitKey });
+        setVisitorDialogVisitKey(latestVisitKey);
+        setVisitorDialogError("테이블 이용 회차가 변경되었습니다. 인원을 다시 확인해 주세요.");
+        setVisitorDialogOpen(true);
+        setQrAuthDialogOpen(false);
+        throw new Error("테이블 이용 회차가 변경되었습니다. 인원을 다시 확인해 주세요.");
+      }
+      if (!latest.visitorInputAllowed) {
+        visitorSubmissionRef.current = null;
+        visitorPayload = null;
+        setVisitorStatus({ allowed: false, visitKey: latestVisitKey });
+      }
+    }
     const response = await fetch("/api/qr/table-orders", { method: "POST", headers: { "Content-Type": "application/json" },
-      credentials: "same-origin", body: JSON.stringify({ requestId, cart, ...(authAttemptId ? { authAttemptId } : {}) }) });
+      credentials: "same-origin", body: JSON.stringify({ requestId, cart, ...(visitorPayload ? { visitors: { visitorAdultCount: visitorPayload.adult, visitorChildCount: visitorPayload.child } } : {}), ...(authAttemptId ? { authAttemptId } : {}) }) });
     const result = await readJsonResponse(response, response.url, "API request") as { success?: boolean; message?: string; code?: string };
     if (!response.ok || !result.success) {
       if (authAttemptId && ["AUTH_REQUIRED", "QR_AUTH_CHANGED"].includes(result.code ?? "")) setQrAuthRequiresRestart(true);
-      if ((await refreshOrderingStatus())?.authEnabled === false && authAttemptId) setWaitError(result.message ?? "주문을 다시 전송해 주세요.");
+      const latest = await refreshOrderingStatus();
+      if (visitorSubmission && (!latest?.visitorInputAllowed || (latest.visitKey ?? null) !== visitorSubmission.visitKey)) visitorSubmissionRef.current = null;
+      if (latest?.authEnabled === false && authAttemptId) setWaitError(result.message ?? "주문을 다시 전송해 주세요.");
       throw new Error(result.message ?? "주문을 접수하지 못했습니다.");
     }
+    visitorSubmissionRef.current = null;
     if (qrAuthStorageKey) qrAuthRequests.write(qrAuthStorageKey, null);
     setCart([]);
+    setVisitorOverride(null);
     setCartSheetOpen(false);
     setQrAuthDialogOpen(false);
     router.push("/qrorder");
@@ -1504,6 +1612,7 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
                 }}>
                   <div className="grid min-h-28 min-w-0 grid-rows-[minmax(2.25rem,auto)_minmax(1.5rem,auto)_minmax(2.125rem,auto)] p-[3%]">
                     <button aria-label={`${menu.name} ${t.title}`} className="min-h-0 text-left active:opacity-70" onClick={() => openMenu(menu)} type="button">
+                      {menu.qrTitleLabelDisplay && <span className="block line-clamp-2 break-words text-[10px] font-medium leading-[14px]" style={{ color: menu.qrTitleLabelDisplay.color }}>{menu.qrTitleLabelDisplay.text}</span>}
                       <strong className="line-clamp-2 break-words text-[clamp(0.875rem,4.6vw,1.125rem)] font-extrabold leading-5">{menu.name}</strong>
                     </button>
                     <div className="flex min-w-0 items-center justify-between gap-2">
@@ -1532,7 +1641,7 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
     {cartSheetOpen && <button aria-label={t.close} className="fixed inset-0 z-30 bg-slate-950/45 transition-opacity duration-300 ease-out motion-reduce:transition-none" onClick={() => closeCartSheet()} type="button" />}
     <section aria-label={t.cart} aria-modal={cartSheetOpen ? "true" : undefined} className={`fixed inset-x-0 ${tableOrderMode ? "bottom-[env(safe-area-inset-bottom)] bg-white pb-4" : "bottom-0 bg-blue-700 pb-[max(1rem,env(safe-area-inset-bottom))]"} z-40 mx-auto flex h-[82dvh] max-h-[85dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-3xl text-white shadow-2xl transition-transform duration-300 ease-out motion-reduce:transition-none`}
       style={{ translate: cartSheetOpen ? "0 0" : `0 calc(100% - ${cartPeekHeight}px)` }}
-      data-qr-cart-sheet role={cartSheetOpen ? "dialog" : "region"}>
+      data-qr-cart-sheet inert={visitorDialogOpen} role={cartSheetOpen ? "dialog" : "region"}>
       <div className="relative shrink-0">
         <button aria-expanded={cartSheetOpen} aria-label={cartSheetOpen ? t.cart + " " + t.close : t.cart} className={`z-10 flex w-full flex-col items-center justify-center overflow-hidden text-left transition-[height,padding] duration-300 ease-out motion-reduce:transition-none ${tableOrderMode ? "bg-blue-700" : ""} ${cartHeaderVisible ? "h-[57.6px] px-4 pb-[9.6px] pt-[6.4px]" : "h-[17.28px] px-0 py-0"}`} onClick={toggleCartSheet} onTouchStart={handleCartHeaderTouchStart} onTouchEnd={handleCartHeaderTouchEnd} type="button">
           <span aria-hidden="true" className={`h-1 w-10 shrink-0 rounded-full bg-white/90 ${cartHeaderVisible ? "mb-[6.4px]" : ""}`} />
@@ -1545,35 +1654,49 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
           <button aria-label="장바구니 비우기" className="pointer-events-auto flex h-11 w-11 items-center justify-center rounded-lg text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white" onClick={() => setClearCartDialogOpen(true)} type="button"><svg aria-hidden="true" className="h-5 w-5" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2m3 0-1 14H6L5 6m5 4v7m4-7v7" /></svg></button>
         </div>}
       </div>
-      <div className="flex min-h-0 flex-1 flex-col bg-slate-50 text-slate-900" inert={!cartSheetOpen}>
+      <div className="flex min-h-0 flex-1 flex-col bg-slate-50 text-slate-900" inert={!cartSheetOpen || visitorDialogOpen}>
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4">
           {cart.length === 0 ? <p className="py-10 text-center text-slate-500">{t.empty}</p> : <div className="divide-y divide-slate-100">{cart.map((line, index) => {
             const menu = catalog?.menus.find(item => item.menuId === line.menuId);
             if (!menu) return null;
             const optionNames = line.options.map(selected => { const group = menu.groups.find(candidate => candidate.options.some(option => option.modifierOptionId === selected.modifierOptionId)); const option = group?.options.find(candidate => candidate.modifierOptionId === selected.modifierOptionId); return option ? `${option.optionName}${group?.source === "MENU_ADDON" ? ` ×${selected.qty}` : ""}` : ""; }).filter(Boolean);
-            return <div className="py-3" key={line.menuId + "-" + line.options.map(option => option.modifierOptionId).join("-") + "-" + index}>
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0 flex-1">
-                  <div className="flex min-w-0 items-center gap-1">
-                    <strong className={optionNames.length ? "max-w-[70%] shrink-0 truncate" : "min-w-0 flex-1 truncate"}>{menu.name}</strong>
-                    {optionNames.length > 0 && <span className="min-w-0 flex-1 truncate text-xs font-normal text-slate-500">{optionNames.join(" · ")}</span>}
-                  </div>
-                  <p className="mt-1 text-sm font-bold tabular-nums">{formatQrCartPrice(qrLineTotal(menu, line.options, line.qty))}</p>
-                </div>
-                <div className="flex shrink-0 items-center gap-2">
-                  <button aria-label={menu.name + " " + t.qty + " -"} className="h-9 w-9 rounded-full bg-slate-100 font-bold" onClick={() => changeCartQty(line, -1)} type="button">-</button>
-                  <span className="min-w-5 text-center tabular-nums">{line.qty}</span>
-                  <button aria-label={menu.name + " " + t.qty + " +"} className="h-9 w-9 rounded-full bg-slate-100 font-bold" onClick={() => changeCartQty(line, 1)} type="button">+</button>
-                  <button aria-label={menu.name + " " + t.remove} className="ml-1 grid h-9 w-9 shrink-0 place-items-center rounded-lg text-[#8B95A3] transition-colors hover:text-[#687280] active:text-[#687280] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#687280]" onClick={() => removeCartLine(line)} type="button"><svg aria-hidden="true" className="h-5 w-5" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2m3 0-1 14H6L5 6m5 4v7m4-7v7" /></svg></button>
-                </div>
+            const lineDiscounts = promotionPreview.mappedDiscounts?.byLine.get(index) ?? [];
+            return <div className="grid grid-cols-[minmax(0,1fr)_104px_minmax(64px,max-content)_36px] items-center gap-x-1 py-2" data-qr-promotion-line={lineDiscounts.length ? "true" : undefined} key={line.menuId + "-" + line.options.map(option => option.modifierOptionId).join("-") + "-" + index}>
+              <div className="col-start-1 row-start-1 flex min-w-0 flex-col">
+                <strong className="block min-w-0 break-words text-sm leading-5">{menu.name}</strong>
+                {optionNames.length > 0 && <span className="mt-0.5 block min-w-0 break-words text-xs font-normal leading-4 text-slate-500">{optionNames.join(" · ")}</span>}
+                {lineDiscounts.map(discount => <span className="mt-0.5 block min-w-0 break-words text-xs font-semibold leading-4 text-red-700" key={`${discount.promotionId}-name`}>{discount.name}</span>)}
               </div>
+              <div className="col-start-2 row-start-1 flex h-9 w-[104px] items-center justify-center gap-1 self-center">
+                <button aria-label={menu.name + " " + t.qty + " -"} className="h-9 w-9 shrink-0 rounded-full bg-slate-100 font-bold" onClick={() => changeCartQty(line, -1)} type="button">-</button>
+                <span className="min-w-5 text-center tabular-nums">{line.qty}</span>
+                <button aria-label={menu.name + " " + t.qty + " +"} className="h-9 w-9 shrink-0 rounded-full bg-slate-100 font-bold" onClick={() => changeCartQty(line, 1)} type="button">+</button>
+              </div>
+              <div className="col-start-3 row-start-1 flex min-w-0 flex-col items-end justify-center text-right">
+                <strong className="whitespace-nowrap text-xs font-bold leading-5 tabular-nums sm:text-sm">{formatQrCartPrice(qrLineTotal(menu, line.options, line.qty))}</strong>
+                {optionNames.length > 0 && lineDiscounts.length > 0 && <span aria-hidden="true" className="mt-0.5 h-4" />}
+                {lineDiscounts.map(discount => <span className="mt-0.5 whitespace-nowrap text-xs font-semibold leading-4 text-red-700 tabular-nums" key={`${discount.promotionId}-amount`}>−{formatQrCartPrice(discount.amount)}</span>)}
+              </div>
+              <button aria-label={menu.name + " " + t.remove} className="col-start-4 row-start-1 grid h-9 w-9 shrink-0 place-items-center rounded-lg text-[#8B95A3] transition-colors hover:text-[#687280] active:text-[#687280] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#687280]" onClick={() => removeCartLine(line)} type="button"><svg aria-hidden="true" className="h-5 w-5" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2m3 0-1 14H6L5 6m5 4v7m4-7v7" /></svg></button>
             </div>;
-          })}</div>}
+          })}{promotionPreview.mappedDiscounts?.unassigned.map((discount, index) => <div className="flex items-baseline justify-between gap-2 py-2 text-xs font-semibold text-red-700" data-qr-promotion-unassigned="true" key={`${discount.promotionId}-${index}`}>
+            <span className="min-w-0 break-words">{discount.name}</span><span className="shrink-0 whitespace-nowrap tabular-nums">−{formatQrCartPrice(discount.amount)}</span>
+          </div>)}</div>}
         </div>
         <div className="shrink-0 border-t border-slate-200 bg-white px-4 pb-2 pt-3"><div className="mx-auto max-w-xl">
           {waitingMode && <>{waitError && <p className="mt-3 text-sm font-semibold text-red-600" role="alert">{waitError}</p>}<button className="mt-3 min-h-12 w-full rounded-xl bg-blue-600 font-extrabold text-white disabled:opacity-50" disabled={!cart.length || waitBusy || Boolean(waitOrder && ["PENDING", "ASSIGNED"].includes(waitOrder.status) && !editingWaitOrder)} onClick={() => void submitWaitOrder()} type="button">{waitBusy ? "\uCC98\uB9AC \uC911..." : editingWaitOrder ? "\uB300\uAE30 \uC8FC\uBB38 \uC218\uC815 \uC800\uC7A5" : "\uB300\uAE30 \uC8FC\uBB38 \uB4F1\uB85D"}</button></>}
+          {!waitingMode && cartSheetOpen && cart.length > 0 && <>
+            {promotionPreview.failed && <p className="mt-2 text-xs text-slate-600" role="status">예상 할인 정보를 확인할 수 없습니다. 주문은 계속할 수 있으며, 실제 할인은 주문 승인 시 확인됩니다.</p>}
+            {promotionPreview.loading && <p className="mt-2 text-xs text-slate-500" role="status">예상 할인을 확인하는 중입니다.</p>}
+            <div className="flex items-center justify-between gap-2 text-sm" data-qr-payment-summary="true">
+              <span className="shrink-0 font-semibold">결제금액</span>
+              <span className="flex min-w-0 items-center justify-end gap-2 whitespace-nowrap text-right tabular-nums">
+                {paymentHasDiscount && <span className="text-xs font-normal text-slate-500 line-through sm:text-sm">{formatQrCartPrice(paymentSubtotal)}</span>}
+                <strong className="font-bold">{formatQrCartPrice(paymentTotal)}</strong>
+              </span>
+            </div>
+          </>}
           {tableOrderMode && <>
-            {promotionPreviewEnabled && cartSheetOpen && cart.length > 0 && <QrCartPromotionPreview cart={cart} />}
             {orderingMessage && <p className="mt-3 text-sm font-semibold text-red-600" role="alert">{orderingMessage}</p>}
             {representativeState === "OWN_PENDING" && <p className="mt-3 text-sm font-semibold text-slate-700" role="status">주문 승인 대기 중</p>}
             {representativeState === "STALE" && <p className="mt-3 text-sm font-semibold text-red-600" role="alert">{QR_STALE_CLAIM_MESSAGE}</p>}
@@ -1589,6 +1712,33 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
         </div></div>
       </div>
     </section>
+
+    {visitorDialogOpen && tableOrderMode && <div className="fixed inset-0 z-[125] flex items-center justify-center bg-slate-950/55 p-4">
+      <section aria-labelledby="qr-visitor-dialog-title" aria-modal="true" className="max-h-[calc(100dvh-2rem)] w-full max-w-sm overflow-y-auto rounded-2xl bg-white p-5 text-slate-900 shadow-2xl" role="dialog">
+        <header className="flex items-baseline gap-2">
+          <h2 className="text-xl font-extrabold" id="qr-visitor-dialog-title">인원</h2>
+          <p className="text-sm text-slate-500">실제 방문 인원</p>
+        </header>
+        <div className="mt-5 space-y-3">
+          {([ ["adult", "성인"], ["child", "아동"] ] as const).map(([field, label]) => <div className="grid min-h-11 grid-cols-[minmax(0,1fr)_auto] items-center gap-3" key={field}>
+            <div className="flex min-w-0 items-baseline gap-1">
+              <strong className="shrink-0 text-sm">{label}</strong>
+              {catalog?.ageGuidance?.[field] && <span className="min-w-0 break-words text-xs text-slate-500">{catalog.ageGuidance[field]}</span>}
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <button aria-label={`${label} 인원 감소`} className="h-9 w-9 rounded-full bg-slate-100 font-bold disabled:opacity-40" disabled={visitors[field] === 0 || tableOrderBusy} onClick={() => changeVisitors(field, -1)} type="button">-</button>
+              <span className="w-8 text-center text-lg font-bold tabular-nums" data-visitor-value={field}>{visitors[field]}</span>
+              <button aria-label={`${label} 인원 증가`} className="h-9 w-9 rounded-full bg-slate-100 font-bold disabled:opacity-40" disabled={visitors[field] >= 99 || tableOrderBusy} onClick={() => changeVisitors(field, 1)} type="button">+</button>
+            </div>
+          </div>)}
+        </div>
+        {visitorDialogError && <p className="mt-4 text-sm font-semibold text-red-600" role="alert">{visitorDialogError}</p>}
+        <div className="mt-5 grid grid-cols-2 gap-2">
+          <button className="min-h-12 rounded-xl border border-slate-200 bg-white px-3 font-bold text-slate-700 disabled:opacity-50" disabled={tableOrderBusy} onClick={() => { setVisitorDialogOpen(false); setVisitorDialogError(""); }} type="button">취소</button>
+          <button className="min-h-12 rounded-xl bg-blue-600 px-3 font-bold text-white disabled:opacity-50" disabled={tableOrderBusy} onClick={() => void submitTableOrder(true)} type="button">{tableOrderBusy ? "확인 중..." : "확인"}</button>
+        </div>
+      </section>
+    </div>}
 
     {qrAuthDialogOpen && <div className="fixed inset-0 z-[130] flex items-end justify-center bg-slate-950/55 sm:items-center sm:p-4" onClick={() => void closeQrAuthDialog(!qrAuthAttempt?.verified)}>
       <section aria-labelledby="qr-order-auth-title" aria-modal="true" className="max-h-[100dvh] w-full max-w-md touch-pan-y overflow-y-auto overscroll-contain rounded-t-3xl bg-white p-4 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl sm:max-h-[calc(100dvh-2rem)] sm:rounded-3xl"
@@ -1607,7 +1757,7 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
             {qrAuthExpired ? "인증번호가 만료되었습니다. 새 번호를 요청해 매장 TV를 확인해 주세요." : qrAuthMessage}
           </p>}
           {qrAuthRestart && <button className="mt-3 min-h-11 w-full rounded-lg bg-blue-700 font-bold text-white disabled:opacity-50"
-            disabled={qrAuthBusy || tableOrderBusy} onClick={async () => { await closeQrAuthDialog(true); void submitTableOrder(); }} type="button">새 인증번호 요청</button>}
+            disabled={qrAuthBusy || tableOrderBusy} onClick={async () => { await closeQrAuthDialog(true); void submitTableOrder(visitorSubmissionRef.current !== null); }} type="button">새 인증번호 요청</button>}
           {!qrAuthRestart && qrAuthAttempt?.verified && qrAuthMessage && <button className="mt-3 min-h-11 w-full rounded-lg bg-blue-700 font-bold text-white disabled:opacity-50"
             disabled={qrAuthBusy} onClick={() => void submitVerifiedQrOrder(qrAuthAttempt)} type="button">주문 전송 재시도</button>}
         </QrAuthGuidePanel>

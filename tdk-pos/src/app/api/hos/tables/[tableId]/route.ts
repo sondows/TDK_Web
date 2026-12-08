@@ -3,6 +3,7 @@ import { db } from "@/db";
 import { customers, diningTables, orderItemCancellations, orderItemOptions, orderItems, orders,
   tableSessionMerges, tableSessions } from "@/db/schema";
 import { getCurrentHosStaff } from "@/lib/hos-auth";
+import { readSessionPromotionSummary } from "@/lib/promotion-store";
 
 export const dynamic = "force-dynamic";
 
@@ -20,12 +21,17 @@ export async function GET(_request: Request, { params }: { params: Promise<{ tab
       personCount: tableSessions.personCount, babyCount: tableSessions.babyCount, openedAt: tableSessions.openedAt })
       .from(tableSessions).leftJoin(customers, eq(customers.customerId, tableSessions.pickupCustomerId))
       .where(and(eq(tableSessions.tableId, tableId), eq(tableSessions.status, "OPEN"))).limit(1);
-    if (!main) return Response.json({ success: true, table, session: null, orders: [] },
+    if (!main) return Response.json({ success: true, table, session: null, orders: [], promotionDiscount: 0 },
       { headers: { "Cache-Control": "no-store" } });
     const mergeRows = await db.select({ sourceSessionId: tableSessionMerges.sourceSessionId })
       .from(tableSessionMerges).where(and(eq(tableSessionMerges.destinationSessionId, main.sessionId),
         eq(tableSessionMerges.status, "ACTIVE")));
     const sessionIds = [main.sessionId, ...mergeRows.map(row => row.sourceSessionId)];
+    const promotionDiscount = await db.transaction(async tx => {
+      let discount = 0;
+      for (const sessionId of sessionIds) discount += (await readSessionPromotionSummary(tx, sessionId)).discount;
+      return discount;
+    }, { isolationLevel: "repeatable read", accessMode: "read only" });
     const orderRows = await db.select({ orderId: orders.orderId, sessionId: orders.sessionId,
       orderedAt: orders.orderedAt, status: orders.status, totalAmount: orders.totalAmount })
       .from(orders).where(inArray(orders.sessionId, sessionIds)).orderBy(orders.orderId);
@@ -65,7 +71,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ tab
       session: { sessionId: main.sessionId, groupId: main.groupId, customerId: main.customerId,
         customerName: main.customerName, personCount: main.personCount,
         babyCount: main.babyCount, openedAt: main.openedAt, relatedSessionIds: sessionIds },
-      orders: responseOrders,
+      orders: responseOrders, promotionDiscount,
     }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     console.error("HOS table details unavailable", { code: (error as { code?: string }).code });

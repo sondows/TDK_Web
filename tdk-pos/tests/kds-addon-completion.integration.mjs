@@ -164,7 +164,13 @@ try {
     menus.push(id);
     return { id, name };
   };
-  if (process.argv.includes("--immediate-diagnostics")) {
+  if (process.argv.includes("--order-races")) {
+    const { verifyOrderRaces } = await import("./tdkon-order-races.mjs");
+    await verifyOrderRaces({ base, api, menu, fixture, query, login, firstCookie, otherCookie, trackOrder: id => orders.push(id) });
+  } else if (process.argv.includes("--full-e2e")) {
+    const { verifyOrderKdsE2e } = await import("./tdkon-order-kds-e2e.mjs");
+    await verifyOrderKdsE2e({ base, api, menu, query, login, staffId, firstCookie, otherCookie });
+  } else if (process.argv.includes("--immediate-diagnostics")) {
     const { verifyImmediateDiagnostics } = await import("./kds-immediate-diagnostics.mjs");
     await verifyImmediateDiagnostics({ base, api, menu, fixture, state, row, query, firstCookie, otherCookie });
   } else if (process.argv.includes("--stage1-closeout")) {
@@ -469,6 +475,9 @@ try {
     for (const sessionId of sessions) await query("UPDATE table_sessions SET status='CLOSED' WHERE session_id=?", [sessionId]);
     for (const orderId of orders) {
       await query("DELETE FROM kds_tasks WHERE order_id=?", [orderId]);
+      await query("DELETE FROM order_item_options WHERE order_item_id IN (SELECT order_item_id FROM order_items WHERE order_id=?)", [orderId]);
+      await query("DELETE FROM order_item_cancellations WHERE order_item_id IN (SELECT order_item_id FROM order_items WHERE order_id=?)", [orderId]);
+      await query("DELETE FROM order_items WHERE order_id=? AND parent_order_item_id IS NOT NULL", [orderId]);
       await query("DELETE FROM order_items WHERE order_id=?", [orderId]);
       await query("DELETE FROM orders WHERE order_id=?", [orderId]);
     }

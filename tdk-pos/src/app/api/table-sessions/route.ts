@@ -83,6 +83,7 @@ export async function POST(request: Request) {
       if (openRows.some(row => !mergedSourceIds.has(Number(row.sessionId)))) throw new Error("이미 사용 중인 테이블입니다.");
       const [insertResult] = await tx.insert(tableSessions).values({
         tableId, personCount, babyCount, status: "OPEN",
+        peopleCountSource: body.personCount != null || body.babyCount != null ? "STAFF" : "UNSET",
         openedByStaffId: currentStaff?.staffId,
       });
       return Number(insertResult.insertId);

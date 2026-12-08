@@ -34,6 +34,7 @@ const first = async (sql, args = []) => (await query(sql, args))[0];
 const inserted = async (sql, args = []) => Number((await query(sql, args)).insertId);
 const tables = [];
 const menus = [];
+const qrEditModifierGroupIds = [];
 const customers = [];
 const partyGroupIds = [];
 const staffSessions = [];
@@ -108,7 +109,7 @@ try {
     const existingOpening = await first("SELECT cash_opening_fund_id FROM cash_opening_funds WHERE business_date=?", [openingBusinessDate]);
     if (!existingOpening) openingFundId = await inserted(
       "INSERT INTO cash_opening_funds (business_date,created_by_staff_id,updated_by_staff_id) VALUES (?,?,?)",
-      [staffId, staffId, staffId],
+      [openingBusinessDate, staffId, staffId],
     );
   }
   const pos = await credential("POS", "POS");
@@ -116,6 +117,34 @@ try {
   const hos = await credential("HOS", "HOS");
   const admin = await credential("ADM", "ADMIN");
   const category = await first("SELECT category_id FROM menu_categories WHERE is_active=1 ORDER BY category_id LIMIT 1");
+  const titlePayload = { name: tag + " label test", price: 2000, categoryId: category.category_id, isActive: true, components: [],
+    qrTitleLabel: { enabled: true, text: "  추천 메뉴  ", color: "#237B45" } };
+  const titleCreated = await call("/api/admin/menus", { cookie: admin, body: titlePayload, status: 201 });
+  const titleMenuId = titleCreated.data.menu.menuId;
+  const titleMenuCode = titleCreated.data.menu.menuCode;
+  const titleRead = async () => (await call(`/api/admin/menus/${titleMenuId}`, { cookie: admin })).data.qrTitleLabel;
+  const titleEdit = (label, status = 200) => call(`/api/admin/menus/${titleMenuId}`, { cookie: admin, method: "PATCH", status,
+    body: { name: titlePayload.name, price: 2000, categoryId: category.category_id, isActive: true, components: [],
+      ...(label === undefined ? {} : { qrTitleLabel: label }) } });
+  try {
+    assert.deepEqual(await titleRead(), { enabled: true, text: "추천 메뉴", color: "#237B45" });
+    await titleEdit({ enabled: false });
+    assert.deepEqual(await titleRead(), { enabled: false, text: "추천 메뉴", color: "#237B45" });
+    await titleEdit({ text: "새 문구" });
+    await titleEdit({ color: "#2563EB" });
+    await titleEdit(undefined);
+    await titleEdit({ enabled: true });
+    assert.deepEqual(await titleRead(), { enabled: true, text: "새 문구", color: "#2563EB" });
+    await titleEdit({ text: "가".repeat(31) }, 400);
+    await titleEdit({ color: "red" }, 400);
+    await titleEdit({ text: "   " });
+    assert.deepEqual(await titleRead(), { enabled: true, text: "", color: "#2563EB" });
+    assert.equal((await first("SELECT price FROM menus WHERE menu_id=?", [titleMenuId])).price, "2000.00");
+    await call(`/api/admin/menus/${titleMenuId}`, { status: 401 });
+    console.log("PASS QR title label: create, read, partial updates, omission, validation, authorization");
+  } finally {
+    await query("DELETE FROM menus WHERE menu_id=? AND menu_code=?", [titleMenuId, titleMenuCode]);
+  }
   const seaweed = `도시락김 ${tag}`;
   for (const [code, name, price] of [["A", seaweed, 1000], ["B", `흑돼지김치찌개 ${tag}`, 10000]]) {
     menus.push(await inserted(`INSERT INTO menus (menu_code,pos_name,category_id,price,is_active,is_qr_visible,kds_visible)
@@ -190,6 +219,16 @@ try {
   assert.equal((await events(main.sessionId)).length, 1);
   assert.equal((await summary(main.sessionId)).discount, 0);
   const qrCart = [{ menuId, qty: 2, options: [] }];
+  const beforePreviewState = await first(`SELECT last_active_at FROM qr_sessions WHERE qr_session_id=?`, [main.customer]);
+  const entrancePreview = await call("/api/qr/promotion-preview", { body: { mode: "entrance", cart: [{ menuId, qty: 3, options: [] }] } });
+  assert.deepEqual([entrancePreview.data.subtotal, entrancePreview.data.discount, entrancePreview.data.expectedTotal], [3000, 1000, 2000]);
+  assert.equal(entrancePreview.data.rules[0].name, config.name);
+  assert.deepEqual([entrancePreview.data.discounts[0].menuId, entrancePreview.data.discounts[0].scope], [menuId, "menu_price"]);
+  const tablePreview = await call("/api/qr/promotion-preview", { cookie: customer, body: { mode: "table", cart: qrCart } });
+  assert.deepEqual([tablePreview.data.subtotal, tablePreview.data.discount, tablePreview.data.expectedTotal], [2000, 0, 2000]);
+  assert.deepEqual(await first("SELECT last_active_at FROM qr_sessions WHERE qr_session_id=?", [main.customer]), beforePreviewState);
+  await call("/api/qr/promotion-preview", { body: { mode: "table", cart: qrCart }, status: 401 });
+  await call("/api/qr/promotion-preview", { body: { mode: "entrance", cart: [{ menuId, qty: -1, options: [] }] }, status: 400 });
   const qrPreview = await call("/api/qr/table-orders", { cookie: customer, body: { previewPromotion: true, cart: qrCart } });
   assert.equal(qrPreview.data.preview[0].quantity, 3);
   assert.equal(qrPreview.data.preview[0].additionalDiscount, 1000);
@@ -211,7 +250,8 @@ try {
       await click(addSeaweed);
       await click(addSeaweed);
       await click("document.querySelector('[data-qr-cart-sheet] button[aria-expanded]')");
-      await wait(`document.querySelector("[data-qr-promotion-preview]")?.textContent.includes("1,000원")`, "QR draft promotion");
+      await wait(`document.querySelector("[data-qr-payment-summary]")?.textContent.includes("1,000원") &&
+        [...document.querySelectorAll("[data-qr-promotion-line]")].some(e => e.textContent.includes("1,000원"))`, "QR cart promotion line and total");
       await navigate("/tdkhos");
       const qrTab = `document.querySelector('button[aria-label="QR주문"]')`;
       await wait(`(() => {
@@ -229,6 +269,30 @@ try {
   const decisions = await Promise.all([approve(qr, null), approve(qr, null)]);
   assert.equal(decisions.filter(result => result.success).length, 1);
   assert.equal((await summary(main.sessionId)).discount, 1000);
+  const hosDisplayVisit = await table();
+  await qrCustomer(hosDisplayVisit);
+  const hosDisplayQr = await pending(hosDisplayVisit, stewId, tag + " stew", 2, 10000);
+  await query(`INSERT INTO qr_order_items (qr_order_id,menu_id,item_name,qty,unit_price,total_amount)
+    VALUES (?,?,?,?,?,?)`, [hosDisplayQr, menuId, seaweed, 3, 1000, 3000]);
+  await query("UPDATE qr_orders SET subtotal_amount=23000,total_amount=23000 WHERE qr_order_id=?", [hosDisplayQr]);
+  await approve(hosDisplayQr);
+  const hosDetail = async visit => (await call(`/api/hos/tables/${visit.id}`, { cookie: hos })).data;
+  const hosGross = detail => detail.orders.flatMap(order => order.items)
+    .filter(item => item.itemType !== "COMPONENT" && item.effectiveQty > 0)
+    .reduce((sum, item) => sum + Number(item.unitPrice) * item.effectiveQty, 0);
+  const firstHosDetail = await hosDetail(hosDisplayVisit);
+  assert.deepEqual([hosGross(firstHosDetail), firstHosDetail.promotionDiscount], [23000, 1000]);
+  assert.deepEqual([(await readBill(hosDisplayVisit)).gross, (await readBill(hosDisplayVisit)).total], [23000, 22000]);
+  assert.equal((await hosDetail(couponLayoutVisit)).promotionDiscount, 0, "another table has no promotion discount");
+  const hosExtraOrder = await order(hosDisplayVisit.sessionId, [sea(3)]);
+  const addedHosDetail = await hosDetail(hosDisplayVisit);
+  assert.deepEqual([hosGross(addedHosDetail), addedHosDetail.promotionDiscount], [26000, 2000]);
+  await cancelQty(hosDisplayVisit, hosExtraOrder.orderId, 1);
+  const cancelledHosDetail = await hosDetail(hosDisplayVisit);
+  assert.deepEqual([hosGross(cancelledHosDetail), cancelledHosDetail.promotionDiscount], [25000, 1000]);
+  const cancelledHosBill = await readBill(hosDisplayVisit);
+  assert.deepEqual([cancelledHosBill.gross, cancelledHosBill.total], [25000, 24000]);
+  console.log("PASS HOS confirmed-order promotion: 23,000 gross - 1,000 discount = 22,000; additions, cancellations, and table isolation");
   const qrStatus = (await call("/api/qr/order-auth", { cookie: customer })).data;
   if (qrStatus.availability.allowed && !qrStatus.authUnavailable) {
     assert.equal(qrStatus.representativeState, "OWN_CONFIRMED");
@@ -1061,16 +1125,160 @@ try {
   assert.deepEqual([preservedPayment.status, Number(preservedPayment.amount)], ["APPROVED", 3600]);
   console.log("PASS stage 4 post-payment cancellation: 1,200 overpayment is surfaced and completion blocked; approved payment history remains intact");
 
+  const noPromotionVisit = await table();
+  await qrCustomer(noPromotionVisit);
+  await query("UPDATE table_sessions SET person_count=0,baby_count=0,people_count_source='UNSET' WHERE session_id=?", [noPromotionVisit.sessionId]);
+  const noPromotionQr = await pending(noPromotionVisit, stewId, tag + " no promotion", 2, 10000);
+  const noPromotionPending = (await call(api, { cookie: hos })).data.orders.find(row => row.qrOrderId === noPromotionQr);
+  assert.ok(noPromotionPending);
+  const noPromotionBaseline = { sessionId: noPromotionPending.sessionId,
+    visitorAdultCount: noPromotionPending.visitorAdultCount, visitorChildCount: noPromotionPending.visitorChildCount,
+    totalAmount: noPromotionPending.totalAmount,
+    people: { origin: noPromotionPending.people.origin, adult: noPromotionPending.people.adult, child: noPromotionPending.people.child },
+    items: noPromotionPending.items.map(item => ({ qrOrderItemId: item.qrOrderItemId, qty: item.qty })) };
+  const noPromotionApproval = await call(api, { cookie: hos, method: "PATCH", body: { qrOrderId: noPromotionQr,
+    action: "ACCEPT", edit: { baseline: noPromotionBaseline, visitors: { adult: 2, child: 0 },
+      quantities: noPromotionBaseline.items.map(item => ({ qrOrderItemId: item.qrOrderItemId, qty: 3 })) } } });
+  assert.equal(Number((await first("SELECT total_amount FROM orders WHERE order_id=?", [noPromotionApproval.data.acceptedOrderId])).total_amount), 30000);
+  assert.deepEqual([(await summary(noPromotionVisit.sessionId)).gross, (await summary(noPromotionVisit.sessionId)).discount], [30000, 0]);
+  assert.equal((await events(noPromotionVisit.sessionId)).length, 0);
+  const visitorOnlyQr = await pending(noPromotionVisit, stewId, tag + " no promotion", 1, 10000);
+  const visitorOnlyPending = (await call(api, { cookie: hos })).data.orders.find(row => row.qrOrderId === visitorOnlyQr);
+  assert.ok(visitorOnlyPending);
+  const visitorOnlyBaseline = { sessionId: visitorOnlyPending.sessionId,
+    visitorAdultCount: visitorOnlyPending.visitorAdultCount, visitorChildCount: visitorOnlyPending.visitorChildCount,
+    totalAmount: visitorOnlyPending.totalAmount,
+    people: { origin: visitorOnlyPending.people.origin, adult: visitorOnlyPending.people.adult, child: visitorOnlyPending.people.child },
+    items: visitorOnlyPending.items.map(item => ({ qrOrderItemId: item.qrOrderItemId, qty: item.qty })) };
+  const visitorOnlyApproval = await call(api, { cookie: hos, method: "PATCH", body: { qrOrderId: visitorOnlyQr,
+    action: "ACCEPT", edit: { baseline: visitorOnlyBaseline, visitors: { adult: 3, child: 0 },
+      quantities: visitorOnlyBaseline.items } } });
+  assert.equal(Number((await first("SELECT total_amount FROM orders WHERE order_id=?", [visitorOnlyApproval.data.acceptedOrderId])).total_amount), 10000);
+  const noPromotionSummary = await summary(noPromotionVisit.sessionId);
+  assert.deepEqual([noPromotionSummary.gross, noPromotionSummary.discount, noPromotionSummary.expectedAmount], [40000, 0, 40000]);
+  assert.equal((await events(noPromotionVisit.sessionId)).length, 0);
+  console.log("PASS edited QR without promotion: quantity and visitor-only edits, zero discount, cumulative session amount");
+
+  const editedQrVisit = await table();
+  await qrCustomer(editedQrVisit);
+  await query("UPDATE menus SET kds_kind='POT' WHERE menu_id=? AND menu_code=?", [menuId, tag + "A"]);
+  await query("UPDATE menus SET kds_kind='ADDON' WHERE menu_id=? AND menu_code=?", [extraMenuId, tag + "C"]);
+  const currentMenuPrice = Number((await first("SELECT price FROM menus WHERE menu_id=?", [menuId])).price);
+  const editOptionGroupId = await inserted(`INSERT INTO modifier_groups
+    (pos_name,min_select,max_select,is_required,is_active) VALUES (?,0,2,0,1)`, [tag + " option pricing"]);
+  qrEditModifierGroupIds.push(editOptionGroupId);
+  await query("INSERT INTO menu_modifier_groups (menu_id,modifier_group_id) VALUES (?,?)", [menuId, editOptionGroupId]);
+  const freeOptionId = await inserted("INSERT INTO modifier_options (modifier_group_id,pos_name,price_delta) VALUES (?,?,?)",
+    [editOptionGroupId, tag + " free", 0]);
+  const paidOptionId = await inserted("INSERT INTO modifier_options (modifier_group_id,pos_name,price_delta) VALUES (?,?,?)",
+    [editOptionGroupId, tag + " paid", 300]);
+  const editedUnitPrice = currentMenuPrice + 300;
+  const addEditedOptions = async (qrOrderId, baseQty) => {
+    const item = await first("SELECT qr_order_item_id FROM qr_order_items WHERE qr_order_id=? AND menu_id=?", [qrOrderId, menuId]);
+    await query("UPDATE qr_order_items SET unit_price=?,total_amount=? WHERE qr_order_item_id=?",
+      [editedUnitPrice, editedUnitPrice * baseQty, item.qr_order_item_id]);
+    for (const [id, name, price] of [[freeOptionId, tag + " free", 0], [paidOptionId, tag + " paid", 300]]) {
+      await query(`INSERT INTO qr_order_item_options
+        (qr_order_item_id,modifier_option_id,option_name,qty,unit_price,total_amount) VALUES (?,?,?,?,?,?)`,
+      [item.qr_order_item_id, id, name, 1, price, price * baseQty]);
+    }
+  };
+  const editedQr = await pending(editedQrVisit, menuId, seaweed, 2, currentMenuPrice);
+  await addEditedOptions(editedQr, 2);
+  await query(`INSERT INTO qr_order_items (qr_order_id,menu_id,item_name,qty,unit_price,total_amount)
+    VALUES (?,?,?,?,?,?)`, [editedQr, extraMenuId, tag + " extra", 1, 1000, 1000]);
+  await query("UPDATE qr_orders SET subtotal_amount=?,total_amount=? WHERE qr_order_id=?",
+    [editedUnitPrice * 2 + 1000, editedUnitPrice * 2 + 1000, editedQr]);
+  const editedPending = (await call(api, { cookie: hos })).data.orders.find(row => row.qrOrderId === editedQr);
+  assert.ok(editedPending);
+  const editedBaseline = { sessionId: editedPending.sessionId,
+    visitorAdultCount: editedPending.visitorAdultCount, visitorChildCount: editedPending.visitorChildCount,
+    totalAmount: editedPending.totalAmount,
+    people: { origin: editedPending.people.origin, adult: editedPending.people.adult, child: editedPending.people.child },
+    items: editedPending.items.map(item => ({ qrOrderItemId: item.qrOrderItemId, qty: item.qty })) };
+  const editedQuantities = editedPending.items.map(item => ({ qrOrderItemId: item.qrOrderItemId,
+    qty: item.menuId === menuId ? 3 : 0 }));
+  const orphanedAddon = await call(api, { cookie: hos, method: "PATCH", status: 422, body: { qrOrderId: editedQr,
+    action: "ACCEPT", edit: { baseline: editedBaseline, visitors: null,
+      quantities: editedPending.items.map(item => ({ qrOrderItemId: item.qrOrderItemId,
+        qty: item.menuId === menuId ? 0 : 1 })) } } });
+  assert.match(orphanedAddon.data.message, /찌개첨가/);
+  const allZero = await call(api, { cookie: hos, method: "PATCH", status: 422, body: { qrOrderId: editedQr,
+    action: "ACCEPT", edit: { baseline: editedBaseline, visitors: null,
+      quantities: editedQuantities.map(item => ({ ...item, qty: 0 })) } } });
+  assert.equal(allZero.data.success, false);
+  assert.equal((await first("SELECT status FROM qr_orders WHERE qr_order_id=?", [editedQr])).status, "PENDING");
+  assert.equal(Number((await first("SELECT COUNT(*) AS n FROM orders WHERE session_id=?", [editedQrVisit.sessionId])).n), 0);
+  await query("UPDATE menus SET price=? WHERE menu_id=? AND menu_code=?", [currentMenuPrice + 100, menuId, tag + "A"]);
+  const changedPrice = await call(api, { cookie: hos, method: "PATCH", status: 409, body: { qrOrderId: editedQr,
+    action: "ACCEPT", edit: { baseline: editedBaseline, visitors: null, quantities: editedQuantities } } });
+  assert.equal(changedPrice.data.success, false);
+  assert.equal(Number((await first("SELECT COUNT(*) AS n FROM orders WHERE session_id=?", [editedQrVisit.sessionId])).n), 0);
+  await query("UPDATE menus SET price=? WHERE menu_id=? AND menu_code=?", [currentMenuPrice, menuId, tag + "A"]);
+  const editedApproval = await call(api, { cookie: hos, method: "PATCH", body: { qrOrderId: editedQr,
+    action: "ACCEPT", edit: { baseline: editedBaseline, visitors: null, quantities: editedQuantities } } });
+  const editedItems = await query("SELECT menu_id,qty,total_amount FROM order_items WHERE order_id=? AND item_type='NORMAL'",
+    [editedApproval.data.acceptedOrderId]);
+  assert.deepEqual(editedItems.map(item => [item.menu_id, item.qty, Number(item.total_amount)]),
+    [[menuId, 3, editedUnitPrice * 3]]);
+  const acceptedOptions = await query(`SELECT option_name,qty,unit_price,total_amount FROM order_item_options
+    WHERE order_item_id IN (SELECT order_item_id FROM order_items WHERE order_id=?) ORDER BY option_name`,
+  [editedApproval.data.acceptedOrderId]);
+  assert.deepEqual(acceptedOptions.map(option => [option.qty, Number(option.unit_price), Number(option.total_amount)]),
+    [[3, 0, 0], [3, 300, 900]]);
+  assert.deepEqual([(await summary(editedQrVisit.sessionId)).gross, (await summary(editedQrVisit.sessionId)).discount],
+    [editedUnitPrice * 3, editedUnitPrice]);
+  const editedBill = await readBill(editedQrVisit);
+  assert.deepEqual([editedBill.gross, editedBill.total], [editedUnitPrice * 3, editedUnitPrice * 2]);
+  assert.equal(Number((await first("SELECT total_amount FROM qr_orders WHERE qr_order_id=?", [editedQr])).total_amount),
+    editedUnitPrice * 2 + 1000, "the original QR request is not counted again");
+  const addedQr = await pending(editedQrVisit, menuId, seaweed, 1, currentMenuPrice);
+  await addEditedOptions(addedQr, 1);
+  await query("UPDATE qr_orders SET subtotal_amount=?,total_amount=? WHERE qr_order_id=?",
+    [editedUnitPrice, editedUnitPrice, addedQr]);
+  const addedPending = (await call(api, { cookie: hos })).data.orders.find(row => row.qrOrderId === addedQr);
+  assert.ok(addedPending);
+  const addedBaseline = { sessionId: addedPending.sessionId,
+    visitorAdultCount: addedPending.visitorAdultCount, visitorChildCount: addedPending.visitorChildCount,
+    totalAmount: addedPending.totalAmount,
+    people: { origin: addedPending.people.origin, adult: addedPending.people.adult, child: addedPending.people.child },
+    items: addedPending.items.map(item => ({ qrOrderItemId: item.qrOrderItemId, qty: item.qty })) };
+  await call(api, { cookie: hos, method: "PATCH", body: { qrOrderId: addedQr, action: "ACCEPT",
+    edit: { baseline: addedBaseline, visitors: null,
+      quantities: addedBaseline.items.map(item => ({ qrOrderItemId: item.qrOrderItemId, qty: 3 })) } } });
+  const addedSummary = await summary(editedQrVisit.sessionId);
+  assert.deepEqual([addedSummary.gross, addedSummary.discount, addedSummary.expectedAmount],
+    [editedUnitPrice * 6, editedUnitPrice * 2, editedUnitPrice * 4]);
+  assert.equal(Number((await first("SELECT COUNT(*) AS n FROM orders WHERE session_id=?", [editedQrVisit.sessionId])).n), 2);
+  console.log("PASS edited QR promotion: free/paid options, removed item, recalculated quantity, no duplicate original gross, cumulative discount and all-zero rollback");
+
   const rollback = await table();
   await qrCustomer(rollback);
   const failing = await pending(rollback, menuId, seaweed, 3, 1200);
+  await query("UPDATE table_sessions SET person_count=0,baby_count=0,people_count_source='UNSET' WHERE session_id=?", [rollback.sessionId]);
+  const failingPending = (await call(api, { cookie: hos })).data.orders.find(row => row.qrOrderId === failing);
+  assert.ok(failingPending);
+  const failingEdit = { baseline: { sessionId: failingPending.sessionId,
+    visitorAdultCount: failingPending.visitorAdultCount, visitorChildCount: failingPending.visitorChildCount,
+    totalAmount: failingPending.totalAmount,
+    people: { origin: failingPending.people.origin, adult: failingPending.people.adult, child: failingPending.people.child },
+    items: failingPending.items.map(item => ({ qrOrderItemId: item.qrOrderItemId, qty: item.qty })) },
+  visitors: { adult: 2, child: 0 },
+  quantities: failingPending.items.map(item => ({ qrOrderItemId: item.qrOrderItemId, qty: 4 })) };
   await query("UPDATE promotions SET buy_quantity=0 WHERE promotion_id=? AND menu_id=?", [rule.id, menuId]);
-  await approve(failing, 503);
+  await call(api, { cookie: hos, method: "PATCH", body: { qrOrderId: failing, action: "ACCEPT", edit: failingEdit }, status: 503 });
   assert.equal((await first("SELECT status FROM qr_orders WHERE qr_order_id=?", [failing])).status, "PENDING");
   assert.equal((await first("SELECT COUNT(*) AS n FROM orders WHERE session_id=?", [rollback.sessionId])).n, 0);
   assert.equal((await events(rollback.sessionId)).length, 0);
+  const peopleAfterFailure = await first("SELECT person_count,baby_count,people_count_source FROM table_sessions WHERE session_id=?", [rollback.sessionId]);
+  assert.deepEqual([peopleAfterFailure.person_count, peopleAfterFailure.baby_count, peopleAfterFailure.people_count_source],
+    [0, 0, "UNSET"]);
   await query("UPDATE promotions SET buy_quantity=2 WHERE promotion_id=? AND menu_id=?", [rule.id, menuId]);
-  await approve(failing);
+  const retriedApproval = await call(api, { cookie: hos, method: "PATCH", body: { qrOrderId: failing, action: "ACCEPT", edit: failingEdit } });
+  assert.equal(Number((await first("SELECT total_amount FROM orders WHERE order_id=?", [retriedApproval.data.acceptedOrderId])).total_amount), 4800);
+  const peopleAfterRetry = await first("SELECT person_count,baby_count,people_count_source FROM table_sessions WHERE session_id=?", [rollback.sessionId]);
+  assert.deepEqual([peopleAfterRetry.person_count, peopleAfterRetry.baby_count, peopleAfterRetry.people_count_source],
+    [2, 0, "STAFF"]);
   assert.equal((await summary(rollback.sessionId)).discount, 1200);
   const oldSession = rollback.sessionId;
   // Close only this synthetic visit; payment and completion routes are outside the promotion integration.
@@ -1101,11 +1309,15 @@ try {
       }
       await query("DELETE FROM qr_table_order_claims WHERE table_id=?", [table.id]);
       await query("DELETE FROM qr_order_auth_attempts WHERE table_id=?", [table.id]);
+      await query(`DELETE qo FROM qr_order_item_options qo JOIN qr_order_items qi USING (qr_order_item_id)
+        JOIN qr_orders q USING (qr_order_id) JOIN qr_sessions s USING (qr_session_id) WHERE s.table_id=?`, [table.id]);
       await query("DELETE i FROM qr_order_items i JOIN qr_orders q USING (qr_order_id) JOIN qr_sessions s USING (qr_session_id) WHERE s.table_id=?", [table.id]);
       await query("DELETE q FROM qr_orders q JOIN qr_sessions s USING (qr_session_id) WHERE s.table_id=?", [table.id]);
       await query("DELETE FROM qr_sessions WHERE table_id=?", [table.id]);
       await query("DELETE e FROM promotion_events e JOIN table_sessions s USING (session_id) WHERE s.table_id=?", [table.id]);
       await query("DELETE c FROM order_item_cancellations c JOIN order_items i USING (order_item_id) JOIN orders o USING (order_id) JOIN table_sessions s USING (session_id) WHERE s.table_id=?", [table.id]);
+      await query(`DELETE oo FROM order_item_options oo JOIN order_items i USING (order_item_id)
+        JOIN orders o USING (order_id) JOIN table_sessions s USING (session_id) WHERE s.table_id=?`, [table.id]);
       await query("DELETE i FROM order_items i JOIN orders o USING (order_id) JOIN table_sessions s USING (session_id) WHERE s.table_id=?", [table.id]);
       await query("DELETE o FROM orders o JOIN table_sessions s USING (session_id) WHERE s.table_id=?", [table.id]);
       await query("DELETE d FROM table_session_discounts d JOIN table_sessions s USING (session_id) WHERE s.table_id=?", [table.id]);
@@ -1121,6 +1333,10 @@ try {
       await query("DELETE v FROM promotion_versions v JOIN promotions p USING (promotion_id) WHERE p.menu_id=?", [id]);
       await query("DELETE FROM promotions WHERE menu_id=?", [id]);
       await query("DELETE FROM menus WHERE menu_id=? AND LEFT(menu_code,?)=?", [id, tag.length, tag]);
+    }
+    for (const id of qrEditModifierGroupIds) {
+      await query("DELETE FROM modifier_options WHERE modifier_group_id=?", [id]);
+      await query("DELETE FROM modifier_groups WHERE modifier_group_id=?", [id]);
     }
     for (const id of customers) await query("DELETE FROM customers WHERE customer_id=?", [id]);
     for (const id of staffSessions) await query("DELETE FROM staff_sessions WHERE staff_session_id=?", [id]);

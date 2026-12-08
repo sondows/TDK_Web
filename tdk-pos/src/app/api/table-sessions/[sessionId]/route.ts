@@ -81,7 +81,7 @@ export async function PUT(request: Request, { params }: { params: Promise<{ sess
       return Response.json({ success: false, message: "성인과 아동 인원은 0~99명의 정수로 입력해 주세요." }, { status: 400 });
     }
 
-    const updated = await db.update(tableSessions).set({ personCount, babyCount }).where(and(eq(tableSessions.sessionId, sessionId), eq(tableSessions.status, "OPEN")));
+    const updated = await db.update(tableSessions).set({ personCount, babyCount, peopleCountSource: "STAFF" }).where(and(eq(tableSessions.sessionId, sessionId), eq(tableSessions.status, "OPEN")));
     if (updated[0].affectedRows !== 1) return Response.json({ success: false, message: "사용 중인 테이블 세션을 찾을 수 없습니다." }, { status: 404 });
     return Response.json({ success: true, personCount, babyCount });
   } catch {

@@ -507,6 +507,9 @@ export const tableSessions = mysqlTable("table_sessions", {
 
   babyCount: int("baby_count").notNull().default(0),
 
+  // NULL means the provenance of a legacy visit is unknown.
+  peopleCountSource: mysqlEnum("people_count_source", ["UNSET", "STAFF", "QR"]),
+
   status: mysqlEnum("status", [
     "OPEN",
     "CLOSED",
@@ -611,6 +614,9 @@ export const menus = mysqlTable("menus", {
   }),
   isActive: tinyint("is_active").notNull().default(1),
   isQrVisible: tinyint("is_qr_visible").notNull().default(1),
+  qrTitleLabelEnabled: tinyint("qr_title_label_enabled").notNull().default(0),
+  qrTitleLabel: varchar("qr_title_label", { length: 30 }).notNull().default(""),
+  qrTitleLabelColor: varchar("qr_title_label_color", { length: 7 }).notNull().default("#D32F2F"),
   sortOrder: int("sort_order").notNull().default(0),
   kdsKind: mysqlEnum("kds_kind", ["NONE", "POT", "ADDON", "SOLO"]).notNull().default("NONE"),
   kdsGroupKey: varchar("kds_group_key", { length: 60 }),
@@ -754,6 +760,8 @@ export const qrOrders = mysqlTable("qr_orders", {
   qrSessionId: bigint("qr_session_id", { mode: "number", unsigned: true }).notNull().references(() => qrSessions.qrSessionId),
   clientRequestId: varchar("client_request_id", { length: 36 }),
   status: mysqlEnum("status", ["PENDING", "ACCEPTED", "REJECTED", "CANCELLED"]).notNull().default("PENDING"),
+  visitorAdultCount: int("visitor_adult_count", { unsigned: true }),
+  visitorChildCount: int("visitor_child_count", { unsigned: true }),
   subtotalAmount: decimal("subtotal_amount", { precision: 14, scale: 2 }).notNull().default("0.00"),
   discountAmount: decimal("discount_amount", { precision: 14, scale: 2 }).notNull().default("0.00"),
   totalAmount: decimal("total_amount", { precision: 14, scale: 2 }).notNull().default("0.00"),

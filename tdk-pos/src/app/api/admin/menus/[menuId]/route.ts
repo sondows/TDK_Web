@@ -8,10 +8,11 @@ import { generateMenuImages, removeStoredMenuImages } from "@/lib/menu-image-sto
 import { parseMenuComponentInputs, type MenuComponentInput } from "@/lib/menu-components";
 import { parseMenuChoiceConfig, saveMenuChoiceConfig, type MenuChoiceConfig } from "@/lib/menu-choice-options";
 import { parseKdsMenuConfig, type KdsMenuConfig } from "@/lib/kds-menu-config";
+import { parseQrMenuTitleLabelPatch, QR_MENU_TITLE_COLORS, QR_MENU_TITLE_DEFAULT_COLOR, type QrMenuTitleLabel } from "@/lib/qr-menu-title-label";
 
 export const runtime = "nodejs";
 
-type UpdateValues = { name: string; price: number; categoryId: number; isActive: boolean; isQrVisible?: boolean; image: File | null; removeImage: boolean; components: MenuComponentInput[]; optionConfig?: MenuChoiceConfig; kdsConfig?: KdsMenuConfig; kdsGroupKeyProvided: boolean };
+type UpdateValues = { qrTitleLabel?: Partial<QrMenuTitleLabel>; name: string; price: number; categoryId: number; isActive: boolean; isQrVisible?: boolean; image: File | null; removeImage: boolean; components: MenuComponentInput[]; optionConfig?: MenuChoiceConfig; kdsConfig?: KdsMenuConfig; kdsGroupKeyProvided: boolean };
 
 async function requireOwner() {
   const actor = await getMenuManager();
@@ -19,6 +20,16 @@ async function requireOwner() {
   if (!canManageMenu(actor.role)) return { error: Response.json({ success: false, message: "메뉴 관리 권한이 없습니다." }, { status: 403 }) };
   const staff = actor.staff;
   return { staff };
+}
+
+export async function GET(_request: Request, { params }: { params: Promise<{ menuId: string }> }) {
+  const auth = await requireOwner(); if (auth.error) return auth.error;
+  const menuId = Number((await params).menuId);
+  if (!Number.isSafeInteger(menuId) || menuId <= 0) return Response.json({ success: false }, { status: 400 });
+  const [row] = await db.select({ enabled: menus.qrTitleLabelEnabled, text: menus.qrTitleLabel, color: menus.qrTitleLabelColor }).from(menus).where(eq(menus.menuId, menuId)).limit(1);
+  if (!row) return Response.json({ success: false }, { status: 404 });
+  return Response.json({ success: true, qrTitleLabel: { enabled: Boolean(row.enabled), text: row.text,
+    color: QR_MENU_TITLE_COLORS.some(color => color.value === row.color) ? row.color : QR_MENU_TITLE_DEFAULT_COLOR } }, { headers: { "Cache-Control": "no-store" } });
 }
 
 function parseBoolean(value: unknown) {
@@ -31,6 +42,10 @@ function parseBoolean(value: unknown) {
 async function parseUpdateValues(request: Request): Promise<UpdateValues | null> {
   if (request.headers.get("content-type")?.includes("multipart/form-data")) {
     const form = await request.formData();
+    let qrTitleLabel: Partial<QrMenuTitleLabel> | undefined;
+    if (form.has("qrTitleLabel")) {
+      try { const parsed = parseQrMenuTitleLabelPatch(JSON.parse(String(form.get("qrTitleLabel")))); if (!parsed) return null; qrTitleLabel = parsed; } catch { return null; }
+    }
     const rawImage = form.get("image");
     const isActive = parseBoolean(form.get("isActive"));
     const isQrVisible = form.has("isQrVisible") ? parseBoolean(form.get("isQrVisible")) : undefined;
@@ -49,9 +64,11 @@ async function parseUpdateValues(request: Request): Promise<UpdateValues | null>
     const price = Number(form.get("price"));
     const categoryId = Number(form.get("categoryId"));
     if (!name || name.length > 150 || !Number.isFinite(price) || Math.abs(price) > 999999999999.99 || !Number.isInteger(categoryId) || isActive === null || (form.has("isQrVisible") && isQrVisible === null) || removeImage === null || !components || (rawImage !== null && !(rawImage instanceof File))) return null;
-    return { name, price, categoryId, isActive, isQrVisible: isQrVisible ?? undefined, image: rawImage instanceof File && rawImage.size > 0 ? rawImage : null, removeImage, components, optionConfig, kdsConfig: kdsConfig ?? undefined, kdsGroupKeyProvided: form.has("kdsGroupKey") };
+    return { qrTitleLabel, name, price, categoryId, isActive, isQrVisible: isQrVisible ?? undefined, image: rawImage instanceof File && rawImage.size > 0 ? rawImage : null, removeImage, components, optionConfig, kdsConfig: kdsConfig ?? undefined, kdsGroupKeyProvided: form.has("kdsGroupKey") };
   }
-  const body = await request.json() as { name?: unknown; price?: unknown; categoryId?: unknown; isActive?: unknown; isQrVisible?: unknown; components?: unknown; optionConfig?: unknown; kdsKind?: unknown; kdsGroupKey?: unknown; kdsCompletionTimer?: unknown; kdsPostCookTimer?: unknown; kdsSimpleCook?: unknown; kdsVisible?: unknown };
+  const body = await request.json() as { qrTitleLabel?: unknown; name?: unknown; price?: unknown; categoryId?: unknown; isActive?: unknown; isQrVisible?: unknown; components?: unknown; optionConfig?: unknown; kdsKind?: unknown; kdsGroupKey?: unknown; kdsCompletionTimer?: unknown; kdsPostCookTimer?: unknown; kdsSimpleCook?: unknown; kdsVisible?: unknown };
+  const qrTitleLabel = parseQrMenuTitleLabelPatch(body.qrTitleLabel);
+  if (qrTitleLabel === null) return null;
   const optionConfig = body.optionConfig === undefined ? undefined : parseMenuChoiceConfig(body.optionConfig);
   if (body.optionConfig !== undefined && !optionConfig) return null;
   const kdsConfig = body.kdsKind === undefined ? undefined : parseKdsMenuConfig(body.kdsKind, body.kdsGroupKey, body.kdsCompletionTimer, body.kdsVisible ?? true, body.kdsPostCookTimer ?? false, body.kdsSimpleCook ?? false);
@@ -63,7 +80,7 @@ async function parseUpdateValues(request: Request): Promise<UpdateValues | null>
   const categoryId = Number(body.categoryId);
   const components = parseMenuComponentInputs(body.components);
   if (!name || name.length > 150 || !Number.isFinite(price) || Math.abs(price) > 999999999999.99 || !Number.isInteger(categoryId) || isActive === null || (body.isQrVisible !== undefined && isQrVisible === null) || !components) return null;
-  return { name, price, categoryId, isActive, isQrVisible: isQrVisible ?? undefined, image: null, removeImage: false, components, optionConfig: optionConfig ?? undefined, kdsConfig: kdsConfig ?? undefined, kdsGroupKeyProvided: Object.hasOwn(body, "kdsGroupKey") };
+  return { qrTitleLabel, name, price, categoryId, isActive, isQrVisible: isQrVisible ?? undefined, image: null, removeImage: false, components, optionConfig: optionConfig ?? undefined, kdsConfig: kdsConfig ?? undefined, kdsGroupKeyProvided: Object.hasOwn(body, "kdsGroupKey") };
 }
 
 export async function PATCH(request: Request, { params }: { params: Promise<{ menuId: string }> }) {
@@ -93,7 +110,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ me
     }
 
     const result = await db.transaction(async tx => {
-      const [existing] = await tx.select({ menuId: menus.menuId, menuCode: menus.menuCode, categoryId: menus.categoryId, sortOrder: menus.sortOrder, kdsKind: menus.kdsKind, kdsGroupKey: menus.kdsGroupKey, kdsCompletionTimer: menus.kdsCompletionTimer, kdsPostCookTimer: menus.kdsPostCookTimer, kdsSimpleCook: menus.kdsSimpleCook, kdsVisible: menus.kdsVisible }).from(menus).where(eq(menus.menuId, menuId)).limit(1);
+      const [existing] = await tx.select({ menuId: menus.menuId, menuCode: menus.menuCode, categoryId: menus.categoryId, isQrVisible: menus.isQrVisible, sortOrder: menus.sortOrder, kdsKind: menus.kdsKind, kdsGroupKey: menus.kdsGroupKey, kdsCompletionTimer: menus.kdsCompletionTimer, kdsPostCookTimer: menus.kdsPostCookTimer, kdsSimpleCook: menus.kdsSimpleCook, kdsVisible: menus.kdsVisible }).from(menus).where(eq(menus.menuId, menuId)).limit(1);
       if (!existing) return { status: "missing" as const };
       const [menuCategory] = await tx.select({ categoryId: menuCategories.categoryId, name: menuCategories.posName, sortOrder: menuCategories.sortOrder, isActive: menuCategories.isActive }).from(menuCategories).where(eq(menuCategories.categoryId, values.categoryId)).for("update");
       if (!menuCategory || !menuCategory.isActive) return { status: "invalidCategory" as const };
@@ -108,7 +125,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ me
       const validComponents = componentIds.length ? await tx.select({ menuId: menus.menuId }).from(menus).where(and(inArray(menus.menuId, componentIds), eq(menus.isActive, 1))) : [];
       if (validComponents.length !== componentIds.length) return { status: "invalidItem" as const };
       const savedKdsGroupKey = values.kdsConfig && values.kdsGroupKeyProvided && values.kdsConfig.kdsKind !== "NONE" ? values.kdsConfig.kdsGroupKey : existing.kdsGroupKey;
-      await tx.update(menus).set({ posName: values.name, price: values.price.toFixed(2), categoryId: values.categoryId, isActive, ...(values.isQrVisible !== undefined ? { isQrVisible: values.isQrVisible ? 1 : 0 } : {}), sortOrder, updatedAt: new Date(), ...(values.kdsConfig ? { kdsKind: values.kdsConfig.kdsKind, kdsGroupKey: savedKdsGroupKey, kdsCompletionTimer: values.kdsConfig.kdsCompletionTimer ? 1 : 0, kdsPostCookTimer: values.kdsConfig.kdsPostCookTimer ? 1 : 0, kdsSimpleCook: values.kdsConfig.kdsSimpleCook ? 1 : 0, kdsVisible: values.kdsConfig.kdsVisible ? 1 : 0 } : {}) }).where(eq(menus.menuId, menuId));
+      await tx.update(menus).set({ posName: values.name, price: values.price.toFixed(2), categoryId: values.categoryId, isActive, ...(values.qrTitleLabel?.enabled !== undefined ? { qrTitleLabelEnabled: Number(values.qrTitleLabel.enabled) } : {}), ...(values.qrTitleLabel?.text !== undefined ? { qrTitleLabel: values.qrTitleLabel.text } : {}), ...(values.qrTitleLabel?.color !== undefined ? { qrTitleLabelColor: values.qrTitleLabel.color } : {}), ...(values.isQrVisible !== undefined ? { isQrVisible: values.isQrVisible ? 1 : 0 } : {}), sortOrder, updatedAt: new Date(), ...(values.kdsConfig ? { kdsKind: values.kdsConfig.kdsKind, kdsGroupKey: savedKdsGroupKey, kdsCompletionTimer: values.kdsConfig.kdsCompletionTimer ? 1 : 0, kdsPostCookTimer: values.kdsConfig.kdsPostCookTimer ? 1 : 0, kdsSimpleCook: values.kdsConfig.kdsSimpleCook ? 1 : 0, kdsVisible: values.kdsConfig.kdsVisible ? 1 : 0 } : {}) }).where(eq(menus.menuId, menuId));
       const existingComponents = await tx.select({ menuComponentId: menuComponents.menuComponentId, componentMenuId: menuComponents.componentMenuId })
         .from(menuComponents).where(eq(menuComponents.parentMenuId, menuId)).for("update");
       const requestedComponentIds = new Set(values.components.map(component => component.componentMenuId));
@@ -133,7 +150,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ me
       if (generatedImages) await tx.insert(menuImages).values(generatedImages.map(image => ({ menuId, imageType: image.imageType, imageUrl: image.imageUrl, sortOrder: 0, isActive: 1 })));
       const posImageUrl = generatedImages?.find(image => image.imageType === "POS")?.imageUrl ?? (values.removeImage ? null : (await tx.select({ imageUrl: menuImages.imageUrl }).from(menuImages).where(and(eq(menuImages.menuId, menuId), eq(menuImages.imageType, "POS"), eq(menuImages.isActive, 1))).limit(1))[0]?.imageUrl ?? null);
       const linkedComponents = values.components.length ? await tx.select({ menuComponentId: menuComponents.menuComponentId, componentMenuId: menus.menuId, itemName: menus.posName, price: menus.price, qtyPerUnit: menuComponents.qtyPerUnit, printOnKitchen: menuComponents.printOnKitchen, printOnReceipt: menuComponents.printOnReceipt, sortOrder: menuComponents.sortOrder }).from(menuComponents).innerJoin(menus, eq(menus.menuId, menuComponents.componentMenuId)).where(eq(menuComponents.parentMenuId, menuId)) : [];
-      return { status: "ok" as const, oldImageUrls: oldImageRows.map(row => row.imageUrl), menu: { menuId, menuCode: existing.menuCode, name: values.name, price: values.price.toFixed(2), categoryId: values.categoryId, categoryName: menuCategory.name, categorySortOrder: menuCategory.sortOrder, isActive, sortOrder, imageUrl: posImageUrl, components: linkedComponents, optionConfig: values.optionConfig, kdsKind: values.kdsConfig?.kdsKind ?? existing.kdsKind, kdsGroupKey: savedKdsGroupKey, kdsCompletionTimer: values.kdsConfig ? Number(values.kdsConfig.kdsCompletionTimer) : existing.kdsCompletionTimer, kdsPostCookTimer: values.kdsConfig ? Number(values.kdsConfig.kdsPostCookTimer) : existing.kdsPostCookTimer, kdsSimpleCook: values.kdsConfig ? Number(values.kdsConfig.kdsSimpleCook) : existing.kdsSimpleCook, kdsVisible: values.kdsConfig ? Number(values.kdsConfig.kdsVisible) : existing.kdsVisible } };
+      return { status: "ok" as const, oldImageUrls: oldImageRows.map(row => row.imageUrl), menu: { menuId, menuCode: existing.menuCode, name: values.name, price: values.price.toFixed(2), categoryId: values.categoryId, categoryName: menuCategory.name, categorySortOrder: menuCategory.sortOrder, isActive, isQrVisible: values.isQrVisible === undefined ? existing.isQrVisible : Number(values.isQrVisible), sortOrder, imageUrl: posImageUrl, components: linkedComponents, optionConfig: values.optionConfig, kdsKind: values.kdsConfig?.kdsKind ?? existing.kdsKind, kdsGroupKey: savedKdsGroupKey, kdsCompletionTimer: values.kdsConfig ? Number(values.kdsConfig.kdsCompletionTimer) : existing.kdsCompletionTimer, kdsPostCookTimer: values.kdsConfig ? Number(values.kdsConfig.kdsPostCookTimer) : existing.kdsPostCookTimer, kdsSimpleCook: values.kdsConfig ? Number(values.kdsConfig.kdsSimpleCook) : existing.kdsSimpleCook, kdsVisible: values.kdsConfig ? Number(values.kdsConfig.kdsVisible) : existing.kdsVisible } };
     });
 
     if (result.status === "missing") return Response.json({ success: false, message: "메뉴를 찾을 수 없습니다." }, { status: 404 });
@@ -147,7 +164,9 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ me
       throw new Error("구성 메뉴가 DB에 정상 저장되지 않았습니다. 다시 시도해 주세요.");
     }
     if (result.oldImageUrls.length) await removeStoredMenuImages(menuId, result.oldImageUrls);
-    return Response.json({ success: true, menu: result.menu });
+    const [label] = await db.select({ enabled: menus.qrTitleLabelEnabled, text: menus.qrTitleLabel, color: menus.qrTitleLabelColor }).from(menus).where(eq(menus.menuId, menuId)).limit(1);
+    return Response.json({ success: true, menu: { ...result.menu, qrTitleLabel: { enabled: Boolean(label.enabled), text: label.text,
+      color: QR_MENU_TITLE_COLORS.some(color => color.value === label.color) ? label.color : QR_MENU_TITLE_DEFAULT_COLOR } } });
   } catch (error) {
     console.error("menu component update failed", error);
     if (generatedImages && menuId) await removeStoredMenuImages(menuId, generatedImages.map(image => image.imageUrl));

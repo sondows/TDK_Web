@@ -89,17 +89,23 @@ try {
   if (@(Invoke-Git @('diff', '--cached', '--name-only', '--')).Count) { throw 'The real Git index already contains staged files. Preserve and review that staging before automatic release preparation.' }
   $scopeStatus = @(Invoke-Git @('status', '--porcelain=v1', '--untracked-files=all', '--', 'deploy.bat', 'tdk-pos', $excludeLocalHttps))
   Write-Output "TDKON changed paths: $($scopeStatus.Count). Other projects are excluded."
+  # Status can report a stat-only modification whose normalized contents are
+  # identical to HEAD. Compare the prospective commit with content changes.
+  $trackedPaths = @(Invoke-Git @('diff', '--name-only', '--no-renames', $originalHead, '--', 'deploy.bat', 'tdk-pos', $excludeLocalHttps))
+  $untrackedPaths = @(Invoke-Git @('ls-files', '--others', '--exclude-standard', '--', 'deploy.bat', 'tdk-pos', $excludeLocalHttps))
+  $contentPaths = @($trackedPaths + $untrackedPaths | Sort-Object -Unique)
 
   # Inspect the full prospective commit without changing the real index.
   $env:GIT_INDEX_FILE = $previewIndex
   Invoke-Git @('read-tree', $originalHead) | Out-Null
   Invoke-ScopedAdd
-  $previewPaths = @(Invoke-Git @('diff', '--cached', '--name-only', $originalHead, '--'))
+  $previewPaths = @(Invoke-Git @('diff', '--cached', '--name-only', '--no-renames', $originalHead, '--'))
   Assert-ScopedPaths $previewPaths
   Invoke-Git @('diff', '--cached', '--check', $originalHead, '--') | Out-Null
   if ($null -eq $savedIndex) { Remove-Item Env:GIT_INDEX_FILE -ErrorAction SilentlyContinue }
   else { $env:GIT_INDEX_FILE = $savedIndex }
-  if ($previewPaths.Count -ne $scopeStatus.Count) { throw 'Staged preview differs from the TDKON status list. No release commit was made.' }
+  $sortedPreviewPaths = @($previewPaths | Sort-Object -Unique)
+  if (($sortedPreviewPaths -join "`n") -cne ($contentPaths -join "`n")) { throw 'Staged preview differs from the TDKON content changes. No release commit was made.' }
   Write-Output "Release file list ($($previewPaths.Count)):"
   $previewPaths | ForEach-Object { Write-Output "  $_" }
 
@@ -116,7 +122,7 @@ try {
   if ($previewPaths.Count) {
     Write-Output 'Staging only reviewed TDKON paths...'
     Invoke-ScopedAdd
-    $actualPaths = @(Invoke-Git @('diff', '--cached', '--name-only', $originalHead, '--'))
+    $actualPaths = @(Invoke-Git @('diff', '--cached', '--name-only', '--no-renames', $originalHead, '--'))
     Assert-ScopedPaths $actualPaths
     if (($actualPaths -join "`n") -cne ($previewPaths -join "`n")) { throw 'Real staging differs from the reviewed preview. Staged files were preserved for inspection; no commit was made.' }
     Invoke-Git @('diff', '--cached', '--check', $originalHead, '--') | Out-Null

@@ -12,7 +12,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ ses
   }
   const sessionId = Number((await params).sessionId);
   const body = await request.json().catch(() => null) as {
-    action?: unknown; tasks?: unknown; requestId?: unknown; requestedAtMs?: unknown; immediate?: unknown; selectedPotTasks?: unknown; potStatusCompletion?: unknown; postCookTimerMinutes?: unknown;
+    action?: unknown; tasks?: unknown; requestId?: unknown; requestedAtMs?: unknown; immediate?: unknown; selectedPotTasks?: unknown; potStatusCompletion?: unknown; postCookTimerMinutes?: unknown; tableGesture?: unknown;
   } | null;
   const action = String(body?.action ?? "REQUEST");
   const validTask = (task: unknown): task is ExpectedTask => {
@@ -54,7 +54,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ ses
       return Response.json({ success: true, ...result, serverNowMs: Date.now() }, { headers: { "Cache-Control": "no-store" } });
     }
     const result = action === "CANCEL"
-      ? await cancelKdsTableCompletion(sessionId, body.requestId as string, body.requestedAtMs as number)
+      ? await cancelKdsTableCompletion(sessionId, body.requestId as string, body.requestedAtMs as number, body.tableGesture === true)
       : await finalizeKdsTableCompletion(sessionId, body.requestId as string, body.requestedAtMs as number, body.immediate === true);
     return Response.json({ success: true, ...result }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {

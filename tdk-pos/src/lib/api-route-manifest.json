@@ -665,6 +665,12 @@
                     ]
     },
     {
+        "path":  "/api/kitchen/cooking-settings",
+        "methods":  [
+                        "PATCH"
+                    ]
+    },
+    {
         "path":  "/api/kitchen/tables/:sessionId/complete",
         "methods":  [
                         "POST"
