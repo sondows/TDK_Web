@@ -20,6 +20,16 @@ export function qrOrderPeopleLabel(adultCount: number | null, babyCount: number 
   return `성인 ${adultCount} · 아동 ${babyCount}`;
 }
 
+export function qrPendingOrderTotals(orders: Array<{ tableId: number; totalAmount: string | number }>) {
+  const totals = new Map<number, number>();
+  for (const order of orders) {
+    const amount = Number(order.totalAmount);
+    if (!Number.isFinite(amount) || amount < 0) continue;
+    totals.set(order.tableId, (totals.get(order.tableId) ?? 0) + amount);
+  }
+  return totals;
+}
+
 export function qrOrderPeople(confirmed: { adult: number; child: number; source: string | null } | null,
   pending: { adult: number | null; child: number | null }) {
   if (confirmed && (confirmed.source === "STAFF" || confirmed.source === "QR" ||

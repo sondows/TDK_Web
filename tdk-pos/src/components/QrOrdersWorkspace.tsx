@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { qrOrderIssuedTimeLabel, qrOrderPeopleLabel, sortQrOrderTables, type QrOrderTableListItem } from "@/lib/qr-orders-list-model";
+import { qrOrderIssuedTimeLabel, qrOrderPeopleLabel, qrPendingOrderTotals, sortQrOrderTables, type QrOrderTableListItem } from "@/lib/qr-orders-list-model";
 import { qrOrderRoundNumber, sortQrOrdersNewestFirst } from "@/lib/qr-order-history-model";
 import { qrOrderApprovalTarget } from "@/lib/qr-order-approval-navigation";
 import { parseJsonResponse } from "@/lib/api-response";
@@ -43,6 +43,7 @@ export default function QrOrdersWorkspace({ tables, onChanged, selectionRequest 
   const selectedTableIssuedAt = selectedTable?.issuedAt ?? null;
   const [historyState, setHistoryState] = useState<OrderHistoryState | null>(null);
   const [historyRefreshVersion, setHistoryRefreshVersion] = useState(0);
+  const [pendingOrderTotals, setPendingOrderTotals] = useState<Map<number, number> | null>(null);
   const [busyOrderId, setBusyOrderId] = useState<number | null>(null);
   const busyOrderIdRef = useRef<number | null>(null);
   const [rejectPromptId, setRejectPromptId] = useState<number | null>(null);
@@ -74,6 +75,29 @@ export default function QrOrdersWorkspace({ tables, onChanged, selectionRequest 
   }, [busyOrderId, onBlockingUiChange, rejectPromptId, tokenCancelBusy, tokenCancelOpen]);
 
   useEffect(() => () => onBlockingUiChange?.(false), [onBlockingUiChange]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let inFlight = false;
+    const load = async () => {
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        const response = await fetch("/api/pos/qr-table-orders", { cache: "no-store", signal: controller.signal });
+        const result = await parseJsonResponse<{ success?: boolean; orders?: Array<{ tableId: number; totalAmount: string }> }>(
+          response, "/api/pos/qr-table-orders", "QR pending orders", "GET");
+        if (!response.ok || !result.success || !Array.isArray(result.orders)) throw new Error("QR 주문금액 조회 실패");
+        if (!controller.signal.aborted) setPendingOrderTotals(qrPendingOrderTotals(result.orders));
+      } catch {
+        if (!controller.signal.aborted) setPendingOrderTotals(null);
+      } finally {
+        inFlight = false;
+      }
+    };
+    void load();
+    const timer = window.setInterval(() => void load(), 3000);
+    return () => { window.clearInterval(timer); controller.abort(); };
+  }, [historyRefreshVersion]);
 
   useEffect(() => {
     if (selectedTableId === null || selectedTableIssuedAt === null) return;
@@ -181,12 +205,12 @@ export default function QrOrdersWorkspace({ tables, onChanged, selectionRequest 
         {sortedTables.map(table => <button aria-pressed={selectedTable?.tableId === table.tableId}
           className={`min-h-[66px] rounded-lg border px-3 py-2 text-left transition-colors ${selectedTable?.tableId === table.tableId ? "border-blue-500 bg-blue-50 ring-1 ring-blue-300" : "border-slate-200 bg-white hover:border-blue-300"}`}
           key={table.tableId} onClick={() => { setSelection({ tableId: table.tableId, issuedAt: table.issuedAt }); onSelectionChanged?.(); setDecisionError(""); setTokenNotice(null); }} type="button">
-          <span className="flex min-w-0 items-center justify-between gap-2 text-sm font-extrabold text-slate-800">
-            <span className="truncate">{table.tableNo} T</span><time className="shrink-0 tabular-nums text-xs font-semibold text-slate-500" dateTime={table.issuedAt}>{qrOrderIssuedTimeLabel(table.issuedAt)}</time>
+          <span className="flex min-w-0 items-center justify-between gap-1 text-sm font-extrabold text-slate-800">
+            <span className="flex min-w-0 items-baseline gap-1"><span className="truncate">{table.tableNo} T</span><time className="shrink-0 tabular-nums text-xs font-semibold text-slate-500" dateTime={table.issuedAt}>({qrOrderIssuedTimeLabel(table.issuedAt)})</time></span>
+            <span className="shrink-0 whitespace-nowrap text-right tabular-nums"><strong>{table.hasPendingQrOrder && (pendingOrderTotals === null || !pendingOrderTotals.has(table.tableId)) ? "…" : new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 0 }).format(table.hasPendingQrOrder ? pendingOrderTotals?.get(table.tableId) ?? 0 : 0)}</strong><span className="text-xs font-semibold">({table.adultCount == null || table.babyCount == null ? "미입력" : `${table.adultCount + table.babyCount}명`})</span></span>
           </span>
           <span className="mt-1 flex min-w-0 items-center justify-between gap-2 text-xs font-bold">
             <span className={`shrink-0 ${table.hasPendingQrOrder ? "text-red-600" : "text-[#1769D2]"}`}>{table.hasPendingQrOrder ? "QR 주문대기" : "토큰발급"}</span>
-            <span className="truncate text-right font-medium text-slate-600">{qrOrderPeopleLabel(table.adultCount, table.babyCount)}</span>
           </span>
         </button>)}
       </div> : <p className="grid min-h-24 place-items-center text-center text-sm text-slate-500">유효한 QR 토큰이 없습니다.</p>}

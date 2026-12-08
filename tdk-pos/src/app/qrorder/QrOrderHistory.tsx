@@ -495,9 +495,10 @@ export default function QrOrderHistory({ titleData, notices = [] }: { titleData:
           </div>
           {request.note && request.status === "REJECTED" && <p className="mt-1 text-xs text-red-600">{request.note}</p>}
           <ul className="mt-1 divide-y divide-slate-100">{ownRequestItems.filter(item => Number(item.qrOrderId) === Number(request.qrOrderId)).map(item =>
-            <li className="flex items-start justify-between gap-2 py-1 text-sm" key={item.qrOrderItemId}>
-              <span className="min-w-0 break-words">{item.itemName}{item.options.length > 0 && <small className="ml-1 text-slate-500">{item.options.map(option => option.optionName).join(" · ")}</small>} × {item.qty}</span>
-              <span className="shrink-0 tabular-nums">{won(item.totalAmount)}</span>
+            <li className="grid grid-cols-[minmax(0,1fr)_3rem_5.5rem] items-center gap-x-2 py-1 text-sm" key={item.qrOrderItemId}>
+              <span className="min-w-0 break-words">{item.itemName}{item.options.length > 0 && <small className="block break-words text-slate-500">{item.options.map(option => option.optionName).join(" · ")}</small>}</span>
+              <span className="whitespace-nowrap text-center font-semibold tabular-nums">× {item.qty}</span>
+              <span className="whitespace-nowrap text-right tabular-nums">{won(item.totalAmount)}</span>
             </li>)}</ul>
           <p className="text-right text-sm font-semibold tabular-nums">{won(request.totalAmount)}</p>
         </article>)}
@@ -510,13 +511,13 @@ export default function QrOrderHistory({ titleData, notices = [] }: { titleData:
             : <span className="shrink-0 whitespace-nowrap text-sm text-slate-500">인원 확인 불가</span>}
         </div>
         {visibleAggregateItems.length > 0 ? <ul className="divide-y divide-slate-200">{visibleAggregateItems.map(item => <li className="py-2" key={item.menuId}>
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1 gap-y-0.5">
+          <div className="grid grid-cols-[minmax(0,1fr)_3rem_5.5rem] items-center gap-x-2">
+            <div className="flex min-w-0 flex-col">
               <span className="min-w-0 break-words font-medium">{item.itemName}</span>
               {item.optionLabel && <span className="min-w-0 break-words text-xs text-slate-500">{item.optionLabel}</span>}
-              <span className="shrink-0 tabular-nums">× {item.qty}</span>
             </div>
-            <strong className="shrink-0 tabular-nums">{won(item.totalAmount)}</strong>
+            <span className="whitespace-nowrap text-center font-semibold tabular-nums">× {item.qty}</span>
+            <strong className="whitespace-nowrap text-right tabular-nums">{won(item.totalAmount)}</strong>
           </div>
         </li>)}</ul> : <p className="py-3 text-center text-sm text-slate-500">표시할 확정 주문 메뉴가 없습니다.</p>}
         {confirmedSummary && <>
@@ -542,14 +543,14 @@ export default function QrOrderHistory({ titleData, notices = [] }: { titleData:
               postCookTimerEligible: item.postCookTimerEligible, postCookTimerMinutes: item.postCookTimerMinutes,
               postCookTimerStartedAtMs: item.postCookTimerStartedAtMs }, serverNow);
             return <li className="py-2" key={item.orderItemId}>
-              <div className="flex items-center justify-between gap-3">
-                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1 gap-y-0.5">
+              <div className="grid grid-cols-[minmax(0,1fr)_3rem_5.5rem] items-center gap-x-2">
+                <div className="flex min-w-0 flex-col">
                   <span className={`min-w-0 break-words font-medium ${item.effectiveQty <= 0 ? "text-slate-400 line-through" : ""}`}>{item.itemName}</span>
                   {item.options.length > 0 && <span className="min-w-0 break-words text-xs text-slate-500">{item.options.map(option => `${option.optionName}${option.qty > 1 ? ` ×${option.qty}` : ""}`).join(" · ")}</span>}
-                  {item.effectiveQty > 0 ? <span className="shrink-0 tabular-nums">× {item.effectiveQty}</span>
-                    : <span className="shrink-0 text-xs text-slate-400">취소</span>}
                 </div>
-                <strong className={`shrink-0 tabular-nums ${item.effectiveQty <= 0 ? "text-slate-400" : ""}`}>{won(item.effectiveTotalAmount)}</strong>
+                {item.effectiveQty > 0 ? <span className="whitespace-nowrap text-center font-semibold tabular-nums">× {item.effectiveQty}</span>
+                  : <span className="text-center text-xs text-slate-400">취소</span>}
+                <strong className={`whitespace-nowrap text-right tabular-nums ${item.effectiveQty <= 0 ? "text-slate-400" : ""}`}>{won(item.effectiveTotalAmount)}</strong>
               </div>
               {(round.source === "POS" || acceptedPosOrder) && item.showCookingProgress && item.effectiveQty > 0 && progress && <QrCookingProgressLine progress={progress} />}
             </li>;

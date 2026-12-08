@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { qrOrderIssuedTimeLabel, qrOrderPeopleLabel, qrOrderPeople, sortQrOrderTables } from "./qr-orders-list-model.ts";
+import { qrOrderIssuedTimeLabel, qrOrderPeopleLabel, qrOrderPeople, qrPendingOrderTotals, sortQrOrderTables } from "./qr-orders-list-model.ts";
 
 const item = (tableId, issuedAt, overrides = {}) => ({
   tableId, tableNo: String(tableId), issuedAt, adultCount: null, babyCount: null,
@@ -29,4 +29,13 @@ test("registered counts distinguish zeros and missing values", () => {
 test("issuance time label uses the stored table-local time", () => {
   assert.equal(qrOrderIssuedTimeLabel("2026-11-18 17:30:00"), "17:30");
   assert.equal(qrOrderIssuedTimeLabel("invalid"), "--:--");
+});
+
+test("pending order amounts add per table and follow the latest order list", () => {
+  const orders = [{ tableId: 1, totalAmount: "24000.00" }, { tableId: 1, totalAmount: "3000.00" },
+    { tableId: 2, totalAmount: "4000.00" }];
+  assert.equal(qrPendingOrderTotals(orders).get(1), 27000);
+  assert.equal(qrPendingOrderTotals(orders.slice(1)).get(1), 3000);
+  assert.equal(qrPendingOrderTotals(orders.slice(2)).has(1), false);
+  assert.equal(qrPendingOrderTotals(orders).get(2), 4000);
 });
