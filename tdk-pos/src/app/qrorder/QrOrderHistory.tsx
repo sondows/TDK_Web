@@ -1,7 +1,7 @@
 "use client";
 import { readJsonResponse } from "@/lib/api-response";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import Image from "next/image";
 import QRCode from "qrcode";
@@ -13,6 +13,11 @@ import { getQrCookingProgress, type QrCookingProgress } from "@/lib/qr-cooking-p
 import type { QrPublicTitleSettings } from "@/lib/qr-title-model";
 import type { QrPublicNotice } from "@/lib/qr-notice-model";
 import QrBottomNavigation, { QR_BOTTOM_NAV_HEIGHT } from "./QrBottomNavigation";
+import { mapQrPromotionDiscounts, type QrPromotionDiscount } from "@/lib/qr-promotion-preview-model";
+import { mapConfirmedPromotions, type QrConfirmedPromotion } from "@/lib/qr-confirmed-promotion-display";
+import { qrOrderApprovalStatusLabel } from "@/lib/qr-order-status-label";
+import { qrOrderOptionDisplayLabel } from "@/lib/qr-order-history-model";
+import { qrOrderSummaryPanelIsOpen, qrOrderSummaryPanelTranslate, qrOrderSummaryPeopleLabel } from "@/lib/qr-order-summary-panel-model";
 
 type OrderItem = {
   qrOrderId: number;
@@ -32,7 +37,7 @@ type OrderItem = {
   postCookTimerStartedAtMs: number | null;
   showCookingProgress: boolean;
 };
-type QrRequestItem = Pick<OrderItem, "qrOrderId" | "qrOrderItemId" | "itemName" | "qty" | "totalAmount" | "options">;
+type QrRequestItem = Pick<OrderItem, "qrOrderId" | "qrOrderItemId" | "menuId" | "unitPrice" | "itemName" | "qty" | "totalAmount" | "options">;
 type QrOrder = {
   qrOrderId: number;
   status: string;
@@ -48,7 +53,7 @@ type PosOrderItem = { orderId: number; orderItemId: number; parentOrderItemId: n
   effectiveTotalAmount: string; kdsKind: string; stage: "WAITING" | "COOKING" | "DONE" | null; postCookTimerEligible: boolean;
   postCookTimerMinutes: number | null; postCookTimerStartedAtMs: number | null; showCookingProgress: boolean;
   options: Array<{ modifierOptionId: number | null; optionName: string; qty: number; unitPrice: string; independentQty: boolean }> };
-type ConfirmedSummaryItem = { menuId: string; itemName: string; qty: number; totalAmount: number; optionLabel: string; itemType: string;
+type ConfirmedSummaryItem = { menuId: string; itemName: string; qty: number; totalAmount: number; optionLabel: string; itemType: string; orderItemIds: number[];
   components: Array<{ itemName: string; qty: number; totalAmount: number }> };
 type Payload = {
   success?: boolean;
@@ -65,6 +70,8 @@ type Payload = {
   items?: OrderItem[];
   ownRequests?: QrOrder[];
   ownRequestItems?: QrRequestItem[];
+  pendingPromotions?: Record<number, QrPromotionDiscount[]>;
+  confirmedPromotions?: QrConfirmedPromotion[];
   posOrders?: PosOrder[];
   posItems?: PosOrderItem[];
   confirmedSummary?: { items: ConfirmedSummaryItem[]; grossAmount: number; discountAmount: number; prepaidAmount: number; totalAmount: number; receivableAmount: number };
@@ -94,30 +101,30 @@ function readOrderPanelGeometry(hasHero: boolean, titleHeight: number) {
     bottomReserved,
   }), viewportHeight, bottomReserved };
 }
-function QrCookingProgressLine({ progress }: { progress: QrCookingProgress }) {
-  const boilLabel = progress.tableBoilLabel.split("(")[0];
-  const steps = [{ step: 1, label: "조리대기" }, { step: 2, label: "조리중" }, { step: 3, label: "주방조리완료" },
-    ...(progress.showBoilStep ? [{ step: 4, label: boilLabel }] : []), { step: 5, label: "조리완료" }];
-  const columns = progress.showBoilStep ? "0.9fr 0.75fr 1.5fr 2.35fr 0.95fr" : "1fr 0.85fr 1.6fr 1fr";
-  const currentLabel = progress.currentStep === 4 ? progress.tableBoilLabel : steps.find(item => item.step === progress.currentStep)?.label ?? "";
-  return <div aria-label={`조리 진행 상태: ${currentLabel}`} className="mt-2 grid min-w-0 gap-x-[2px]" role="status" style={{ gridTemplateColumns: columns }}>
-    {steps.map(({ step, label }) => {
-      const current = step === progress.currentStep;
-      const past = step < progress.currentStep;
+function QrCookingProgressLine({ progress, kdsKind }: { progress: QrCookingProgress; kdsKind: string }) {
+  const isPot = kdsKind === "POT";
+  const steps: Array<{ step: number; label: string; span?: number }> = isPot
+    ? [{ step: 1, label: "조리대기" }, { step: 2, label: "조리중" }, { step: 3, label: "주방완료" }, { step: 4, label: "찌개끓이기" }, { step: 5, label: "조리완료" }]
+    : [{ step: 1, label: "조리대기" }, { step: 2, label: "조리중" }, { step: 3, label: "조리완료", span: 3 }];
+  const visibleCurrentStep = isPot ? progress.currentStep : Math.min(progress.currentStep, 3);
+  const currentLabel = isPot && progress.currentStep === 4
+    ? `찌개끓이기 ${progress.timerElapsedSegments * 10}%`
+    : steps.find(item => item.step === visibleCurrentStep)?.label ?? "";
+  return <div aria-label={`조리 진행 상태: ${currentLabel}`} className="mt-2 grid min-w-0 gap-x-[2px]" role="status" style={{ gridTemplateColumns: "17fr 17fr 17fr 29fr 20fr" }}>
+    {steps.map(({ step, label, span }) => {
+      const current = step === visibleCurrentStep;
+      const past = step < visibleCurrentStep;
       const isWaiting = step === 1;
       const isBoil = step === 4;
       const colorClass = current ? "text-blue-700" : isWaiting && !past ? "text-slate-300" : past ? "text-slate-500" : "text-slate-300";
-      return <div className="min-w-0 overflow-visible text-center" key={step}>
-        {isBoil && progress.timerSegments > 0 ? <div aria-label={`매장끓이기 ${progress.timerElapsedSegments}/10단계`} className="grid h-[3px] overflow-hidden rounded-full" style={{ gridTemplateColumns: "repeat(10, minmax(0, 1fr))" }}>
+      return <div className={`min-w-0 overflow-visible text-center ${span === 3 ? "col-span-3" : ""}`} key={step}>
+        {isBoil && progress.timerSegments > 0 ? <div aria-label={`찌개끓이기 ${progress.timerElapsedSegments}/10단계`} className="grid h-[3px] overflow-hidden rounded-full" style={{ gridTemplateColumns: "repeat(10, minmax(0, 1fr))" }}>
           {Array.from({ length: 10 }, (_, segment) => <span className={segment < progress.timerElapsedSegments ? "bg-red-500" : "bg-slate-200"} key={segment} />)}
         </div> : <span aria-hidden="true" className={`block h-[3px] rounded-full ${current ? "bg-blue-600" : isWaiting && !past ? "bg-slate-100" : past ? "bg-slate-400" : "bg-slate-200"}`} />}
         <span aria-current={current ? "step" : undefined}
-          className={`mt-1 block whitespace-nowrap leading-tight transition-[font-size] duration-150 ease-out motion-reduce:transition-none ${current ? "text-[12px] font-semibold" : "text-[8px]"} ${colorClass}`}>{label}</span>
+          className={`mt-1 block whitespace-nowrap leading-tight transition-[font-size] duration-150 ease-out motion-reduce:transition-none ${current ? "text-[12px] font-semibold" : "text-[8px]"} ${colorClass}`}>{isBoil && current ? currentLabel : label}</span>
       </div>;
     })}
-    {progress.remainingSeconds !== null && <span className="col-span-full mt-1 text-right text-[10px] tabular-nums text-slate-500">
-      {progress.timerElapsedSegments * 10}% · 남은 시간 {Math.floor(progress.remainingSeconds / 60)}:{String(progress.remainingSeconds % 60).padStart(2, "0")}
-    </span>}
   </div>;
 }
 
@@ -136,6 +143,64 @@ function QrSummaryDivider() {
   return <div aria-hidden="true" className="relative left-1/2 z-[2] my-3 h-px w-screen -translate-x-1/2 bg-[#D0D8E2]" style={{
     boxShadow: "0 3px 3px rgba(0, 0, 0, 0.2)",
   }} />;
+}
+
+type SummaryPanelDrag = { pointerId: number; startY: number; startTranslate: number; maxTranslate: number; currentTranslate: number; moved: boolean };
+function QrOrderSummaryPanel({ amount, peopleLabel, children, footer }: { amount: string; peopleLabel: string; children: ReactNode; footer: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const [dragTranslate, setDragTranslate] = useState<number | null>(null);
+  const panelRef = useRef<HTMLElement | null>(null);
+  const dragRef = useRef<SummaryPanelDrag | null>(null);
+  const suppressClickRef = useRef(false);
+  const peekHeight = 68;
+
+  const startDrag = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    if (!event.isPrimary || (event.pointerType === "mouse" && event.button !== 0)) return;
+    const height = panelRef.current?.getBoundingClientRect().height ?? window.innerHeight * 0.76;
+    const maxTranslate = Math.max(0, height - peekHeight);
+    const startTranslate = open ? 0 : maxTranslate;
+    dragRef.current = { pointerId: event.pointerId, startY: event.clientY, startTranslate, maxTranslate, currentTranslate: startTranslate, moved: false };
+    try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* Pointer capture is optional on older browsers. */ }
+  };
+  const moveDrag = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const delta = event.clientY - drag.startY;
+    if (!drag.moved && Math.abs(delta) < 4) return;
+    drag.moved = true;
+    drag.currentTranslate = qrOrderSummaryPanelTranslate(drag.startTranslate === 0, drag.maxTranslate + peekHeight, peekHeight, delta);
+    setDragTranslate(drag.currentTranslate);
+  };
+  const finishDrag = (event: ReactPointerEvent<HTMLButtonElement>, cancelled = false) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    dragRef.current = null;
+    setDragTranslate(null);
+    if (!drag.moved) return;
+    suppressClickRef.current = true;
+    if (!cancelled) setOpen(qrOrderSummaryPanelIsOpen(drag.currentTranslate, drag.maxTranslate + peekHeight, peekHeight));
+    window.setTimeout(() => { suppressClickRef.current = false; }, 250);
+  };
+
+  return <section aria-label="주문집계 패널" className="fixed inset-x-0 z-40 mx-auto flex w-full max-w-2xl flex-col overflow-hidden rounded-t-3xl border border-[#E1E5E3] shadow-none transition-transform duration-300 ease-out motion-reduce:transition-none"
+    ref={panelRef} style={{ bottom: QR_BOTTOM_NAV_HEIGHT, height: "min(76dvh, 560px)", maxHeight: "calc(100dvh - 5.25rem - env(safe-area-inset-bottom))",
+      transform: dragTranslate !== null ? `translateY(${dragTranslate}px)` : `translateY(${open ? "0px" : "calc(100% - 68px)"})`, transitionDuration: dragTranslate !== null ? "0ms" : undefined }}>
+    <button aria-controls="qr-order-summary-body" aria-expanded={open} className="flex h-[68px] w-full shrink-0 touch-none flex-col items-center justify-center gap-2 bg-[#414D4A] px-4 text-left text-white" onClick={event => {
+      if (suppressClickRef.current) { event.preventDefault(); suppressClickRef.current = false; return; }
+      setOpen(value => !value);
+    }} onPointerCancel={event => finishDrag(event, true)} onPointerDown={startDrag} onPointerMove={moveDrag} onPointerUp={event => finishDrag(event)} type="button">
+      <span aria-hidden="true" className="h-1 w-10 shrink-0 rounded-full bg-[#C8CECC]" />
+      <span className="flex min-w-0 w-full items-center gap-2 leading-tight">
+        <strong className="shrink-0 text-sm">주문집계</strong>
+        {peopleLabel && <span className="min-w-0 truncate text-xs font-medium text-[#DFE5E2]">{peopleLabel}</span>}
+        <strong className="ml-auto shrink-0 whitespace-nowrap text-sm tabular-nums">{amount}</strong>
+      </span>
+    </button>
+    <div className="flex min-h-0 flex-1 flex-col bg-[#F7F8F7] text-slate-900" id="qr-order-summary-body" inert={!open}>
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-2">{children}</div>
+      {footer}
+    </div>
+  </section>;
 }
 
 export default function QrOrderHistory({ titleData, notices = [] }: { titleData: QrPublicTitleSettings; notices?: QrPublicNotice[] }) {
@@ -378,7 +443,13 @@ export default function QrOrderHistory({ titleData, notices = [] }: { titleData:
   const confirmedSummary = payload?.confirmedSummary;
   const aggregateItems = confirmedSummary?.items ?? [];
   const visibleAggregateItems = aggregateItems.filter(item => item.itemType !== "COMPONENT");
+  const confirmedPromotions = payload?.confirmedPromotions ?? [];
+  const aggregatePromotions = mapConfirmedPromotions(visibleAggregateItems, confirmedPromotions, true);
+  const manualDiscount = Math.max(0, (confirmedSummary?.discountAmount ?? 0) - confirmedPromotions.reduce((sum, item) => sum + item.amount, 0));
   const canUseOrderAction = Boolean(payload?.success && accessState === null);
+  const showSummaryPanel = Boolean(payload?.canViewCurrentVisitOrders && accessState !== "PAYMENT_COMPLETED");
+  const summaryPeopleLabel = qrOrderSummaryPeopleLabel(payload?.confirmedPeople ?? null);
+  const summaryAmount = confirmedSummary ? won(confirmedSummary.totalAmount) : "—";
   const serverNow = now ? now + serverOffset : payload?.serverNow ?? 0;
   const inviteIsValid = Boolean(invite && Date.parse(invite.expiresAt) > serverNow);
 
@@ -464,7 +535,7 @@ export default function QrOrderHistory({ titleData, notices = [] }: { titleData:
     }
   };
 
-  return <main className="isolate min-h-svh w-full overflow-x-clip bg-white text-slate-900" ref={mainRef} style={{ paddingBottom: QR_BOTTOM_NAV_HEIGHT }}>
+  return <main className="isolate min-h-svh w-full overflow-x-clip bg-white text-slate-900" ref={mainRef} style={{ paddingBottom: showSummaryPanel ? `calc(${QR_BOTTOM_NAV_HEIGHT} + 80px)` : QR_BOTTOM_NAV_HEIGHT }}>
     {titleData.photos.length > 0 && <QrTitleCarousel fixedHero onTap={() => setPanelSnap(nextQrOrderPanelSnap(panelSnapIndexRef.current, "show-image"))} photos={titleData.photos} />}
     <div aria-hidden="true" ref={panelSpacerRef} style={{ height: panelBaseTop === null ? titleData.photos.length ? "75vw" : "62dvh" : `${panelBaseTop}px` }} />
     <section aria-label="주문내역 패널" className="relative z-20 mx-auto w-full max-w-2xl" ref={panelSectionRef} data-qr-content-start
@@ -486,59 +557,42 @@ export default function QrOrderHistory({ titleData, notices = [] }: { titleData:
       {!payload && !error && accessState === null && <p className="py-5 text-center text-sm text-slate-500">주문내역을 불러오는 중입니다.</p>}
       {payload && accessState !== "PAYMENT_COMPLETED" && ownPendingRequests.length > 0 && <section aria-label="내 주문 요청" className="mt-3">
         <h2 className="-mx-1 rounded-[10px] bg-[#F1F5F9] px-3 py-1.5 font-bold">내 주문 요청</h2>
-        {ownPendingRequests.map(request => <article className="border-b border-slate-200 py-2" key={request.qrOrderId}>
+        {ownPendingRequests.map(request => {
+          const requestItems = ownRequestItems.filter(item => Number(item.qrOrderId) === Number(request.qrOrderId));
+          const discounts = payload.pendingPromotions?.[request.qrOrderId] ?? [];
+          const mapped = mapQrPromotionDiscounts(requestItems.map(item => ({ menuId: Number(item.menuId), unitPrice: Number(item.unitPrice) })), discounts);
+          return <article className="border-b border-slate-200 py-2" key={request.qrOrderId}>
           <div className="flex items-center justify-between gap-2 text-sm">
             <strong>주문 요청 (<time dateTime={request.orderedAt}>{orderTime(request.orderedAt)}</time>)</strong>
             <span className={request.status === "PENDING" ? "text-amber-700" : "text-red-600"}>
-              {request.status === "PENDING" ? "승인 대기중" : request.status === "REJECTED" ? "승인거절" : "요청 취소"}
+              {request.status === "PENDING" ? qrOrderApprovalStatusLabel("PENDING") : request.status === "REJECTED" ? qrOrderApprovalStatusLabel("REJECTED") : "요청 취소"}
             </span>
           </div>
           {request.note && request.status === "REJECTED" && <p className="mt-1 text-xs text-red-600">{request.note}</p>}
-          <ul className="mt-1 divide-y divide-slate-100">{ownRequestItems.filter(item => Number(item.qrOrderId) === Number(request.qrOrderId)).map(item =>
+          <ul className="mt-1 divide-y divide-slate-100">{requestItems.map((item, index) =>
             <li className="grid grid-cols-[minmax(0,1fr)_3rem_5.5rem] items-center gap-x-2 py-1 text-sm" key={item.qrOrderItemId}>
-              <span className="min-w-0 break-words">{item.itemName}{item.options.length > 0 && <small className="block break-words text-slate-500">{item.options.map(option => option.optionName).join(" · ")}</small>}</span>
+              <span className="min-w-0 break-words">{item.itemName}{item.options.length > 0 && <small className="block break-words text-slate-500">{item.options.map(option => option.optionName).join(" · ")}</small>}{mapped.byLine.get(index)?.map(discount => <small className="block text-red-700" key={discount.promotionId}>{discount.name}</small>)}</span>
               <span className="whitespace-nowrap text-center font-semibold tabular-nums">× {item.qty}</span>
-              <span className="whitespace-nowrap text-right tabular-nums">{won(item.totalAmount)}</span>
+              <span className="whitespace-nowrap text-right tabular-nums">{won(item.totalAmount)}{mapped.byLine.get(index)?.map(discount => <small className="block text-red-700" key={discount.promotionId}>− {won(discount.amount)}</small>)}</span>
             </li>)}</ul>
-          <p className="text-right text-sm font-semibold tabular-nums">{won(request.totalAmount)}</p>
-        </article>)}
+          {mapped.unassigned.map(discount => <p className="flex justify-between text-xs text-red-700" key={discount.promotionId}><span>{discount.name}</span><span>− {won(discount.amount)}</span></p>)}
+          <p className="text-right text-sm font-semibold tabular-nums">{won(Math.max(0, Number(request.totalAmount) - discounts.reduce((sum, discount) => sum + discount.amount, 0)))}</p>
+        </article>; })}
       </section>}
-      {payload?.canViewCurrentVisitOrders && accessState !== "PAYMENT_COMPLETED" && <section aria-label="전체 주문 집계" className="mt-3">
-        <div className="-mx-1 flex min-w-0 items-center justify-between gap-2 rounded-[10px] bg-[#F1F5F9] px-3 py-1.5">
-          <h2 className="shrink-0 whitespace-nowrap font-bold">주문집계</h2>
-          {payload.confirmedPeople
-            ? <strong className="shrink-0 whitespace-nowrap text-sm tabular-nums">성인 {payload.confirmedPeople.adult}명 · 아동 {payload.confirmedPeople.child}명</strong>
-            : <span className="shrink-0 whitespace-nowrap text-sm text-slate-500">인원 확인 불가</span>}
-        </div>
-        {visibleAggregateItems.length > 0 ? <ul className="divide-y divide-slate-200">{visibleAggregateItems.map(item => <li className="py-2" key={item.menuId}>
-          <div className="grid grid-cols-[minmax(0,1fr)_3rem_5.5rem] items-center gap-x-2">
-            <div className="flex min-w-0 flex-col">
-              <span className="min-w-0 break-words font-medium">{item.itemName}</span>
-              {item.optionLabel && <span className="min-w-0 break-words text-xs text-slate-500">{item.optionLabel}</span>}
-            </div>
-            <span className="whitespace-nowrap text-center font-semibold tabular-nums">× {item.qty}</span>
-            <strong className="whitespace-nowrap text-right tabular-nums">{won(item.totalAmount)}</strong>
-          </div>
-        </li>)}</ul> : <p className="py-3 text-center text-sm text-slate-500">표시할 확정 주문 메뉴가 없습니다.</p>}
-        {confirmedSummary && <>
-          <div className="flex items-center justify-between gap-3 py-2 text-base leading-5 font-bold text-blue-700">
-            <span>주문금액</span><strong className="shrink-0 tabular-nums">{won(confirmedSummary.grossAmount)}</strong>
-          </div>
-          {confirmedSummary.discountAmount > 0 && <div className="flex items-center justify-between gap-3 py-1 text-sm text-red-600">
-            <span>할인금액</span><strong className="shrink-0 tabular-nums">− {won(confirmedSummary.discountAmount)}</strong>
-          </div>}
-          {confirmedSummary.prepaidAmount > 0 && <div className="flex items-center justify-between gap-3 py-1 text-sm text-blue-700">
-            <span>선결제금액</span><strong className="shrink-0 tabular-nums">− {won(confirmedSummary.prepaidAmount)}</strong>
-          </div>}
-        </>}
-        <QrSummaryDivider />
+      {payload?.canViewCurrentVisitOrders && accessState !== "PAYMENT_COMPLETED" && <section aria-label="주문 내역" className="mt-3">
         {unifiedRounds.length > 0 ? unifiedRounds.map((round, index) => {
           const acceptedPosOrder = round.source === "QR" ? round.acceptedPosOrder : null;
           const acceptedAt = acceptedPosOrder?.orderedAt ?? round.order.orderedAt;
           const orderStatus = acceptedPosOrder?.status === "CANCELLED" || acceptedPosOrder?.status === "COMPLETED"
             ? acceptedPosOrder.status : round.order.status;
           const roundAmount = acceptedPosOrder?.effectiveTotalAmount ?? (round.source === "POS" ? round.order.effectiveTotalAmount : round.order.totalAmount);
+          const roundOrderId = round.source === "POS" ? round.order.orderId : acceptedPosOrder?.orderId;
+          const roundPromotions = confirmedPromotions.filter(discount => discount.orderId === roundOrderId);
+          const roundItems = (round.source === "QR" ? round.acceptedPosItems : round.items).filter(item => item.itemType !== "COMPONENT");
+          const roundMapped = mapConfirmedPromotions(roundItems.map(item => ({ orderItemIds: [item.orderItemId] })), roundPromotions, false);
+          const roundDiscount = roundPromotions.reduce((sum, discount) => sum + discount.amount, 0);
           const renderPosItem = (item: PosOrderItem) => {
+            const discounts = roundMapped.byRow.get(roundItems.indexOf(item)) ?? [];
             const progress = getQrCookingProgress({ orderStatus: round.source === "QR" ? round.order.status : "ACCEPTED", stage: item.stage,
               postCookTimerEligible: item.postCookTimerEligible, postCookTimerMinutes: item.postCookTimerMinutes,
               postCookTimerStartedAtMs: item.postCookTimerStartedAtMs }, serverNow);
@@ -546,35 +600,36 @@ export default function QrOrderHistory({ titleData, notices = [] }: { titleData:
               <div className="grid grid-cols-[minmax(0,1fr)_3rem_5.5rem] items-center gap-x-2">
                 <div className="flex min-w-0 flex-col">
                   <span className={`min-w-0 break-words font-medium ${item.effectiveQty <= 0 ? "text-slate-400 line-through" : ""}`}>{item.itemName}</span>
-                  {item.options.length > 0 && <span className="min-w-0 break-words text-xs text-slate-500">{item.options.map(option => `${option.optionName}${option.qty > 1 ? ` ×${option.qty}` : ""}`).join(" · ")}</span>}
+                  {item.options.length > 0 && <span className="min-w-0 break-words text-xs text-slate-500">{item.options.map(option => qrOrderOptionDisplayLabel(option.optionName, option.qty, item.effectiveQty)).join(" · ")}</span>}
+                  {discounts.map((discount, index) => <span className="text-xs text-red-700" key={index}>{discount.name}</span>)}
                 </div>
                 {item.effectiveQty > 0 ? <span className="whitespace-nowrap text-center font-semibold tabular-nums">× {item.effectiveQty}</span>
                   : <span className="text-center text-xs text-slate-400">취소</span>}
-                <strong className={`whitespace-nowrap text-right tabular-nums ${item.effectiveQty <= 0 ? "text-slate-400" : ""}`}>{won(item.effectiveTotalAmount)}</strong>
+                <span className={`whitespace-nowrap text-right tabular-nums ${item.effectiveQty <= 0 ? "text-slate-400" : ""}`}><strong>{won(item.effectiveTotalAmount)}</strong>{discounts.map((discount, index) => <small className="block text-red-700" key={index}>− {won(discount.amount)}</small>)}</span>
               </div>
-              {(round.source === "POS" || acceptedPosOrder) && item.showCookingProgress && item.effectiveQty > 0 && progress && <QrCookingProgressLine progress={progress} />}
+              {(round.source === "POS" || acceptedPosOrder) && item.showCookingProgress && item.effectiveQty > 0 && progress && <QrCookingProgressLine kdsKind={item.kdsKind} progress={progress} />}
             </li>;
           };
           return <div key={`${round.source}-${round.source === "QR" ? round.order.qrOrderId : round.order.orderId}`}>
             <article className="py-2">
               <div className="-mx-1 flex items-center gap-2 rounded-[10px] bg-[#F1F5F9] px-3 py-1.5">
-                <h2 className="shrink-0 whitespace-nowrap font-bold">{round.roundNumber}차 주문 (<time className="font-normal text-slate-500" dateTime={acceptedAt}>{orderTime(acceptedAt)}</time>)</h2>
+                <h2 className="shrink-0 whitespace-nowrap font-bold">주문 (<time className="font-normal text-slate-500" dateTime={acceptedAt}>{orderTime(acceptedAt)}</time>)</h2>
                 {round.source === "QR" ? <>
                   <span className={`min-w-0 flex-1 truncate whitespace-nowrap text-center text-xs font-semibold ${round.order.status === "PENDING" ? "text-amber-700" : round.order.status === "ACCEPTED" ? "text-blue-700" : round.order.status === "REJECTED" ? "text-red-600" : "text-slate-500"}`}>
-                    {orderStatus === "CANCELLED" ? "주문 취소" : orderStatus === "COMPLETED" ? "결제 완료" : "승인완료"}
+                    {orderStatus === "CANCELLED" ? "주문 취소" : orderStatus === "COMPLETED" ? "결제 완료" : round.order.status === "PENDING" ? qrOrderApprovalStatusLabel("PENDING") : round.order.status === "REJECTED" ? qrOrderApprovalStatusLabel("REJECTED") : qrOrderApprovalStatusLabel("ACCEPTED")}
                   </span>
-                  <strong className="shrink-0 whitespace-nowrap text-sm tabular-nums">{won(roundAmount)}</strong>
+                  <strong className="shrink-0 whitespace-nowrap text-sm tabular-nums">{won(Math.max(0, Number(roundAmount) - roundDiscount))}</strong>
                 </> : <>
                   <span className="min-w-0 flex-1 truncate whitespace-nowrap text-center text-xs font-semibold">
                     <span className="text-blue-700">POS</span>
                     {round.order.status === "CANCELLED" && <span className="text-slate-500"> · 주문 취소</span>}
                     {round.order.status === "COMPLETED" && <span className="text-slate-500"> · 결제 완료</span>}
                   </span>
-                  <strong className="shrink-0 whitespace-nowrap text-sm tabular-nums">{won(roundAmount)}</strong>
+                  <strong className="shrink-0 whitespace-nowrap text-sm tabular-nums">{won(Math.max(0, Number(roundAmount) - roundDiscount))}</strong>
                 </>}
               </div>
-              <ul className="mt-1 divide-y divide-slate-200">{(round.source === "QR" ? round.acceptedPosItems : round.items)
-                .filter(item => item.itemType !== "COMPONENT").map(renderPosItem)}</ul>
+              <ul className="mt-1 divide-y divide-slate-200">{roundItems.map(renderPosItem)}</ul>
+              {roundMapped.unassigned.map((discount, position) => <div className="flex justify-between text-xs text-red-700" key={position}><span>{discount.name}</span><span>− {won(discount.amount)}</span></div>)}
             </article>
             {index === unifiedRounds.length - 1 ? <QrSummaryDivider /> : <QrReceiptDivider />}
           </div>;
@@ -584,6 +639,31 @@ export default function QrOrderHistory({ titleData, notices = [] }: { titleData:
           </div>
         </div>
     </section>
+
+    {showSummaryPanel && <QrOrderSummaryPanel amount={summaryAmount} peopleLabel={summaryPeopleLabel} footer={<footer className="shrink-0 border-t border-[#E1E5E3] bg-[#F7F8F7] px-4 py-2">
+      {confirmedSummary && <div className="flex items-center justify-between gap-3 py-1 text-base leading-5 font-bold text-[#414D4A]">
+        <span>주문금액</span><span className="flex items-baseline gap-2 whitespace-nowrap tabular-nums">{confirmedSummary.discountAmount > 0 && <span className="text-sm font-normal text-slate-500 line-through">{won(confirmedSummary.grossAmount)}</span>}<strong>{won(confirmedSummary.totalAmount)}</strong></span>
+      </div>}
+      {manualDiscount > 0 && <div className="flex items-center justify-between gap-3 py-1 text-sm text-red-600">
+        <span>할인금액</span><strong className="shrink-0 tabular-nums">− {won(manualDiscount)}</strong>
+      </div>}
+      {confirmedSummary && confirmedSummary.prepaidAmount > 0 && <div className="flex items-center justify-between gap-3 py-1 text-sm text-[#414D4A]">
+        <span>선결제금액</span><strong className="shrink-0 tabular-nums">− {won(confirmedSummary.prepaidAmount)}</strong>
+      </div>}
+    </footer>}>
+      {visibleAggregateItems.length > 0 ? <ul className="divide-y divide-[#E1E5E3]">{visibleAggregateItems.map((item, index) => <li className="py-2" key={item.menuId}>
+        <div className="grid grid-cols-[minmax(0,1fr)_3rem_5.5rem] items-center gap-x-2">
+          <div className="flex min-w-0 flex-col">
+            <span className="min-w-0 break-words font-medium">{item.itemName}</span>
+            {item.optionLabel && <span className="min-w-0 break-words text-xs text-slate-500">{item.optionLabel}</span>}
+            {aggregatePromotions.byRow.get(index)?.map((discount, position) => <span className="text-xs text-red-700" key={position}>{discount.name}</span>)}
+          </div>
+          <span className="whitespace-nowrap text-center font-semibold tabular-nums">× {item.qty}</span>
+          <span className="whitespace-nowrap text-right tabular-nums"><strong>{won(item.totalAmount)}</strong>{aggregatePromotions.byRow.get(index)?.map((discount, position) => <small className="block text-red-700" key={position}>− {won(discount.amount)}</small>)}</span>
+        </div>
+      </li>)}</ul> : <p className="py-3 text-center text-sm text-slate-500">표시할 확정 주문 메뉴가 없습니다.</p>}
+      {aggregatePromotions.unassigned.map((discount, index) => <div className="flex justify-between border-t border-[#E1E5E3] py-2 text-xs text-red-700" key={index}><span>{discount.name}</span><span>− {won(discount.amount)}</span></div>)}
+    </QrOrderSummaryPanel>}
 
     <QrBottomNavigation fanDisabled={!canUseOrderAction} orderDisabled={!canUseOrderAction} />
 

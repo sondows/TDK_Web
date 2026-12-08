@@ -6,6 +6,7 @@ import { getHosQrOrderNetworkError, getHosQrOrderResponseError } from "@/lib/hos
 import type { previewOrderPromotions } from "@/lib/promotion-store";
 import { qrOrderPeopleLabel } from "@/lib/qr-orders-list-model";
 import { qrApprovalEstimatedLineAmount } from "@/lib/qr-order-approval-edit";
+import { qrOrderApprovalStatusLabel } from "@/lib/qr-order-status-label";
 
 type PendingQrOrder = {
   qrOrderId: number;
@@ -196,8 +197,9 @@ export default function HosQrPendingOrders({ onChanged, onBlockingUiChange, onPe
               <div className="flex min-w-0 items-center justify-between gap-2">
                 <div className="flex min-w-0 items-baseline gap-1.5 whitespace-nowrap">
                   <strong className="shrink-0 text-sm font-extrabold text-slate-800">No.{order.tableNo}</strong>
-                  <strong className="shrink-0 text-sm font-extrabold text-slate-800">{order.roundNumber}차 주문</strong>
+                  <strong className="shrink-0 text-sm font-extrabold text-slate-800">주문</strong>
                   <time className="shrink-0 text-xs tabular-nums text-slate-500" dateTime={order.orderedAt}>({orderTime(order.orderedAt)})</time>
+                  <span className="shrink-0 text-xs font-bold text-red-600">{qrOrderApprovalStatusLabel("PENDING")}</span>
                 </div>
                 <div className="flex shrink-0 gap-1.5">
                   <button className="min-h-9 rounded-md bg-slate-200 px-2.5 text-xs font-bold text-slate-600 disabled:opacity-50" disabled={processingId !== null} onClick={() => { setDecisionError(""); setRejectPromptId(order.qrOrderId); }} type="button">거절</button>

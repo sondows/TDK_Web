@@ -17,7 +17,7 @@ import { isQrMenuAddonGroupName } from "@/lib/qr-menu-addon-model";
 import { buildQrConfirmedOrderSummary } from "@/lib/qr-confirmed-order-summary";
 import { buildOrderSummaryRows } from "@/lib/pos-order-summary-rows";
 import { hasVerifiedLocalDevelopmentIngress } from "@/lib/host-access";
-import { findOpenPromotionSession, previewOrderPromotions } from "@/lib/promotion-store";
+import { findOpenPromotionSession, previewOrderPromotions, readSessionPromotionSummary } from "@/lib/promotion-store";
 import { parseQrVisitorCounts } from "@/lib/qr-visitor-storage";
 
 export const dynamic = "force-dynamic";
@@ -272,11 +272,21 @@ export async function GET(request: Request) {
     const summaryItems = posItemDetails.map(item => ({ ...item, status: item.status,
       options: item.options.map(option => ({ ...option, totalAmount: (Number(option.unitPrice) * option.qty).toFixed(2) })) }));
     const summaryCancellations = posCancellationRows.map(row => ({ orderItemId: Number(row.orderItemId), cancelledQty: Number(row.cancelledQty) }));
+    const promotionSummary = currentVisitSessionId === null ? null : await db.transaction(
+      tx => readSessionPromotionSummary(tx, currentVisitSessionId),
+      { isolationLevel: "repeatable read", accessMode: "read only" },
+    );
+    const confirmedPromotions = promotionSummary?.rules.flatMap(rule => [
+      ...rule.allocations.map(allocation => ({ name: rule.name, promotionId: rule.promotionId,
+        revision: rule.revision, ...allocation })),
+      ...(rule.unassignedAmount > 0 ? [{ name: rule.name, promotionId: rule.promotionId,
+        revision: rule.revision, orderId: null, orderItemIds: [], amount: rule.unassignedAmount }] : []),
+    ]) ?? [];
     const confirmedSummary = buildQrConfirmedOrderSummary({
       orders: posOrders,
       items: summaryItems,
       cancellations: summaryCancellations,
-      discountAmount: sessionDiscountRows.reduce((sum, row) => sum + Number(row.amount), 0),
+      discountAmount: sessionDiscountRows.reduce((sum, row) => sum + Number(row.amount), 0) + (promotionSummary?.discount ?? 0),
       prepaidAmount: sessionPaymentRows.reduce((sum, row) => sum + Number(row.amount), 0),
     }, buildOrderSummaryRows);
     const roundGrossByOrderId = new Map(posOrders.map(order => [order.orderId, buildQrConfirmedOrderSummary({
@@ -290,6 +300,21 @@ export async function GET(request: Request) {
     const allQrItems = allIds.length ? await db.select({ qrOrderId: qrOrderItems.qrOrderId, qrOrderItemId: qrOrderItems.qrOrderItemId,
       menuId: qrOrderItems.menuId, itemName: qrOrderItems.itemName, qty: qrOrderItems.qty, unitPrice: qrOrderItems.unitPrice,
       totalAmount: qrOrderItems.totalAmount }).from(qrOrderItems).where(inArray(qrOrderItems.qrOrderId, allIds)).orderBy(asc(qrOrderItems.qrOrderItemId)) : [];
+    const pendingPromotions: Record<number, Array<{ promotionId: number; menuId: number; name: string; unitPrice: number; amount: number }>> = {};
+    for (const order of ownRequests.filter(order => order.status === "PENDING")) {
+      const lines = allQrItems.filter(item => Number(item.qrOrderId) === Number(order.qrOrderId));
+      if (!lines.length) continue;
+      try {
+        const preview = await db.transaction(tx => previewOrderPromotions(tx, member.canViewOrders ? currentVisitSessionId : null,
+          lines.map(item => ({ menuId: Number(item.menuId), quantity: Number(item.qty), unitPrice: Number(item.unitPrice) }))),
+        { isolationLevel: "repeatable read", accessMode: "read only" });
+        pendingPromotions[Number(order.qrOrderId)] = preview.filter(item => item.additionalDiscount > 0).map(item => ({
+          promotionId: item.promotionId, menuId: item.menuId, name: item.name, unitPrice: item.unitPrice, amount: item.additionalDiscount,
+        }));
+      } catch {
+        console.error("QR pending promotion preview failed");
+      }
+    }
     const sharedIds = new Set(ids);
     const items = allQrItems.filter(item => sharedIds.has(Number(item.qrOrderId)));
     const itemIds = allQrItems.map(item => Number(item.qrOrderItemId));
@@ -371,7 +396,7 @@ export async function GET(request: Request) {
     }
     return Response.json({ success: true, tableNo: member.tableNo, capacity: member.capacity, qrSessionId: member.qrSessionId, isTest: member.isTest,
       canViewOrders: member.canViewOrders, canViewCurrentVisitOrders: currentVisitSessionId !== null, needsJoin: false, totalPersonCount, confirmedPeople,
-      serverNow: Date.now(), orders, items: stageItems, ownRequests,
+      serverNow: Date.now(), orders, items: stageItems, ownRequests, pendingPromotions, confirmedPromotions,
       ownRequestItems: allQrItems.filter(item => ownIds.includes(Number(item.qrOrderId))).map(item => ({
         ...item, qrOrderItemId: Number(item.qrOrderItemId), qty: Number(item.qty),
         options: options.filter(option => Number(option.qrOrderItemId) === Number(item.qrOrderItemId)),
@@ -387,6 +412,7 @@ export async function GET(request: Request) {
           unitPrice: option.unitPrice, independentQty: option.independentQty })) })),
       confirmedSummary: currentVisitSessionId === null ? undefined : { items: confirmedSummary.rows.map(row => ({ menuId: row.rowKey, itemName: row.name, qty: row.qty,
         totalAmount: row.total, optionLabel: row.optionLabel ?? "", itemType: row.itemType ?? "NORMAL",
+        orderItemIds: row.sourceOrderItemIds ?? [row.orderSequence.orderItemId],
         components: row.components.map(component => ({ itemName: component.name, qty: component.qty, totalAmount: component.total })) })),
         grossAmount: confirmedSummary.grossAmount, discountAmount: confirmedSummary.discountAmount, prepaidAmount: confirmedSummary.prepaidAmount,
         totalAmount: confirmedSummary.totalAmount, receivableAmount: confirmedSummary.receivableAmount } },

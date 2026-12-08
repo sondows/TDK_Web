@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { qrOrderRoundNumber, sortQrOrdersNewestFirst, totalQrOrderAmount } from "./qr-order-history-model.ts";
+import { qrOrderOptionDisplayLabel, qrOrderRoundNumber, sortQrOrdersNewestFirst, totalQrOrderAmount } from "./qr-order-history-model.ts";
 
 test("QR orders are shown newest first and retain original round numbers", () => {
   const ordered = sortQrOrdersNewestFirst([
@@ -9,6 +9,12 @@ test("QR orders are shown newest first and retain original round numbers", () =>
   ]);
   assert.deepEqual(ordered.map(order => order.qrOrderId), [2, 1]);
   assert.deepEqual(ordered.map((_, index) => qrOrderRoundNumber(index, ordered.length)), [2, 1]);
+});
+
+test("option quantities matching the displayed item quantity are not repeated", () => {
+  assert.equal(qrOrderOptionDisplayLabel("2.약간매운맛", 2, 2), "2.약간매운맛");
+  assert.equal(qrOrderOptionDisplayLabel("2.약간매운맛", 1, 2), "2.약간매운맛 ×1");
+  assert.equal(qrOrderOptionDisplayLabel("2.약간매운맛", 3, 2), "2.약간매운맛 ×3");
 });
 
 test("QR history amount includes pending and accepted rounds, not rejected or cancelled rounds", () => {

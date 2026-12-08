@@ -179,7 +179,21 @@ export async function readSessionPromotionSummary(tx: PromotionTx, sessionId: nu
   const rules = [...buckets.values()].map(bucket => {
     const matching = lines.filter(line => bucket.itemIds.has(line.itemId)).map(line => ({ ...line, unitPrice: bucket.unitPrice }));
     const result = calculateBucket(bucket.rule, matching, sessionId, at);
-    return { name: bucket.rule.name, revision: bucket.rule.revision, unitPrice: bucket.unitPrice,
+    const recorded = events.filter(event => {
+      const rule = JSON.parse(event.ruleSnapshot) as NamedRule;
+      const snapshot = JSON.parse(event.priceSnapshot) as EventSnapshot;
+      return bucketKey(rule, snapshot.unitPrice) === bucketKey(bucket.rule, bucket.unitPrice);
+    }).map(event => ({ event, snapshot: JSON.parse(event.priceSnapshot) as EventSnapshot }));
+    const attributed = matching.length === bucket.itemIds.size && matching.every(line => line.cancelledQuantity === 0) &&
+      recorded.every(({ event, snapshot }) => event.eventType === "APPLY" && snapshot.adjustmentDelta === 0 &&
+        snapshot.additionalDiscount >= 0 && event.discountDelta === snapshot.additionalDiscount) &&
+      recorded.reduce((sum, entry) => sum + entry.snapshot.additionalDiscount, 0) === result.discount;
+    const allocations = attributed ? recorded.filter(entry => entry.snapshot.additionalDiscount > 0).map(({ snapshot }) => ({
+      orderId: snapshot.orderId, orderItemIds: snapshot.orderItemIds, amount: snapshot.additionalDiscount,
+    })) : [];
+    return { name: bucket.rule.name, promotionId: bucket.rule.id, menuId: bucket.rule.menuId,
+      revision: bucket.rule.revision, unitPrice: bucket.unitPrice, allocations,
+      unassignedAmount: attributed ? 0 : result.discount,
       quantity: result.quantity, discountedQuantity: result.discountedQuantity, discount: result.discount,
       adjustmentDelta: result.discount - bucket.recordedDiscount };
   });

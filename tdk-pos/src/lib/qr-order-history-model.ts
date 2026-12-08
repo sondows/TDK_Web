@@ -17,6 +17,10 @@ export function qrOrderRoundNumber(index: number, orderCount: number): number {
   return Math.max(0, orderCount - index);
 }
 
+export function qrOrderOptionDisplayLabel(optionName: string, optionQty: number, itemQty: number): string {
+  return `${optionName}${optionQty === itemQty ? "" : ` ×${optionQty}`}`;
+}
+
 export function totalQrOrderAmount<T extends { status: string; totalAmount: string | number }>(orders: readonly T[]): number {
   return orders.reduce((total, order) => total + (isBillableQrOrderStatus(order.status) ? Number(order.totalAmount) || 0 : 0), 0);
 }

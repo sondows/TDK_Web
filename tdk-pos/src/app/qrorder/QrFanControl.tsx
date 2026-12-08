@@ -71,7 +71,6 @@ export default function QrFanControl({ disabled }: { disabled: boolean }) {
       }
       setFan(current => current ? { ...current, state: data.state } : current);
     } catch (reason) {
-      setFan(current => current ? { ...current, state: "unknown" } : current);
       setError(reason instanceof Error ? reason.message : "선풍기 연결을 확인해 주세요.");
     } finally {
       commandPending.current = false;
@@ -79,23 +78,31 @@ export default function QrFanControl({ disabled }: { disabled: boolean }) {
     }
   };
 
+  const selectState = (state: "on" | "off") => {
+    if (busy || commandPending.current || !fan?.available || fan.state === state) return;
+    void command(state);
+  };
+
   const fanUnavailable = fan?.success && !fan.available;
+  const confirmedState = fan?.state === "on" || fan?.state === "off" ? fan.state : null;
   const stateLabel = fan?.state === "on" ? "켜짐" : fan?.state === "off" ? "꺼짐" : "상태 확인 불가";
-  const statusLabel = disabled ? "" : fanUnavailable ? "미지정" : fan?.state === "on" ? "ON" : fan?.state === "off" ? "OFF" : "상태 확인 불가";
+  const statusLabel = confirmedState === "on" ? "ON" : confirmedState === "off" ? "OFF" : "";
   return <>
     <button aria-label={`선풍기${disabled ? "" : ` ${fanUnavailable ? "미지정" : stateLabel}`}`} aria-haspopup="dialog" aria-expanded={dialogOpen}
       className="flex min-h-[4.5rem] min-w-0 flex-col items-center justify-center gap-0.5 font-normal text-blue-700 transition-colors aria-expanded:bg-blue-50 active:bg-[#E5E7EB] disabled:cursor-not-allowed disabled:text-slate-400 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-[-3px] focus-visible:outline-gray-500"
       disabled={disabled || !fan?.available} onClick={() => { setOpen(true); setError(""); }} ref={trigger} type="button">
       <svg aria-hidden="true" className="size-6" fill="none" stroke="currentColor" strokeWidth="1.8" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2"/><path d="M12 10c-2-5-1-8 1-8 3 0 4 4 2 8M14 12c5-2 8-1 8 1 0 3-4 4-8 2M12 14c2 5 1 8-1 8-3 0-4-4-2-8M10 12c-5 2-8 1-8-1 0-3 4-4 8-2"/></svg>
-      <span className="text-[11px] leading-tight">선풍기</span>
-      {statusLabel && <span className="max-w-full truncate text-[10px] leading-none">{statusLabel}</span>}
+      {statusLabel && <span className="max-w-full truncate text-[11px] leading-tight">{statusLabel}</span>}
     </button>
     {dialogOpen && createPortal(<div className="fixed inset-0 z-[100] flex items-end justify-center bg-slate-950/50 sm:items-center sm:p-4" onClick={() => setOpen(false)}>
       <section aria-modal="true" aria-labelledby="qr-fan-title" className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl sm:rounded-3xl" onClick={event => event.stopPropagation()} role="dialog">
         <div className="flex items-center justify-between"><h2 className="text-lg font-bold" id="qr-fan-title">{fan?.name ?? "선풍기"}</h2><button aria-label="닫기" className="min-h-11 min-w-11 text-2xl" onClick={() => setOpen(false)} ref={closeButton} type="button">×</button></div>
-        <p className="mt-3 text-sm text-slate-600" role="status">현재 상태: {fanUnavailable ? "미지정" : stateLabel}</p>
-        {(error || (!fanUnavailable && stateLabel === "상태 확인 불가")) && <p className="mt-2 text-sm text-red-700" role="alert">{error || "선풍기 연결을 확인해 주세요."}</p>}
-        <div className="mt-5 grid grid-cols-2 gap-2"><button className="min-h-12 rounded-xl bg-blue-700 font-bold text-white disabled:opacity-50" disabled={busy || !fan?.available} onClick={() => void command("on")} type="button">켜기</button><button className="min-h-12 rounded-xl border border-slate-300 font-bold text-slate-700 disabled:opacity-50" disabled={busy || !fan?.available} onClick={() => void command("off")} type="button">끄기</button></div>
+        {error && <p className="mt-2 text-sm text-red-700" role="alert">{error}</p>}
+        <div aria-label="선풍기 전원" className="relative mx-auto mt-4 grid h-[60px] w-4/5 grid-cols-2 rounded-full bg-[#E5E7EB] p-1" role="group">
+          {confirmedState && <span aria-hidden="true" className={`pointer-events-none absolute bottom-1 left-1 top-1 w-[calc(50%-4px)] rounded-full transition-transform duration-200 motion-reduce:transition-none ${confirmedState === "on" ? "translate-x-0 bg-[#2459DF]" : "translate-x-full bg-[#64748B]"}`} />}
+          <button aria-pressed={confirmedState === "on"} className={`relative z-10 flex min-h-[52px] items-center justify-center rounded-full text-[22px] font-bold transition-colors disabled:cursor-wait disabled:opacity-60 ${confirmedState === "on" ? "text-white" : "text-slate-400"}`} disabled={busy || !fan?.available} onClick={() => selectState("on")} type="button">ON</button>
+          <button aria-pressed={confirmedState === "off"} className={`relative z-10 flex min-h-[52px] items-center justify-center rounded-full text-[22px] font-bold transition-colors disabled:cursor-wait disabled:opacity-60 ${confirmedState === "off" ? "text-white" : "text-slate-400"}`} disabled={busy || !fan?.available} onClick={() => selectState("off")} type="button">OFF</button>
+        </div>
       </section>
     </div>, document.body)}
   </>;
