@@ -17,7 +17,8 @@ export function sortQrOrderTables(items: QrOrderTableListItem[]) {
 
 export function qrOrderPeopleLabel(adultCount: number | null, babyCount: number | null) {
   if (adultCount == null || babyCount == null) return "인원 미입력";
-  return `성인 ${adultCount} · 아동 ${babyCount}`;
+  return [adultCount > 0 ? `성인 ${adultCount}` : null, babyCount > 0 ? `아동 ${babyCount}` : null]
+    .filter((label): label is string => label !== null).join(" · ");
 }
 
 export function qrPendingOrderTotals(orders: Array<{ tableId: number; totalAmount: string | number }>) {

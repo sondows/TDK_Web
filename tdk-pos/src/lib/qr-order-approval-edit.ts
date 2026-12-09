@@ -56,6 +56,24 @@ export function hasPositiveQrApprovalQuantity(edit: QrApprovalEdit) {
   return edit.quantities.some(row => row.qty > 0);
 }
 
+export function parseQrApprovalPreviewQuantities(raw: string | null, items: readonly { qrOrderItemId: number; qty: number }[]) {
+  if (raw === null) return items;
+  if (raw.length > 8192) return null;
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { return null; }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const values = parsed as Record<string, unknown>;
+  const ids = items.map(item => item.qrOrderItemId);
+  if (Object.keys(values).length !== ids.length || ids.some(id => !Object.hasOwn(values, String(id)))) return null;
+  const quantities = new Map<number, number>();
+  for (const [id, value] of Object.entries(values)) {
+    const itemId = Number(id);
+    if (!ids.includes(itemId) || !Number.isInteger(value) || Number(value) < 0 || Number(value) > 99) return null;
+    quantities.set(itemId, Number(value));
+  }
+  return items.map(item => ({ ...item, qty: quantities.get(item.qrOrderItemId)! }));
+}
+
 /** The stored unit price includes per-serving options; the remainder is a fixed addon amount. */
 export function qrApprovalEstimatedLineAmount(item: { qty: number; unitPrice: string; totalAmount: string }, nextQty: number) {
   if (nextQty === 0) return 0;

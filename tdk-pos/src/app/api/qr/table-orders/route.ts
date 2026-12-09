@@ -207,7 +207,8 @@ export async function GET(request: Request) {
     const orderSelection = { qrOrderId: qrOrders.qrOrderId, status: qrOrders.status, totalAmount: qrOrders.totalAmount,
       orderedAt: sql<string>`CONCAT(DATE_FORMAT(${qrOrders.orderedAt}, '%Y-%m-%dT%H:%i:%s'), '+09:00')`,
       acceptedOrderId: qrOrders.acceptedOrderId, acceptedAt: qrOrders.acceptedAt, note: qrOrders.note };
-    const ownRequests = await db.select(orderSelection).from(qrOrders)
+    const ownRequests = await db.select({ ...orderSelection, visitorAdultCount: qrOrders.visitorAdultCount,
+      visitorChildCount: qrOrders.visitorChildCount }).from(qrOrders)
       .where(eq(qrOrders.qrSessionId, member.qrSessionId)).orderBy(asc(qrOrders.orderedAt), asc(qrOrders.qrOrderId));
     const orders = currentVisitSessionId === null ? [] : await db.select(orderSelection).from(qrOrders)
       .innerJoin(qrSessions, eq(qrSessions.qrSessionId, qrOrders.qrSessionId))

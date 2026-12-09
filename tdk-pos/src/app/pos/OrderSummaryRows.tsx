@@ -1,9 +1,11 @@
 import { formatMoney } from "@/lib/format-money";
 import type { SummaryRow } from "@/lib/pos-order-summary-rows";
 import MeasuredMenuLabel from "./MeasuredMenuLabel";
+import { combinePosDiscountLines, type PosDiscountLine } from "@/lib/pos-confirmed-promotion-display";
 
-export default function OrderSummaryRows({ items, onOptionClick, canEditOption }: {
+export default function OrderSummaryRows({ items, onOptionClick, canEditOption, discountsByItem }: {
   items: SummaryRow[]; onOptionClick?: (item: SummaryRow) => void; canEditOption?: (item: SummaryRow) => boolean;
+  discountsByItem?: ReadonlyMap<number, PosDiscountLine[]>;
 }) {
   const renderRow = (item: SummaryRow, component = false) => (
     <div className={`grid grid-cols-[minmax(0,1fr)_52px_76px_58px] gap-1 text-sm ${component ? "pl-3 text-slate-600" : ""}`} key={item.rowKey}>
@@ -28,6 +30,8 @@ export default function OrderSummaryRows({ items, onOptionClick, canEditOption }
       {items.map(item => (
         <div className="space-y-1" key={item.rowKey}>
           {renderRow(item)}
+          {combinePosDiscountLines((item.sourceOrderItemIds ?? []).flatMap(id => discountsByItem?.get(id) ?? [])).map(discount =>
+            <div className="grid grid-cols-[minmax(0,1fr)_52px_76px_58px] gap-1 text-xs text-red-600" data-pos-promotion-detail key={discount.promotionId}><span>{discount.name}</span><span /><span /><b className="text-right">- {formatMoney(discount.amount)}</b></div>)}
           {item.components.map(component => renderRow(component, true))}
         </div>
       ))}

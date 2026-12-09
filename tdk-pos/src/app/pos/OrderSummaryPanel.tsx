@@ -8,7 +8,7 @@ import PinInput from "@/components/PinInput";
 import { formatMoney } from "@/lib/format-money";
 import { salePlaceLabel } from "@/lib/sale-place-label";
 import type { TableFinancials } from "@/lib/table-session-financials";
-import { posPromotionDiscountLabels } from "@/lib/pos-promotion-discount-labels";
+import { posPromotionDiscountRows } from "@/lib/pos-promotion-discount-labels";
 import { buildPartyOrderRows, type SummaryRow } from "@/lib/pos-order-summary-rows";
 import { buildOrderSummaryRows } from "@/lib/pos-order-summary-rows";
 import { getMenuChoice, type MenuChoiceModifier } from "@/lib/menu-choice-selection";
@@ -19,12 +19,14 @@ import CustomerSelectDialog, { type SelectedCustomer } from "./CustomerSelectDia
 import PosSubHeader from "./PosSubHeader";
 import OrderTableInfoHeader from "./OrderTableInfoHeader";
 import OrderSummaryRows from "./OrderSummaryRows";
-import OrderSummaryColumnHeader from "./OrderSummaryColumnHeader";
 import PosKitchenAlertPanel from "./PosKitchenAlertPanel";
 import MeasuredMenuLabel from "./MeasuredMenuLabel";
 import type { PendingCartComponent, PendingCartItem } from "@/lib/pos-pending-cart";
 import PendingCartRows from "./PendingCartRows";
 import { ORDER_INFO_STYLES } from "./order-info-styles";
+import { parsePosCartPromotion, posCartPromotionRequest, type PosCartPromotion } from "@/lib/pos-cart-promotion-model";
+import { combinePosDiscountLines, posConfirmedPromotionDisplay } from "@/lib/pos-confirmed-promotion-display";
+import { nextPosCancelQuantity } from "@/lib/pos-cancel-quantity";
 type SessionDiscount = {
   sessionId: number;
   discountType: "SNS_REVIEW" | "AMOUNT" | "PERCENT";
@@ -115,7 +117,7 @@ const cancelActionButtonClass = "bg-[#B91C1C] text-white hover:bg-[#991B1B] acti
 const cancelModeExecuteButtonClass = "bg-[#B91C1C] text-white transition-colors hover:bg-[#B91C1C] active:bg-[#B91C1C] disabled:cursor-not-allowed disabled:bg-[#B91C1C] disabled:text-white disabled:opacity-100";
 const cancelModeEntryButtonClass = "border border-[#FECACA] bg-[#FFF1F2] text-[#DC2626] transition-colors hover:bg-[#FFE4E6] active:bg-[#FECDD3] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#DC2626] disabled:cursor-not-allowed disabled:opacity-50";
 const tabs: [Tab, string][] = [
-  ["pending", "주문예정"],
+  ["pending", "장바구니"],
   ["summary", "주문합계"],
   ["detail", "주문상세"],
   ["kitchen", "주방알림"],
@@ -249,10 +251,47 @@ export default function OrderSummaryPanel({
     return () => controller.abort();
   }, [promotionSessionId, promotionOrderVersion, selectionVersion]);
   const currentPromotion = promotion?.sessionId === promotionSessionId ? promotion : null;
-  const currentPromotionLabels = posPromotionDiscountLabels(currentPromotion?.rules ?? []);
+  const [cartPromotion, setCartPromotion] = useState<{ key: string; result: PosCartPromotion | null }>({ key: "", result: null });
+  const [cartPromotionRefresh, setCartPromotionRefresh] = useState(0);
+  const cartRequest = selected && cart.length && !receiptDraftMode
+    ? JSON.stringify(posCartPromotionRequest(selected.tableId, selected.sessionId, cart)) : "";
+  const cartPromotionKey = cartRequest ? JSON.stringify([cartRequest, selectionVersion, promotionOrderVersion,
+    currentPromotion?.rules ?? null, cartPromotionRefresh]) : "";
+  useEffect(() => {
+    if (!cartRequest) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const response = await fetch("/api/pos/promotion-preview", { method: "POST", cache: "no-store",
+          headers: { "Content-Type": "application/json" }, body: cartRequest, signal: controller.signal });
+        const value = await readJsonResponse(response, response.url, "POS 예상 할인");
+        const count = (JSON.parse(cartRequest) as { items: unknown[] }).items.length;
+        const result = response.ok ? parsePosCartPromotion(value, count) : null;
+        if (!result) throw new Error("POS 예상 할인 응답을 확인할 수 없습니다.");
+        if (!controller.signal.aborted) setCartPromotion({ key: cartPromotionKey, result });
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          console.error("POS promotion preview failed", error);
+          setCartPromotion({ key: cartPromotionKey, result: null });
+        }
+      }
+    }, 150);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+      setCartPromotion(current => current.key === cartPromotionKey ? { key: "", result: null } : current);
+    };
+  }, [cartRequest, cartPromotionKey]);
+  useEffect(() => {
+    if (!cartRequest) return;
+    const timer = window.setInterval(() => setCartPromotionRefresh(value => value + 1), 60_000);
+    return () => window.clearInterval(timer);
+  }, [cartRequest]);
+  const activeCartPromotion = cartPromotionKey && cartPromotion.key === cartPromotionKey ? cartPromotion.result : null;
+  const cartPromotionStatus = !cartPromotionKey ? null : cartPromotion.key !== cartPromotionKey ? "loading" : cartPromotion.result ? "ready" : "failed";
   const partyPromotionOrderVersion = orderDetails.filter(order => party?.sessionIds.includes(order.sessionId))
     .flatMap(order => order.items.map(item => [order.orderId, item.orderItemId, item.effectiveQty])).join("|");
-  const [partyPromotionState, setPartyPromotionState] = useState<{ key: string; labels: string[] }>({ key: "", labels: [] });
+  const [partyPromotionState, setPartyPromotionState] = useState<{ key: string; rows: ReturnType<typeof posPromotionDiscountRows> }>({ key: "", rows: [] });
   const partyPromotionSessionIds = party?.sessionIds ?? [];
   const partyPromotionSessionKey = partyPromotionSessionIds.join(",");
   useEffect(() => {
@@ -268,14 +307,14 @@ export default function OrderSummaryPanel({
     })).then(ruleGroups => {
       if (!controller.signal.aborted) setPartyPromotionState({
         key: partyPromotionSessionKey,
-        labels: posPromotionDiscountLabels(ruleGroups.flat()),
+        rows: posPromotionDiscountRows(ruleGroups.flat()),
       });
     }).catch(() => {
-      if (!controller.signal.aborted) setPartyPromotionState({ key: partyPromotionSessionKey, labels: [] });
+      if (!controller.signal.aborted) setPartyPromotionState({ key: partyPromotionSessionKey, rows: [] });
     });
     return () => controller.abort();
   }, [partyPromotionSessionKey, partyPromotionOrderVersion, selectionVersion]);
-  const partyPromotionLabels = partyPromotionState.key === partyPromotionSessionKey ? partyPromotionState.labels : [];
+  const partyPromotionRows = partyPromotionState.key === partyPromotionSessionKey ? partyPromotionState.rows : [];
   const [spicyOverrides, setSpicyOverrides] = useState<Record<number, SpicyOverride>>({});
   const [spicyEdit, setSpicyEdit] = useState<{
     sourceOrderItemId: number; sessionId: number; selectionKey: string; title: string;
@@ -510,6 +549,13 @@ export default function OrderSummaryPanel({
         : { checked: true, keep: i.effectiveQty, touched: true },
     );
   };
+  const adjustCancelQuantity = (item: DetailItem, maximum: number, action: "decrease" | "increase" | "remove") => {
+    update(state => {
+      const current = state.draft[item.orderItemId] ?? { checked: false, keep: item.effectiveQty, touched: false };
+      const keep = nextPosCancelQuantity(current.keep, maximum, action);
+      return { ...state, draft: { ...state.draft, [item.orderItemId]: { checked: true, keep, touched: true } }, error: "" };
+    });
+  };
   const execute = async (credentials?: { loginId: string; pin: string }) => {
     update((x) => ({ ...x, busy: true, error: "", pinError: false }));
     try {
@@ -591,15 +637,24 @@ export default function OrderSummaryPanel({
       ),
     ];
   };
+  const displaySummaryItems = Object.keys(spicyOverrides).length
+    ? buildOrderSummaryRows(displayOrderDetails.filter(order => physicalSessionIds.includes(order.sessionId))
+      .flatMap(order => order.items.map(item => ({ ...item, orderId: order.orderId }))))
+    : items;
+  const summaryItemIds = new Set(displaySummaryItems.flatMap(item => item.sourceOrderItemIds ?? []));
+  const promotionVisibleItems = new Map(details.flatMap(order => order.items
+    .filter(item => item.effectiveQty > 0 && item.status !== "CANCELLED" && summaryItemIds.has(item.orderItemId))
+    .map(item => [item.orderItemId, order.orderId] as const)));
+  const confirmedDiscounts = posConfirmedPromotionDisplay(currentPromotion?.rules ?? [], promotionVisibleItems);
   const renderDetailRows = (readOnly: boolean, scopedDetails = details, showTable = false) => scopedDetails.map((o, n) => (
     <section
-      className={`pos-display-copy border-b py-2 last:border-0 ${detailOrangeTheme.border}`}
+      className={readOnly ? `pos-display-copy border-b py-2 last:border-0 ${detailOrangeTheme.border}` : "pos-display-copy py-1"}
       key={o.orderId}
     >
-      <header className={`flex items-baseline gap-1.5 border-b pb-1 text-sm font-bold ${detailOrangeTheme.border} ${detailOrangeTheme.deepText}`}>
+      <header className={readOnly ? `flex items-baseline gap-1.5 border-b pb-1 text-sm font-bold ${detailOrangeTheme.border} ${detailOrangeTheme.deepText}` : "flex items-baseline gap-1.5 rounded bg-[#EDE8DF] px-2 py-1 text-sm font-bold text-[#61564A]"}>
         {showTable && <span>{sessionTableNos[o.sessionId] ? salePlaceLabel(sessionTableNos[o.sessionId]) : `세션 ${o.sessionId}`} ·</span>}
-        <span>{scopedDetails.slice(0, n).filter(previous => previous.sessionId === o.sessionId).length + 1}차 주문</span>
-        <time className={`font-medium ${detailOrangeTheme.text}`}>({time(o.orderedAt)})</time>
+        <span>{readOnly ? `${scopedDetails.slice(0, n).filter(previous => previous.sessionId === o.sessionId).length + 1}차 주문` : "주문"}</span>
+        <time className={readOnly ? `font-medium ${detailOrangeTheme.text}` : "font-medium text-[#61564A]"}>({time(o.orderedAt)})</time>
       </header>
       {orderedItems(o.items).map((i) => {
         const cancellationLayout = !readOnly && c.mode;
@@ -617,6 +672,23 @@ export default function OrderSummaryPanel({
           optionLabel = i.options.slice().sort((left, right) =>
             (left.modifierOptionId ?? 0) - (right.modifierOptionId ?? 0) || left.optionName.localeCompare(right.optionName, "ko"),
           ).map(option => `${option.optionName}${option.independentQty && option.qty > 1 ? ` ×${option.qty}` : ""}`).join(", ");
+        if (cancellationLayout) {
+          const maximum = editableComponent ? i.qty : i.effectiveQty;
+          const displayedQty = d.checked ? d.keep : i.effectiveQty;
+          const buttonClass = "grid size-10 place-items-center rounded-lg border border-[#D9DDE3] bg-[#F2F3F5] text-lg font-bold text-[#2B2F36] active:bg-slate-300 disabled:opacity-35";
+          return <div className="mt-2 grid grid-cols-[minmax(0,1fr)_128px_40px_minmax(58px,auto)] items-center gap-1 text-sm" key={i.orderItemId}>
+            <span className={`min-w-0 break-words font-medium ${displayedQty === 0 || fullyCancelled ? "text-slate-400 line-through" : ""}`}>{i.itemName}</span>
+            <span className="grid grid-cols-[40px_1fr_40px] items-center text-center">
+              <button aria-label={`${i.itemName} 수량 감소`} className={buttonClass} disabled={!selectable || displayedQty <= 0} onClick={() => adjustCancelQuantity(i, maximum, "decrease")} type="button">−</button>
+              <b className="tabular-nums">{displayedQty}</b>
+              <button aria-label={`${i.itemName} 수량 증가`} className={buttonClass} disabled={!selectable || displayedQty >= maximum} onClick={() => adjustCancelQuantity(i, maximum, "increase")} type="button">+</button>
+            </span>
+            <button aria-label={`${i.itemName} 전체 취소`} className="grid size-10 place-items-center rounded-lg text-slate-600 active:bg-slate-200 disabled:opacity-35" disabled={!selectable || displayedQty === 0} onClick={() => adjustCancelQuantity(i, maximum, "remove")} type="button">
+              <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M4 7h16M10 4h4M6 7l1 13h10l1-13M10 11v5M14 11v5" /></svg>
+            </button>
+            <b className="whitespace-nowrap text-right tabular-nums">{money(i.itemType === "SERVICE" || editableComponent ? 0 : Number(i.unitPrice) * displayedQty)}</b>
+          </div>;
+        }
         return (
           <div
             className={`pos-display-copy mt-2 rounded-lg ${i.itemType === "COMPONENT" && i.parentOrderItemId !== null ? "ml-3" : ""} ${selectable ? "cursor-pointer px-2 py-1 transition hover:bg-orange-50" : ""} ${selectedForCancellation ? "bg-orange-50 ring-1 ring-orange-200" : ""}`}
@@ -690,6 +762,8 @@ export default function OrderSummaryPanel({
                 {money(effectiveAmount)}
               </b>
             </div>
+            {!readOnly && !showTable && combinePosDiscountLines(confirmedDiscounts.byItem.get(i.orderItemId) ?? []).map(discount =>
+              <div className={`grid ${cancellationLayout ? "grid-cols-[minmax(0,1fr)_minmax(44px,60px)_minmax(120px,124px)_minmax(52px,68px)] gap-1.5" : "grid-cols-[minmax(0,1fr)_52px_52px_68px] gap-1"} text-xs text-red-600`} data-pos-promotion-detail key={discount.promotionId}><span>{discount.name}</span><span /><span /><b className="text-right">- {money(discount.amount)}</b></div>)}
             {i.cancelledQty > 0 && !fullyCancelled && (
               <p className={`ml-2 mt-1 text-xs font-semibold ${detailOrangeTheme.text}`}>
                 취소 완료 {i.cancelledQty}
@@ -732,6 +806,9 @@ export default function OrderSummaryPanel({
     (sum, discount) => sum + Number(discount.discountAmount),
     0,
   );
+  const partyKnownDiscount = partyDiscounts.reduce((sum, discount) => sum + Math.max(0, Number(discount.discountAmount) || 0), 0)
+    + partyPromotionRows.reduce((sum, row) => sum + row.amount, 0);
+  const partyRowsMatch = partyKnownDiscount <= partyDiscountTotal;
   const partyPrepaidTotal = partyFinancials?.prepaid ?? 0;
   const partyReceivable = partyFinancials?.remaining ?? Math.max(0, partyGross - partyDiscountTotal - partyPrepaidTotal);
   // The upper billing area always represents the selected physical table.
@@ -743,6 +820,7 @@ export default function OrderSummaryPanel({
     0,
   ) + Math.max(0, currentPromotion?.discount ?? 0);
   const hasBillingDiscount = billingDiscountTotal > 0;
+  const hasSeparateDiscount = billingDiscounts.some(discount => Number(discount.discountAmount) > 0) || confirmedDiscounts.unassigned.length > 0;
   const prepaidAmount = selected?.prepaidAmount ?? 0;
   const receivableAmount = Math.max(
     0,
@@ -760,14 +838,6 @@ export default function OrderSummaryPanel({
         <h3 className={`mb-2 text-sm font-extrabold ${viewTab === "detail" ? detailOrangeTheme.deepText : "text-violet-800"}`}>
           일행 주문
         </h3>
-        {viewTab !== "summary" && (
-          <div className={`grid ${c.mode && viewTab === "detail" ? "grid-cols-[minmax(0,1fr)_minmax(44px,60px)_minmax(120px,124px)_minmax(52px,68px)] gap-1.5" : "grid-cols-[minmax(0,1fr)_52px_52px_68px] gap-1"} border-b pb-1 text-[11px] font-bold text-slate-500 ${viewTab === "detail" ? detailOrangeTheme.border : "border-violet-100"}`}>
-            <span>메뉴명</span>
-            <span className="text-right">단가</span>
-            <span className="text-center">수량</span>
-            <span className="text-right">금액</span>
-          </div>
-        )}
         <div className="flex flex-col gap-y-[7px] py-2">
           {c.mode && viewTab === "detail" ? renderDetailRows(false, partySourceDetails, true) : partyRows.map((item) => (
             <div className="space-y-1" key={item.rowKey}>
@@ -794,10 +864,11 @@ export default function OrderSummaryPanel({
         </div>
         <div className={`mt-3 space-y-1 border-t pt-3 text-sm ${viewTab === "detail" ? detailOrangeTheme.border : "border-violet-100"}`}>
           <div className="flex justify-between"><span>일행 주문금액</span><b>{money(partyGross)}</b></div>
-          {partyDiscountTotal > 0 && <div>
-            <div className="flex justify-between"><span>할인금액</span><b className="text-red-600">- {money(partyDiscountTotal)}</b></div>
-            {partyPromotionLabels.map(label => <p className="pl-3 text-xs font-normal text-slate-500" data-pos-promotion-detail key={label}>└ {label}</p>)}
-          </div>}
+          {partyDiscountTotal > 0 && (partyRowsMatch ? <>
+            {partyDiscounts.filter(discount => Number(discount.discountAmount) > 0).map((discount, index) => <div className="flex justify-between text-red-600" key={`${discount.sessionId}:${index}`}><span>{discount.label}</span><b>- {money(Number(discount.discountAmount))}</b></div>)}
+            {partyPromotionRows.map(row => <div className="flex justify-between text-red-600" data-pos-promotion-detail key={row.promotionId}><span>{row.name}</span><b>- {money(row.amount)}</b></div>)}
+            {partyDiscountTotal > partyKnownDiscount && <div className="flex justify-between text-red-600"><span>할인금액</span><b>- {money(partyDiscountTotal - partyKnownDiscount)}</b></div>}
+          </> : <div className="flex justify-between text-red-600"><span>할인금액</span><b>- {money(partyDiscountTotal)}</b></div>)}
           {partyPrepaidTotal > 0 && <div className="flex justify-between"><span>선불금액</span><b className="text-blue-600">- {money(partyPrepaidTotal)}</b></div>}
         </div>
         <div className={`mt-2 flex justify-between border-t pt-3 text-base font-extrabold ${viewTab === "detail" ? detailOrangeTheme.border : "border-violet-200"}`}>
@@ -808,38 +879,27 @@ export default function OrderSummaryPanel({
         </div>
       </section>
     ) : null;
-  const displaySummaryItems = Object.keys(spicyOverrides).length
-    ? buildOrderSummaryRows(displayOrderDetails.filter(order => physicalSessionIds.includes(order.sessionId))
-      .flatMap(order => order.items.map(item => ({ ...item, orderId: order.orderId }))))
-    : items;
   const renderOrderContent = (viewTab: "summary" | "detail", readOnly = false) => (
     <div className={readOnly ? (viewTab === "summary" ? "py-3" : "py-2") : viewTab === "summary" ? "pos-order-content" : "pos-order-items-scroll min-h-0 flex-1 overflow-y-auto py-2"}>
       <div className={!readOnly && viewTab === "summary" ? "pos-order-items-scroll py-3" : ""}>
         {viewTab === "summary"
           ? displaySummaryItems.length
-            ? <OrderSummaryRows items={displaySummaryItems} onOptionClick={!readOnly ? openSpicyEdit : undefined}
+            ? <OrderSummaryRows items={displaySummaryItems} discountsByItem={!readOnly ? confirmedDiscounts.byItem : undefined} onOptionClick={!readOnly ? openSpicyEdit : undefined}
                 canEditOption={!readOnly ? row => (row.sourceOrderItemIds?.length ?? 1) === 1 && spicyEditSource(row) !== null : undefined} />
             : <p className="py-6 text-center text-sm text-slate-400">현재 주문 내역이 없습니다.</p>
           : details.length
             ? readOnly ? renderDetailRows(true) : rows
             : <p className="py-6 text-center text-sm text-slate-400">현재 주문 내역이 없습니다.</p>}
-        {hasBillingDiscount && <>
-          <div className={`mt-3 flex justify-between border-t ${viewTab === "summary" ? "border-blue-200" : detailOrangeTheme.border} pt-3 text-base font-bold text-slate-700`}>
-            <span>주문금액</span>
-            <b>{money(billingGrossTotal)}</b>
-          </div>
-          <div className="mt-2 text-sm text-slate-900">
-            <div className="flex justify-between">
-              <span>할인금액</span>
-              <b className="text-red-600">- {money(billingDiscountTotal)}</b>
-            </div>
-            {currentPromotionLabels.map(label => <p className="pl-3 text-xs font-normal text-slate-500" data-pos-promotion-detail key={label}>└ {label}</p>)}
+        {hasSeparateDiscount && <>
+          <div className={`mt-3 border-t ${viewTab === "summary" ? "border-blue-200" : detailOrangeTheme.border} pt-3 text-sm text-slate-900`}>
+            {billingDiscounts.filter(discount => Number(discount.discountAmount) > 0).map((discount, index) => <div className="flex justify-between text-red-600" key={`${discount.sessionId}:${index}`}><span>{discount.label}</span><b>- {money(Number(discount.discountAmount))}</b></div>)}
+            {combinePosDiscountLines(confirmedDiscounts.unassigned).map(row => <div className="flex justify-between text-red-600" data-pos-promotion-detail key={row.promotionId}><span>{row.name}</span><b>- {money(row.amount)}</b></div>)}
           </div>
         </>}
         {hasBillingDiscount && prepaidRow}
-        <div className={`mt-3 flex justify-between border-t ${viewTab === "summary" ? "border-blue-200" : detailOrangeTheme.border} pt-3 text-base font-bold text-slate-900`}>
+        <div className={`mt-3 flex justify-between ${hasSeparateDiscount ? "" : `border-t ${viewTab === "summary" ? "border-blue-200" : detailOrangeTheme.border} pt-3`} text-base font-bold text-slate-900`}>
           <span>받을금액</span>
-          <b className="text-lg font-extrabold text-blue-700">{money(receivableAmount)}</b>
+          <span className="flex items-baseline gap-2">{hasBillingDiscount && <del className="text-xs font-normal text-slate-400">{money(billingGrossTotal)}</del>}<b className="text-lg font-extrabold text-blue-700">{money(receivableAmount)}</b></span>
         </div>
         {partyOrdersSection(viewTab)}
       </div>
@@ -871,7 +931,6 @@ export default function OrderSummaryPanel({
       >
         {tab !== "kitchen" && <>
           <OrderTableInfoHeader selected={selected} selectedCustomer={selectedCustomer} partyTableNos={partyTableNos} partyTotals={partyTotals} now={now} onSelectCustomer={() => setCustomerSelectOpen(true)} />
-          <OrderSummaryColumnHeader className="mt-3" cancellationMode={tab === "detail" && c.mode} />
         </>}
         <div className="min-h-0 flex flex-1 flex-col">
           {tab === "kitchen" ? (
@@ -880,22 +939,21 @@ export default function OrderSummaryPanel({
             renderOrderContent("summary")
           ) : tab === "pending" ? (
             <div className="pos-order-content">
-              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-200 py-2">
-                <h2 className="text-sm font-bold text-slate-700">장바구니</h2>
-                {cart.length > 0 && <button aria-label="장바구니 비우기" className="min-h-10 shrink-0 rounded-md px-2 text-[13px] font-semibold text-red-600 hover:text-red-700 active:text-red-800 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-red-600 disabled:opacity-50" disabled={submitting} onClick={requestClearCart} type="button">장바구니 비우기</button>}
-              </div>
               <div className="pos-order-items-scroll py-3">
                 {cart.length ? (
-                  <PendingCartRows cart={cart} submitting={submitting} adjustCartItem={adjustCartItem} adjustCartComponent={adjustCartComponent} />
+                  <PendingCartRows cart={cart} submitting={submitting} adjustCartItem={adjustCartItem} adjustCartComponent={adjustCartComponent} discountsByLine={activeCartPromotion ? new Map(Object.entries(activeCartPromotion.byLine).map(([index, lines]) => [Number(index), lines])) : undefined} />
                 ) : (
                   <p className="py-6 text-center text-sm text-slate-400">
                     현재 주문 예정 내역이 없습니다.
                   </p>
                 )}
               </div>
+              {activeCartPromotion?.unassigned.map(discount => <div className="grid grid-cols-[1fr_52px_76px_58px] gap-1 text-xs text-red-700" key={discount.promotionId}><span>{discount.name}</span><span /><span /><span className="text-right">− {money(discount.amount)}</span></div>)}
+              {cartPromotionStatus === "loading" && <p className="text-xs text-slate-500" role="status">예상 할인 확인 중</p>}
+              {cartPromotionStatus === "failed" && <p className="text-xs text-amber-700" role="status">예상 할인 미확인</p>}
               <div className="flex justify-between border-t border-violet-200 pt-3 font-bold">
                 <span>주문 예정 금액</span>
-                <b className="text-blue-700">{money(cartTotal)}</b>
+                <span className="flex items-baseline gap-2">{activeCartPromotion && activeCartPromotion.discount > 0 && <del className="text-xs font-normal text-slate-400">{money(activeCartPromotion.subtotal)}</del>}<b className="text-blue-700">{money(activeCartPromotion?.expectedTotal ?? cartTotal)}</b></span>
               </div>
               {submitError && (
                 <p className="text-sm text-red-600">{submitError}</p>
@@ -987,7 +1045,7 @@ export default function OrderSummaryPanel({
                 onClick={requestClearCart}
                 type="button"
               >
-                취소
+                비우기
               </button>
               <button
                 className="min-h-14 rounded-xl font-bold text-white"

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { hasPositiveQrApprovalQuantity, parseQrApprovalEdit, qrApprovalBaselineMatches, qrApprovalEstimatedLineAmount } from "./qr-order-approval-edit.ts";
+import { hasPositiveQrApprovalQuantity, parseQrApprovalEdit, parseQrApprovalPreviewQuantities, qrApprovalBaselineMatches, qrApprovalEstimatedLineAmount } from "./qr-order-approval-edit.ts";
 
 const valid = () => ({
   baseline: { sessionId: null, visitorAdultCount: 2, visitorChildCount: 0, totalAmount: "30000.00",
@@ -38,6 +38,17 @@ test("rejects an all-zero order for approval", () => {
 test("distinguishes no edit from invalid edit payload", () => {
   assert.equal(parseQrApprovalEdit(undefined), null);
   assert.equal(parseQrApprovalEdit(null), undefined);
+});
+
+test("preview quantities accept only known item IDs and integer counts from zero to 99", () => {
+  const items = [{ qrOrderItemId: 10, qty: 2 }, { qrOrderItemId: 11, qty: 1 }];
+  assert.deepEqual(parseQrApprovalPreviewQuantities(null, items), items);
+  assert.deepEqual(parseQrApprovalPreviewQuantities('{"10":0,"11":4}', items), [
+    { qrOrderItemId: 10, qty: 0 }, { qrOrderItemId: 11, qty: 4 },
+  ]);
+  for (const invalid of ["not-json", "[]", '{"10":1}', '{"10":1,"11":100}', '{"10":1,"11":1.5}', '{"10":1,"11":1,"99":1}']) {
+    assert.equal(parseQrApprovalPreviewQuantities(invalid, items), null);
+  }
 });
 
 test("detects stale session, visitor, amount, and item snapshots", () => {

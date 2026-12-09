@@ -39,18 +39,20 @@ const customers = [];
 const partyGroupIds = [];
 const staffSessions = [];
 const trustIds = [];
+const previewKdsTaskIds = [];
 let staffId;
+let noPosStaffId;
 let openingFundId = null;
 let openingBusinessDate = null;
 
-async function credential(program, sessionType) {
+async function credential(program, sessionType, credentialStaffId = staffId) {
   const trust = randomBytes(32).toString("base64url");
   const session = (program === "ADM" ? "admin." : "") + randomBytes(32).toString("base64url");
   const trustId = await inserted("INSERT INTO program_trust_tokens (program,token_hash,enrolled_by_staff_id) VALUES (?,?,?)",
-    [program, hash(trust), staffId]);
+    [program, hash(trust), credentialStaffId]);
   trustIds.push(trustId);
   staffSessions.push(await inserted("INSERT INTO staff_sessions (staff_id,trust_token_id,session_token_hash,session_type,status) VALUES (?,?,?,?,'ACTIVE')",
-    [staffId, trustId, hash(session), sessionType]));
+    [credentialStaffId, trustId, hash(session), sessionType]));
   return `tdk_${program === "ADM" ? "admin" : program.toLowerCase()}_session=${session}; tdk_${program.toLowerCase()}_trust_${trustId}=${trust}`;
 }
 
@@ -207,6 +209,141 @@ try {
   };
 
   const main = await table();
+  const previewOtherMenuId = await inserted(`INSERT INTO menus (menu_code,pos_name,category_id,price,is_active,is_qr_visible,kds_visible)
+    VALUES (?,?,?,4000,1,1,0)`, [tag + "PREVIEW", tag + " preview", category.category_id]);
+  menus.push(previewOtherMenuId);
+  const posPreviewBody = { tableId: main.id, sessionId: main.sessionId,
+    items: [{ menuId: previewOtherMenuId, qty: 1 }, { menuId, qty: 3 }] };
+  const posPreview = await call("/api/pos/promotion-preview", { cookie: pos, body: posPreviewBody });
+  assert.deepEqual([posPreview.data.subtotal, posPreview.data.discount, posPreview.data.expectedTotal], [7000, 1000, 6000]);
+  assert.equal(posPreview.data.discounts[0].name, config.name);
+  const freePreview = await call("/api/pos/promotion-preview", { cookie: pos, body: { ...posPreviewBody,
+    items: [{ menuId: previewOtherMenuId, qty: 1 }, { menuId, qty: 3, isComplimentary: true }] } });
+  assert.deepEqual([freePreview.data.subtotal, freePreview.data.discount, freePreview.data.expectedTotal], [4000, 0, 4000]);
+  await call("/api/pos/promotion-preview", { body: posPreviewBody, status: 401 });
+  await call("/api/pos/promotion-preview", { cookie: pos, body: { ...posPreviewBody, sessionId: null }, status: 400 });
+  assert.equal((await events(main.sessionId)).length, 0);
+  for (let qty = 0; qty <= 6; qty++) {
+    const result = await call("/api/pos/promotion-preview", { cookie: pos, body: { ...posPreviewBody,
+      items: [{ menuId: previewOtherMenuId, qty: 1 }, ...(qty ? [sea(qty)] : [])] } });
+    const discount = Math.floor(qty / 3) * 1000;
+    assert.deepEqual([result.data.subtotal, result.data.discount, result.data.expectedTotal],
+      [4000 + qty * 1000, discount, 4000 + qty * 1000 - discount]);
+  }
+  const compareVisit = await table();
+  const previewRequest = (visit, items) => call("/api/pos/promotion-preview", { cookie: pos,
+    body: { tableId: visit.id, sessionId: visit.sessionId ?? null, items } });
+  const before = await first("SELECT COUNT(*) AS n FROM orders WHERE session_id=?", [compareVisit.sessionId]);
+  const expected = (await previewRequest(compareVisit, [{ menuId: previewOtherMenuId, qty: 1 }, sea(3)])).data;
+  assert.deepEqual(await first("SELECT COUNT(*) AS n FROM orders WHERE session_id=?", [compareVisit.sessionId]), before);
+  assert.equal((await events(compareVisit.sessionId)).length, 0);
+  const stored = await order(compareVisit.sessionId, [{ menuId: previewOtherMenuId, qty: 1 }, sea(3)]);
+  const saved = await first("SELECT subtotal_amount FROM orders WHERE order_id=?", [stored.orderId]);
+  const actual = await summary(compareVisit.sessionId);
+  assert.deepEqual([Number(saved.subtotal_amount), actual.discount, actual.expectedAmount], [expected.subtotal, expected.discount, expected.expectedTotal]);
+  assert.equal((await events(compareVisit.sessionId)).reduce((sum, event) => sum + Number(event.discount_delta), 0), expected.discount);
+  const extraPreview = (await previewRequest(compareVisit, [sea(3)])).data;
+  assert.equal(extraPreview.discount, 1000);
+  assert.equal((await previewRequest(compareVisit, [sea(2)])).data.discount, 0);
+  await order(compareVisit.sessionId, [sea(3)]);
+  assert.equal((await summary(compareVisit.sessionId)).discount, 2000);
+  const freeVisit = await table();
+  const freeItems = [{ menuId: previewOtherMenuId, qty: 1 }, sea(3, true), sea(3)];
+  const freeExpected = (await previewRequest(freeVisit, freeItems)).data;
+  await order(freeVisit.sessionId, freeItems);
+  const freeActual = await summary(freeVisit.sessionId);
+  assert.deepEqual([freeExpected.subtotal, freeExpected.discount, freeExpected.expectedTotal], [7000, 1000, 6000]);
+  assert.deepEqual([freeActual.gross, freeActual.discount, freeActual.expectedAmount], [7000, 1000, 6000]);
+  const cumulativeVisit = await table();
+  await order(cumulativeVisit.sessionId, [sea(2)]);
+  assert.equal((await previewRequest(cumulativeVisit, [sea(1)])).data.discount, 1000);
+  await order(cumulativeVisit.sessionId, [sea(1)]);
+  assert.equal((await summary(cumulativeVisit.sessionId)).discount, 1000);
+  for (const invalid of [[{ menuId: menuId, qty: 0 }], [{ menuId, qty: 1, isComplimentary: "true" }],
+    [{ menuId, qty: 1, options: [{ modifierOptionId: 999999999, qty: 1 }] }], [{ menuId: 999999999, qty: 1 }]]) {
+    await call("/api/pos/promotion-preview", { cookie: pos, body: { ...posPreviewBody, items: invalid }, status: 400 });
+  }
+  const manipulated = (await previewRequest(main, [{ menuId, qty: 3, unitPrice: 1 }])).data;
+  assert.deepEqual([manipulated.subtotal, manipulated.discount], [3000, 1000]);
+  await call("/api/pos/promotion-preview", { cookie: pos, body: { ...posPreviewBody, tableId: cumulativeVisit.id }, status: 400 });
+  const newTable = await table(false);
+  assert.equal((await previewRequest(newTable, [sea(3)])).data.discount, 1000);
+  assert.equal((await first("SELECT COUNT(*) AS n FROM table_sessions WHERE table_id=?", [newTable.id])).n, 0);
+  const optionGroup = await inserted(`INSERT INTO modifier_groups (pos_name,min_select,max_select,is_required,is_active) VALUES (?,0,1,0,1)`, [tag + " preview option"]);
+  qrEditModifierGroupIds.push(optionGroup);
+  await query("INSERT INTO menu_modifier_groups (menu_id,modifier_group_id) VALUES (?,?),(?,?)", [menuId, optionGroup, previewOtherMenuId, optionGroup]);
+  const paidOption = await inserted("INSERT INTO modifier_options (modifier_group_id,pos_name,price_delta) VALUES (?,?,?)", [optionGroup, tag + " option paid", 300]);
+  const zeroOption = await inserted("INSERT INTO modifier_options (modifier_group_id,pos_name,price_delta) VALUES (?,?,?)", [optionGroup, tag + " option free", 0]);
+  const paidChoice = [{ modifierOptionId: paidOption, qty: 1 }];
+  const zeroChoice = [{ modifierOptionId: zeroOption, qty: 1 }];
+  const optionVisit = await table();
+  const optionItems = [{ menuId: previewOtherMenuId, qty: 1, options: paidChoice },
+    { menuId: previewOtherMenuId, qty: 2, options: paidChoice, isComplimentary: true },
+    { menuId: menuId, qty: 3, options: zeroChoice, isComplimentary: true }, sea(3)];
+  const optionPreview = (await previewRequest(optionVisit, optionItems)).data;
+  assert.deepEqual([optionPreview.subtotal, optionPreview.discount, optionPreview.expectedTotal], [7300, 1000, 6300]);
+  const optionOrder = await order(optionVisit.sessionId, optionItems);
+  previewKdsTaskIds.push(await inserted(`INSERT INTO kds_tasks
+    (order_id,task_key,member_items,kind,compatibility_key,status,cooking_started_at_ms,cooking_completed_at_ms,changed_at_ms)
+    VALUES (?,?,?,'SOLO',?,'DONE',?,?,?)`, [optionOrder.orderId, tag + "-preview", "[]", tag, 1000, 2000, 2000]));
+  const optionSummary = await summary(optionVisit.sessionId);
+  assert.deepEqual([optionSummary.gross, optionSummary.discount, optionSummary.expectedAmount], [7300, 1000, 6300]);
+  const storedOptions = await query(`SELECT i.item_type,i.qty,i.unit_price,i.total_amount,o.unit_price AS option_price,o.total_amount AS option_total
+    FROM order_items i JOIN order_item_options o USING(order_item_id) WHERE i.order_id=? ORDER BY i.order_item_id`, [optionOrder.orderId]);
+  assert.deepEqual(storedOptions.map(row => [row.item_type, Number(row.unit_price), Number(row.option_price), Number(row.option_total)]),
+    [["NORMAL", 4300, 300, 300], ["SERVICE", 0, 0, 0], ["SERVICE", 0, 0, 0]]);
+  noPosStaffId = await inserted(`INSERT INTO staff (staff_code,name,employee_pin_hash,role,is_active,pos_enabled,hos_enabled,admin_enabled)
+    VALUES (?,?,?,'STAFF',1,0,1,0)`, [tag + "N", tag + " no POS", pinHash]);
+  const noPosCookie = await credential("POS", "POS", noPosStaffId);
+  const noPosAccount = await first("SELECT is_active,pos_enabled FROM staff WHERE staff_id=?", [noPosStaffId]);
+  assert.deepEqual([noPosAccount.is_active, noPosAccount.pos_enabled], [1, 0]);
+  assert.equal((await first("SELECT COUNT(*) AS n FROM staff_sessions WHERE staff_id=? AND status='ACTIVE' AND session_type='POS'", [noPosStaffId])).n, 1);
+  const snapshot = async visit => {
+    const statements = [
+      "SELECT * FROM table_sessions WHERE table_id=? ORDER BY session_id",
+      "SELECT o.* FROM orders o JOIN table_sessions s USING(session_id) WHERE s.table_id=? ORDER BY o.order_id",
+      "SELECT i.* FROM order_items i JOIN orders o USING(order_id) JOIN table_sessions s USING(session_id) WHERE s.table_id=? ORDER BY i.order_item_id",
+      "SELECT x.* FROM order_item_options x JOIN order_items i USING(order_item_id) JOIN orders o USING(order_id) JOIN table_sessions s USING(session_id) WHERE s.table_id=? ORDER BY x.order_item_option_id",
+      "SELECT e.* FROM promotion_events e JOIN table_sessions s USING(session_id) WHERE s.table_id=? ORDER BY e.event_id",
+      "SELECT k.* FROM kds_tasks k JOIN orders o USING(order_id) JOIN table_sessions s USING(session_id) WHERE s.table_id=? ORDER BY k.task_id",
+      "SELECT DISTINCT c.* FROM checkouts c JOIN checkout_items ci USING(checkout_id) JOIN order_items i USING(order_item_id) JOIN orders o USING(order_id) JOIN table_sessions s USING(session_id) WHERE s.table_id=? ORDER BY c.checkout_id",
+      "SELECT DISTINCT p.* FROM payments p JOIN payment_session_allocations a USING(payment_id) JOIN table_sessions s USING(session_id) WHERE s.table_id=? ORDER BY p.payment_id",
+      "SELECT DISTINCT a.* FROM payment_session_allocations a JOIN table_sessions s USING(session_id) WHERE s.table_id=? ORDER BY a.payment_id,a.session_id",
+      "SELECT * FROM menus WHERE menu_id IN (?,?) ORDER BY menu_id",
+      "SELECT * FROM modifier_groups WHERE modifier_group_id=? ORDER BY modifier_group_id",
+      "SELECT * FROM modifier_options WHERE modifier_group_id=? ORDER BY modifier_option_id",
+      "SELECT ci.* FROM checkout_items ci JOIN order_items i USING(order_item_id) JOIN orders o USING(order_id) JOIN table_sessions s USING(session_id) WHERE s.table_id=? ORDER BY ci.checkout_id,ci.order_item_id",
+      "SELECT c.* FROM order_item_cancellations c JOIN order_items i USING(order_item_id) JOIN orders o USING(order_id) JOIN table_sessions s USING(session_id) WHERE s.table_id=? ORDER BY c.cancellation_id",
+      "SELECT d.* FROM table_session_discounts d JOIN table_sessions s USING(session_id) WHERE s.table_id=? ORDER BY d.table_session_discount_id",
+      "SELECT * FROM menu_modifier_groups WHERE modifier_group_id=? ORDER BY menu_id,modifier_group_id",
+    ];
+    return Promise.all(statements.map((sql, index) => query(sql, index === 9 ? [menuId, previewOtherMenuId] : [10, 11, 15].includes(index) ? [optionGroup] : [visit.id])));
+  };
+  const unchanged = async (visit, action) => { const baseline = await snapshot(visit); await action(); assert.deepEqual(await snapshot(visit), baseline); };
+  await act(optionVisit, await readBill(optionVisit), cash(500));
+  const optionSnapshot = await snapshot(optionVisit);
+  assert.ok(optionSnapshot[5].length > 0 && optionSnapshot[7].length > 0, "KDS and payment fixtures must exist before snapshot");
+  await unchanged(optionVisit, async () => { await previewRequest(optionVisit, optionItems); await previewRequest(optionVisit, optionItems); });
+  await unchanged(newTable, () => previewRequest(newTable, [sea(3)]));
+  await unchanged(optionVisit, async () => {
+    const denied = await call("/api/pos/promotion-preview", { cookie: noPosCookie, body: { tableId: optionVisit.id, sessionId: optionVisit.sessionId, items: optionItems }, status: 401 });
+    assert.equal(denied.data?.success, false);
+    assert.equal(denied.data?.discounts, undefined);
+  });
+  const closedVisit = await table();
+  await order(closedVisit.sessionId, [sea(3)]);
+  await act(closedVisit, await readBill(closedVisit), cash(2000));
+  await act(closedVisit, await readBill(closedVisit), complete);
+  const closedSnapshot = await snapshot(closedVisit);
+  assert.ok(closedSnapshot[6].length > 0 && closedSnapshot[7].length > 0, "completed checkout and payment must exist before snapshot");
+  await query("UPDATE table_sessions SET status='CLOSED',closed_at=NOW() WHERE session_id=? AND table_id=?", [closedVisit.sessionId, closedVisit.id]);
+  await unchanged(closedVisit, () => call("/api/pos/promotion-preview", { cookie: pos, body: { tableId: closedVisit.id, sessionId: closedVisit.sessionId, items: [sea(3)] }, status: 400 }));
+  const nextSession = await inserted("INSERT INTO table_sessions (table_id,status,session_kind,opened_by_staff_id) VALUES (?,'OPEN','DINE_IN',?)", [closedVisit.id, staffId]);
+  await unchanged(closedVisit, () => call("/api/pos/promotion-preview", { cookie: pos, body: { tableId: closedVisit.id, sessionId: closedVisit.sessionId, items: [sea(3)] }, status: 400 }));
+  assert.equal((await previewRequest({ id: closedVisit.id, sessionId: nextSession }, [sea(3)])).data.discount, 1000);
+  console.log("PASS POS preview protection: options, free items, POS access, closed sessions and business snapshots");
+  console.log("PASS POS promotion preview: quantities 0–6, actual order/discount, free and cumulative orders, new table");
+  if (!process.argv.includes("--pos-preview-only")) {
   const couponLayoutVisit = await table();
   await order(couponLayoutVisit.sessionId, [sea(1)]);
   const customer = await qrCustomer(main);
@@ -242,7 +379,7 @@ try {
   assert.equal(hosPreview.data.preview[0].additionalDiscount, 1000);
   assert.equal((await events(main.sessionId)).length, 1, "pending, rejected and previews must not create events");
   if (process.argv.includes("--browser")) {
-    await withPromotionChrome({ base, cookie: `${customer}; ${hos}` }, async ({ navigate, wait, click, button }) => {
+    await withPromotionChrome({ base, cookie: `${customer}; ${hos}` }, async ({ navigate, wait, click }) => {
       await navigate("/qrorder/order");
       const addSeaweed = `[...document.querySelectorAll("button[aria-label]")].find(b =>
         b.getAttribute("aria-label") === ${JSON.stringify(seaweed + " 장바구니에 담기")} && !b.disabled)`;
@@ -261,8 +398,12 @@ try {
       })()`, "HOS QR tab");
       const pendingCard = `[...document.querySelectorAll("[data-hos-qr-pending-orders] article")].find(e => e.textContent.includes(${JSON.stringify(main.tableNo)}))`;
       await wait(`!!(${pendingCard})`, "HOS pending order");
-      await click(button("예상 행사 할인 확인", pendingCard));
-      await wait(`document.querySelector("[data-hos-promotion-preview]")?.textContent.includes("1,000원")`, "HOS expected added discount");
+      await wait(`(() => {
+        const card = ${pendingCard};
+        return card?.querySelector("[data-qr-approval-total]")?.textContent.includes("30,000") &&
+          card.querySelector("[data-qr-promotion-preview-error]") === null &&
+          [...card.querySelectorAll("small")].some(e => e.textContent.includes(${JSON.stringify(config.name)}) && e.textContent.includes("1,000원"));
+      })()`, "HOS automatic expected promotion discount");
     });
     console.log("PASS Chrome: QR cart and HOS pending promotion preview");
   }
@@ -642,7 +783,7 @@ try {
       await click(button("주문"));
       await wait(`(() => {
         const detail = document.querySelector("[data-pos-promotion-detail]");
-        return detail?.textContent.includes("2+1 행사 할인") && detail.parentElement?.querySelector("b.text-red-600")?.textContent.includes("1,000") && document.body.innerText.includes("22,000");
+        return detail?.textContent.includes(${JSON.stringify(config.name)}) && detail.querySelector("b")?.textContent.includes("1,000") && document.body.innerText.includes("22,000");
       })()`, "confirmed promotion name and unchanged amount in POS order summary");
       await navigate("/tdkpos/table-management");
       const shape = fixture => `document.querySelector(${JSON.stringify(`[data-table-management-item][aria-label="${fixture.tableNo}번 테이블"]`)})`;
@@ -658,7 +799,7 @@ try {
       await navigate(posPath);
       await wait(`(() => {
         const party = [...document.querySelectorAll("section")].find(section => section.querySelector("h3")?.textContent.includes("일행 주문"));
-        return party?.querySelector("[data-pos-promotion-detail]")?.textContent.includes("2+1 행사 할인");
+        return party?.querySelector("[data-pos-promotion-detail]")?.textContent.includes(${JSON.stringify(config.name)});
       })()`, "promotion detail in the POS party-order summary");
       const { group_id: groupId } = await first("SELECT group_id FROM table_sessions WHERE session_id=?", [visit.sessionId]);
       assert.ok(groupId);
@@ -677,7 +818,7 @@ try {
       await wait('document.body.textContent.includes("일행이 취소되었습니다.")', "party released in POS");
       assert.deepEqual([(await readBill(visit)).total, (await readBill(companion)).total], [22000, 1000]);
       await navigate(posPath);
-      await wait('document.querySelector("[data-pos-promotion-detail]")?.textContent.includes("2+1 행사 할인")', "individual promotion detail restored");
+      await wait(`document.querySelector("[data-pos-promotion-detail]")?.textContent.includes(${JSON.stringify(config.name)})`, "individual promotion detail restored");
       await evaluate(`(() => {
         const request = window.fetch.bind(window);
         window.stage04Payments = [];
@@ -952,7 +1093,7 @@ try {
       await navigate(`/tdkpos?refreshTables=1&selectedTableId=${main.id}`);
       await wait(`(() => {
         const details = [...document.querySelectorAll("[data-pos-promotion-detail]")];
-        return details.length === 1 && details[0].textContent.includes("2+1 행사 할인") &&
+        return details.length === 1 && details[0].textContent.includes(${JSON.stringify(config.name)}) &&
           !document.querySelector("[data-pos-promotion-summary]") && document.body.innerText.includes("- 2,000") &&
           document.body.innerText.includes("14,000");
       })()`, "POS promotion separated from receivable amount");
@@ -966,9 +1107,9 @@ try {
       await wait(`(() => {
         const details = [...document.querySelectorAll("[data-pos-promotion-detail]")];
         const labels = details.map(detail => detail.textContent);
-        return labels.length === 2 && labels.some(label => label.includes(${JSON.stringify(`${tag} 2+1 행사 할인`)})) &&
-          labels.some(label => label.includes(${JSON.stringify(`${tag} 1+1 행사 할인`)})) &&
-          document.body.innerText.includes("- 2,000") && document.body.innerText.includes("3,000") &&
+        return labels.length === 2 && labels.some(label => label.includes(${JSON.stringify(`${tag} 2+1`)}) && label.includes("1,000")) &&
+          labels.some(label => label.includes(${JSON.stringify(`${tag} 1+1`)}) && label.includes("1,000")) &&
+          document.body.innerText.includes("3,000") &&
           !document.querySelector("[data-pos-promotion-summary]");
       })()`, "multiple confirmed promotion names and combined POS amount");
     });
@@ -1288,9 +1429,11 @@ try {
   await order(newSession, [sea(1)]);
   assert.deepEqual((await summary(newSession)).rules.map(entry => [entry.quantity, entry.discount]), [[1, 0]]);
   console.log("PASS stage 3 HTTP/DB: POS and HOS, same-visit quantity, request retry, promotion versions, pricing, cancellation, atomic rollback, isolated new visit");
+  }
 } finally {
   try {
     await db.beginTransaction();
+    for (const id of previewKdsTaskIds) await query("DELETE FROM kds_tasks WHERE task_id=? AND task_key=?", [id, tag + "-preview"]);
     for (const table of tables) {
       const relatedCheckouts = await query(`SELECT DISTINCT c.checkout_id FROM checkouts c
         JOIN checkout_items ci USING (checkout_id) JOIN order_items oi USING (order_item_id)
@@ -1341,6 +1484,7 @@ try {
     for (const id of customers) await query("DELETE FROM customers WHERE customer_id=?", [id]);
     for (const id of staffSessions) await query("DELETE FROM staff_sessions WHERE staff_session_id=?", [id]);
     for (const id of trustIds) await query("DELETE FROM program_trust_tokens WHERE token_id=?", [id]);
+    if (noPosStaffId) await query("DELETE FROM staff WHERE staff_id=? AND staff_code=?", [noPosStaffId, tag + "N"]);
     if (openingFundId !== null) {
       const removed = await query(`DELETE FROM cash_opening_funds WHERE cash_opening_fund_id=? AND business_date=?
         AND total_amount=0 AND other_amount=0 AND count_50000=0 AND count_10000=0 AND count_5000=0

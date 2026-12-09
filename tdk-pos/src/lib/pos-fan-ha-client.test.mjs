@@ -27,6 +27,24 @@ for (const desiredState of ["on", "off"]) {
   });
 }
 
+test("state confirmation retains checks but uses a shorter 200ms retry gap", async () => {
+  const calls = [];
+  const waits = [];
+  const fetcher = async (url, init) => {
+    calls.push({ url: String(url), init });
+    if (calls.length === 1) return new Response("[]", { status: 200 });
+    return Response.json({ state: calls.length === 2 ? "off" : "on" }, { status: 200 });
+  };
+  const result = await commandHomeAssistantSwitch(
+    { baseUrl: "http://ha.test:8123", token: "test-only-token" }, "switch.mock", "on", fetcher,
+    async milliseconds => { waits.push(milliseconds); },
+  );
+
+  assert.deepEqual(result, { success: true, state: "on" });
+  assert.equal(calls.length, 3, "the command is still confirmed with a follow-up state read");
+  assert.deepEqual(waits, [200]);
+});
+
 test("Home Assistant authentication rejection is surfaced without exposing the token", async () => {
   const fetcher = async () => new Response("unauthorized", { status: 401 });
   await assert.rejects(

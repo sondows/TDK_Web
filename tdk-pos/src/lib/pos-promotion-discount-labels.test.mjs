@@ -1,24 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { posPromotionDiscountLabels } from "./pos-promotion-discount-labels.ts";
+import { posPromotionDiscountRows } from "./pos-promotion-discount-labels.ts";
 
-test("shows the server-confirmed name for a single applied promotion", () => {
-  assert.deepEqual(posPromotionDiscountLabels([{ name: "도시락김 2+1", discount: 1000 }]), [
-    "도시락김 2+1 행사 할인",
-  ]);
+test("keeps actual names and sums repeated buckets for each promotion", () => {
+  assert.deepEqual(posPromotionDiscountRows([
+    { promotionId: 1, name: "2+1할인", discount: 1000 },
+    { promotionId: 1, name: "2+1할인", discount: 1000 },
+    { promotionId: 2, name: "세트할인", discount: 1000 },
+    { promotionId: 3, name: "행사 할인", discount: 0 },
+  ]), [{ promotionId: 1, name: "2+1할인", amount: 2000 }, { promotionId: 2, name: "세트할인", amount: 1000 }]);
 });
 
-test("shows each distinct applied promotion once across price buckets", () => {
-  assert.deepEqual(posPromotionDiscountLabels([
-    { name: "도시락김 2+1", discount: 1000 },
-    { name: "도시락김 2+1", discount: 500 },
-    { name: "계란말이 행사 할인", discount: 1500 },
-  ]), ["도시락김 2+1 행사 할인", "계란말이 행사 할인"]);
-});
-
-test("omits unapplied rules with no confirmed discount", () => {
-  assert.deepEqual(posPromotionDiscountLabels([
-    { name: "도시락김 2+1", discount: 0 },
-    { name: "계란말이", discount: -100 },
-  ]), []);
+test("keeps separate promotions with the same name and ignores invalid amounts", () => {
+  assert.deepEqual(posPromotionDiscountRows([{ promotionId: 1, name: "추천", discount: 100 },
+    { promotionId: 2, name: "추천", discount: 200 }, { promotionId: 3, name: "", discount: 100 },
+    { promotionId: 4, name: "기타", discount: -1 }]),
+  [{ promotionId: 1, name: "추천", amount: 100 }, { promotionId: 2, name: "추천", amount: 200 }]);
 });

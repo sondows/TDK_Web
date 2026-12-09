@@ -61,7 +61,7 @@ export async function GET(request: Request) {
 
     const orderIds = orders.map(order => Number(order.qrOrderId));
     const items = orderIds.length ? await db.select({ qrOrderId: qrOrderItems.qrOrderId,
-      qrOrderItemId: qrOrderItems.qrOrderItemId, itemName: qrOrderItems.itemName, qty: qrOrderItems.qty,
+      qrOrderItemId: qrOrderItems.qrOrderItemId, menuId: qrOrderItems.menuId, itemName: qrOrderItems.itemName, qty: qrOrderItems.qty,
       unitPrice: qrOrderItems.unitPrice, totalAmount: qrOrderItems.totalAmount, note: qrOrderItems.note })
       .from(qrOrderItems).where(inArray(qrOrderItems.qrOrderId, orderIds))
       .orderBy(asc(qrOrderItems.qrOrderItemId)) : [];
@@ -72,7 +72,7 @@ export async function GET(request: Request) {
 
     const acceptedOrderIds = orders.flatMap(order => order.status === "ACCEPTED" && order.acceptedOrderId !== null ? [Number(order.acceptedOrderId)] : []);
     const acceptedRows = acceptedOrderIds.length ? await db.select({ orderId: orderItems.orderId, orderItemId: orderItems.orderItemId,
-      itemName: orderItems.itemName, qty: orderItems.qty, unitPrice: orderItems.unitPrice, totalAmount: orderItems.totalAmount, note: orderItems.note })
+      menuId: orderItems.menuId, itemName: orderItems.itemName, qty: orderItems.qty, unitPrice: orderItems.unitPrice, totalAmount: orderItems.totalAmount, note: orderItems.note })
       .from(orderItems).where(and(inArray(orderItems.orderId, acceptedOrderIds), isNull(orderItems.parentOrderItemId), eq(orderItems.itemType, "NORMAL"))) : [];
     const acceptedTotals = acceptedOrderIds.length ? await db.select({ orderId: posOrders.orderId, totalAmount: posOrders.totalAmount })
       .from(posOrders).where(inArray(posOrders.orderId, acceptedOrderIds)) : [];
@@ -84,7 +84,7 @@ export async function GET(request: Request) {
     const resultOrders = orders.map(order => {
       const acceptedOrderId = order.acceptedOrderId === null ? null : Number(order.acceptedOrderId);
       const acceptedOrderItems = acceptedOrderId === null ? [] : acceptedRows.filter(item => Number(item.orderId) === acceptedOrderId).map(item => ({
-        qrOrderItemId: -Number(item.orderItemId), itemName: item.itemName, qty: Number(item.qty),
+        qrOrderItemId: -Number(item.orderItemId), menuId: Number(item.menuId), itemName: item.itemName, qty: Number(item.qty),
         unitPrice: String(item.unitPrice), totalAmount: String(item.totalAmount), note: item.note,
         options: acceptedOptions.filter(option => Number(option.orderItemId) === Number(item.orderItemId)).map(option => ({
           optionName: option.optionName, qty: Number(option.qty), totalAmount: String(option.totalAmount),

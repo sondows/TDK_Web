@@ -16,7 +16,7 @@ import QrBottomNavigation, { QR_BOTTOM_NAV_HEIGHT } from "./QrBottomNavigation";
 import { mapQrPromotionDiscounts, type QrPromotionDiscount } from "@/lib/qr-promotion-preview-model";
 import { mapConfirmedPromotions, type QrConfirmedPromotion } from "@/lib/qr-confirmed-promotion-display";
 import { qrOrderApprovalStatusLabel } from "@/lib/qr-order-status-label";
-import { qrOrderOptionDisplayLabel } from "@/lib/qr-order-history-model";
+import { qrOrderOptionDisplayLabel, qrRequestPeopleLabel } from "@/lib/qr-order-history-model";
 import { qrOrderSummaryPanelIsOpen, qrOrderSummaryPanelTranslate, qrOrderSummaryPeopleLabel } from "@/lib/qr-order-summary-panel-model";
 
 type OrderItem = {
@@ -47,6 +47,7 @@ type QrOrder = {
   acceptedAt: string | null;
   note: string | null;
 };
+type QrOwnRequest = QrOrder & { visitorAdultCount: number | null; visitorChildCount: number | null };
 type PosOrder = { orderId: number; acceptedQrOrderId: number | null; status: string; totalAmount: string; effectiveTotalAmount: string; orderedAt: string };
 type PosOrderItem = { orderId: number; orderItemId: number; parentOrderItemId: number | null; menuId: number; itemType: "NORMAL" | "COMPONENT" | "SERVICE";
   status: string; itemName: string; qty: number; originalQty: number; effectiveQty: number; cancelledQty: number; unitPrice: string; totalAmount: string;
@@ -68,7 +69,7 @@ type Payload = {
   needsJoin?: boolean;
   orders?: QrOrder[];
   items?: OrderItem[];
-  ownRequests?: QrOrder[];
+  ownRequests?: QrOwnRequest[];
   ownRequestItems?: QrRequestItem[];
   pendingPromotions?: Record<number, QrPromotionDiscount[]>;
   confirmedPromotions?: QrConfirmedPromotion[];
@@ -81,10 +82,12 @@ type Invite = { url: string; qrData: string; expiresAt: string };
 type PanelSnapIndex = QrPanelSnapIndex;
 type PanelDrag = { pointerId: number; startY: number; startScrollTop: number; startSnapIndex: QrPanelSnapIndex; startedAt: number; moved: boolean };
 const emptyOrders: QrOrder[] = [];
+const emptyOwnRequests: QrOwnRequest[] = [];
 const emptyItems: OrderItem[] = [];
 const emptyPosOrders: PosOrder[] = [];
 const emptyPosItems: PosOrderItem[] = [];
 const won = (amount: string | number) => `${new Intl.NumberFormat("ko-KR").format(Math.round(Number(amount) || 0))}원`;
+const amountNumber = (amount: number) => new Intl.NumberFormat("ko-KR").format(Math.round(amount));
 const dateTime = (value: string) => new Intl.DateTimeFormat("ko-KR", { hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(value));
 const orderTime = (value: string) => new Intl.DateTimeFormat("ko-KR", {
   timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
@@ -145,33 +148,56 @@ function QrSummaryDivider() {
   }} />;
 }
 
-type SummaryPanelDrag = { pointerId: number; startY: number; startTranslate: number; maxTranslate: number; currentTranslate: number; moved: boolean };
+type SummaryPanelDrag = { pointerId: number; startY: number; startTranslate: number; maxTranslate: number; currentTranslate: number; startScrollTop: number; source: "header" | "body"; moved: boolean };
+type SummaryPanelTouchDrag = { startY: number; startScrollTop: number; maxTranslate: number; currentTranslate: number; scrollsList: boolean; draggingPanel: boolean; moved: boolean };
 function QrOrderSummaryPanel({ amount, peopleLabel, children, footer }: { amount: string; peopleLabel: string; children: ReactNode; footer: ReactNode }) {
   const [open, setOpen] = useState(false);
   const [dragTranslate, setDragTranslate] = useState<number | null>(null);
   const panelRef = useRef<HTMLElement | null>(null);
+  const panelBodyRef = useRef<HTMLDivElement | null>(null);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<SummaryPanelDrag | null>(null);
+  const touchDragRef = useRef<SummaryPanelTouchDrag | null>(null);
   const suppressClickRef = useRef(false);
   const peekHeight = 68;
 
-  const startDrag = (event: ReactPointerEvent<HTMLButtonElement>) => {
+  const startDrag = (event: ReactPointerEvent<HTMLElement>) => {
     if (!event.isPrimary || (event.pointerType === "mouse" && event.button !== 0)) return;
     const height = panelRef.current?.getBoundingClientRect().height ?? window.innerHeight * 0.76;
     const maxTranslate = Math.max(0, height - peekHeight);
     const startTranslate = open ? 0 : maxTranslate;
-    dragRef.current = { pointerId: event.pointerId, startY: event.clientY, startTranslate, maxTranslate, currentTranslate: startTranslate, moved: false };
+    dragRef.current = { pointerId: event.pointerId, startY: event.clientY, startTranslate, maxTranslate, currentTranslate: startTranslate, startScrollTop: 0, source: "header", moved: false };
     try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* Pointer capture is optional on older browsers. */ }
   };
-  const moveDrag = (event: ReactPointerEvent<HTMLButtonElement>) => {
+  const startBodyDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!event.isPrimary || event.pointerType !== "mouse" || event.button !== 0 || !open) return;
+    const body = bodyRef.current;
+    if (!body) return;
+    const height = panelRef.current?.getBoundingClientRect().height ?? window.innerHeight * 0.76;
+    const maxTranslate = Math.max(0, height - peekHeight);
+    const scrollsList = body.contains(event.target as Node);
+    dragRef.current = { pointerId: event.pointerId, startY: event.clientY, startTranslate: 0, maxTranslate, currentTranslate: 0,
+      startScrollTop: scrollsList ? body.scrollTop : 0, source: "body", moved: false };
+    try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* Pointer capture is optional on older browsers. */ }
+  };
+  const moveDrag = (event: ReactPointerEvent<HTMLElement>) => {
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
     const delta = event.clientY - drag.startY;
     if (!drag.moved && Math.abs(delta) < 4) return;
     drag.moved = true;
-    drag.currentTranslate = qrOrderSummaryPanelTranslate(drag.startTranslate === 0, drag.maxTranslate + peekHeight, peekHeight, delta);
-    setDragTranslate(drag.currentTranslate);
+    if (drag.source === "body") {
+      const body = bodyRef.current;
+      if (body) body.scrollTop = Math.max(0, drag.startScrollTop - delta);
+      const panelDelta = Math.max(0, delta - drag.startScrollTop);
+      drag.currentTranslate = qrOrderSummaryPanelTranslate(true, drag.maxTranslate + peekHeight, peekHeight, panelDelta);
+      setDragTranslate(panelDelta > 0 ? drag.currentTranslate : null);
+    } else {
+      drag.currentTranslate = qrOrderSummaryPanelTranslate(drag.startTranslate === 0, drag.maxTranslate + peekHeight, peekHeight, delta);
+      setDragTranslate(drag.currentTranslate);
+    }
   };
-  const finishDrag = (event: ReactPointerEvent<HTMLButtonElement>, cancelled = false) => {
+  const finishDrag = (event: ReactPointerEvent<HTMLElement>, cancelled = false) => {
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
     dragRef.current = null;
@@ -181,6 +207,85 @@ function QrOrderSummaryPanel({ amount, peopleLabel, children, footer }: { amount
     if (!cancelled) setOpen(qrOrderSummaryPanelIsOpen(drag.currentTranslate, drag.maxTranslate + peekHeight, peekHeight));
     window.setTimeout(() => { suppressClickRef.current = false; }, 250);
   };
+
+  useEffect(() => {
+    if (!open) return;
+    const body = document.body;
+    const root = document.documentElement;
+    const scrollY = window.scrollY;
+    const previous = {
+      position: body.style.position, top: body.style.top, left: body.style.left, right: body.style.right,
+      width: body.style.width, overflow: body.style.overflow, overscroll: body.style.overscrollBehavior,
+      rootOverflow: root.style.overflow, rootOverscroll: root.style.overscrollBehavior,
+    };
+    body.style.position = "fixed";
+    body.style.top = `-${scrollY}px`;
+    body.style.left = "0";
+    body.style.right = "0";
+    body.style.width = "100%";
+    body.style.overflow = "hidden";
+    body.style.overscrollBehavior = "none";
+    root.style.overflow = "hidden";
+    root.style.overscrollBehavior = "none";
+
+    const scrollBody = bodyRef.current;
+    const panelBody = panelBodyRef.current;
+    const restoreScrollLock = () => {
+      body.style.position = previous.position; body.style.top = previous.top; body.style.left = previous.left;
+      body.style.right = previous.right; body.style.width = previous.width; body.style.overflow = previous.overflow;
+      body.style.overscrollBehavior = previous.overscroll; root.style.overflow = previous.rootOverflow;
+      root.style.overscrollBehavior = previous.rootOverscroll; window.scrollTo(0, scrollY);
+    };
+    if (!scrollBody || !panelBody) return restoreScrollLock;
+
+    const onTouchStart = (event: TouchEvent) => {
+      if (event.touches.length !== 1) { touchDragRef.current = null; return; }
+      const height = panelRef.current?.getBoundingClientRect().height ?? window.innerHeight * 0.76;
+      const scrollsList = scrollBody.contains(event.target as Node);
+      touchDragRef.current = { startY: event.touches[0].clientY, startScrollTop: scrollsList ? scrollBody.scrollTop : 0,
+        maxTranslate: Math.max(0, height - peekHeight), currentTranslate: 0, scrollsList, draggingPanel: false, moved: false };
+    };
+    const onTouchMove = (event: TouchEvent) => {
+      const drag = touchDragRef.current;
+      if (!drag || event.touches.length !== 1) return;
+      const delta = event.touches[0].clientY - drag.startY;
+      if (!drag.moved && Math.abs(delta) < 4) return;
+      drag.moved = true;
+      const panelDelta = Math.max(0, delta - drag.startScrollTop);
+      if (!drag.scrollsList) {
+        if (event.cancelable) event.preventDefault();
+        if (delta <= 0) return;
+      }
+      if (!drag.draggingPanel && panelDelta <= 0) return;
+      drag.draggingPanel = true;
+      if (event.cancelable) event.preventDefault();
+      scrollBody.scrollTop = Math.max(0, drag.startScrollTop - delta);
+      drag.currentTranslate = qrOrderSummaryPanelTranslate(true, drag.maxTranslate + peekHeight, peekHeight, panelDelta);
+      setDragTranslate(drag.currentTranslate);
+    };
+    const finishTouchDrag = (cancelled: boolean) => {
+      const drag = touchDragRef.current;
+      touchDragRef.current = null;
+      if (!drag?.draggingPanel) return;
+      setDragTranslate(null);
+      if (!cancelled) setOpen(qrOrderSummaryPanelIsOpen(drag.currentTranslate, drag.maxTranslate + peekHeight, peekHeight));
+    };
+    const onTouchEnd = () => finishTouchDrag(false);
+    const onTouchCancel = () => finishTouchDrag(true);
+    panelBody.addEventListener("touchstart", onTouchStart, { passive: true });
+    panelBody.addEventListener("touchmove", onTouchMove, { passive: false });
+    panelBody.addEventListener("touchend", onTouchEnd, { passive: true });
+    panelBody.addEventListener("touchcancel", onTouchCancel, { passive: true });
+
+    return () => {
+      panelBody.removeEventListener("touchstart", onTouchStart);
+      panelBody.removeEventListener("touchmove", onTouchMove);
+      panelBody.removeEventListener("touchend", onTouchEnd);
+      panelBody.removeEventListener("touchcancel", onTouchCancel);
+      touchDragRef.current = null;
+      restoreScrollLock();
+    };
+  }, [open]);
 
   return <section aria-label="주문집계 패널" className="fixed inset-x-0 z-40 mx-auto flex w-full max-w-2xl flex-col overflow-hidden rounded-t-3xl border border-[#E1E5E3] shadow-none transition-transform duration-300 ease-out motion-reduce:transition-none"
     ref={panelRef} style={{ bottom: QR_BOTTOM_NAV_HEIGHT, height: "min(76dvh, 560px)", maxHeight: "calc(100dvh - 5.25rem - env(safe-area-inset-bottom))",
@@ -196,8 +301,8 @@ function QrOrderSummaryPanel({ amount, peopleLabel, children, footer }: { amount
         <strong className="ml-auto shrink-0 whitespace-nowrap text-sm tabular-nums">{amount}</strong>
       </span>
     </button>
-    <div className="flex min-h-0 flex-1 flex-col bg-[#F7F8F7] text-slate-900" id="qr-order-summary-body" inert={!open}>
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-2">{children}</div>
+    <div className="flex min-h-0 flex-1 flex-col bg-[#F7F8F7] text-slate-900" id="qr-order-summary-body" inert={!open} onPointerCancel={event => finishDrag(event, true)} onPointerDown={startBodyDrag} onPointerMove={moveDrag} onPointerUp={event => finishDrag(event)} ref={panelBodyRef}>
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-2" ref={bodyRef}>{children}</div>
       {footer}
     </div>
   </section>;
@@ -435,7 +540,7 @@ export default function QrOrderHistory({ titleData, notices = [] }: { titleData:
 
   const orders = payload?.orders ?? emptyOrders;
   const items = payload?.items ?? emptyItems;
-  const ownPendingRequests = (payload?.ownRequests ?? emptyOrders).filter(order => order.status !== "ACCEPTED");
+  const ownPendingRequests = (payload?.ownRequests ?? emptyOwnRequests).filter(order => order.status !== "ACCEPTED");
   const ownRequestItems = payload?.ownRequestItems ?? [];
   const posOrders = payload?.posOrders ?? emptyPosOrders;
   const posItems = payload?.posItems ?? emptyPosItems;
@@ -556,17 +661,19 @@ export default function QrOrderHistory({ titleData, notices = [] }: { titleData:
       {error && <p className="mt-3 rounded-xl bg-red-50 p-3 text-sm text-red-700" role="alert">{error}</p>}
       {!payload && !error && accessState === null && <p className="py-5 text-center text-sm text-slate-500">주문내역을 불러오는 중입니다.</p>}
       {payload && accessState !== "PAYMENT_COMPLETED" && ownPendingRequests.length > 0 && <section aria-label="내 주문 요청" className="mt-3">
-        <h2 className="-mx-1 rounded-[10px] bg-[#F1F5F9] px-3 py-1.5 font-bold">내 주문 요청</h2>
         {ownPendingRequests.map(request => {
           const requestItems = ownRequestItems.filter(item => Number(item.qrOrderId) === Number(request.qrOrderId));
           const discounts = payload.pendingPromotions?.[request.qrOrderId] ?? [];
           const mapped = mapQrPromotionDiscounts(requestItems.map(item => ({ menuId: Number(item.menuId), unitPrice: Number(item.unitPrice) })), discounts);
+          const estimatedTotal = Math.max(0, Number(request.totalAmount) - discounts.reduce((sum, discount) => sum + discount.amount, 0));
+          const peopleLabel = qrRequestPeopleLabel(request);
           return <article className="border-b border-slate-200 py-2" key={request.qrOrderId}>
-          <div className="flex items-center justify-between gap-2 text-sm">
-            <strong>주문 요청 (<time dateTime={request.orderedAt}>{orderTime(request.orderedAt)}</time>)</strong>
-            <span className={request.status === "PENDING" ? "text-amber-700" : "text-red-600"}>
+          <div className="-mx-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 rounded-[10px] bg-[#F1F5F9] px-2.5 py-1.5">
+            <h2 className="shrink-0 whitespace-nowrap text-sm font-bold">주문요청(<time className="font-normal text-slate-500" dateTime={request.orderedAt}>{orderTime(request.orderedAt)}</time>)</h2>
+            <span className={`min-w-[3.5rem] flex-1 text-center text-xs font-semibold ${request.status === "PENDING" ? "text-amber-700" : "text-red-600"}`}>
               {request.status === "PENDING" ? qrOrderApprovalStatusLabel("PENDING") : request.status === "REJECTED" ? qrOrderApprovalStatusLabel("REJECTED") : "요청 취소"}
             </span>
+            <strong className="ml-auto shrink-0 whitespace-nowrap text-right text-sm tabular-nums">{amountNumber(estimatedTotal)}{peopleLabel && <small className="ml-0.5 text-xs font-medium">{peopleLabel}</small>}</strong>
           </div>
           {request.note && request.status === "REJECTED" && <p className="mt-1 text-xs text-red-600">{request.note}</p>}
           <ul className="mt-1 divide-y divide-slate-100">{requestItems.map((item, index) =>
@@ -576,7 +683,6 @@ export default function QrOrderHistory({ titleData, notices = [] }: { titleData:
               <span className="whitespace-nowrap text-right tabular-nums">{won(item.totalAmount)}{mapped.byLine.get(index)?.map(discount => <small className="block text-red-700" key={discount.promotionId}>− {won(discount.amount)}</small>)}</span>
             </li>)}</ul>
           {mapped.unassigned.map(discount => <p className="flex justify-between text-xs text-red-700" key={discount.promotionId}><span>{discount.name}</span><span>− {won(discount.amount)}</span></p>)}
-          <p className="text-right text-sm font-semibold tabular-nums">{won(Math.max(0, Number(request.totalAmount) - discounts.reduce((sum, discount) => sum + discount.amount, 0)))}</p>
         </article>; })}
       </section>}
       {payload?.canViewCurrentVisitOrders && accessState !== "PAYMENT_COMPLETED" && <section aria-label="주문 내역" className="mt-3">

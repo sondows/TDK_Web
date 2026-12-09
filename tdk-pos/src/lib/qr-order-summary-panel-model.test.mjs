@@ -33,6 +33,13 @@ test("order history wires a collapsed, tappable and draggable bottom summary pan
   assert.match(historySource, /onPointerMove=\{moveDrag\}/);
   assert.match(historySource, /onPointerUp=\{event => finishDrag\(event\)\}/);
   assert.match(historySource, /onPointerCancel=\{event => finishDrag\(event, true\)\}/);
+  assert.match(historySource, /onPointerDown=\{startBodyDrag\}/);
+  assert.match(historySource, /panelBody\.addEventListener\("touchmove", onTouchMove, \{ passive: false \}\)/);
+  assert.match(historySource, /if \(event\.cancelable\) event\.preventDefault\(\)/);
+  assert.match(historySource, /scrollBody\.scrollTop = Math\.max\(0, drag\.startScrollTop - delta\)/);
+  assert.match(historySource, /body\.style\.position = "fixed"/);
+  assert.match(historySource, /root\.style\.overscrollBehavior = "none"/);
+  assert.match(historySource, /overflow-y-auto overscroll-contain/);
   assert.match(historySource, /id="qr-order-summary-body" inert=\{!open\}/);
   assert.match(historySource, /\{showSummaryPanel && <QrOrderSummaryPanel/);
   assert.match(historySource, /unifiedRounds\.map\(\(round, index\)/);

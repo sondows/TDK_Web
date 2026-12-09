@@ -1,60 +1,15 @@
 import { createHash } from "node:crypto";
-import { and, eq, inArray, like } from "drizzle-orm";
-import { alias } from "drizzle-orm/mysql-core";
+import { and, eq, like } from "drizzle-orm";
 
 import { db } from "@/db";
-import { menuComponents, menuModifierGroups, menus, modifierGroups, modifierOptions, orderItemOptions, orderItems, orders, tableSessions } from "@/db/schema";
-import { isQrMenuAddonGroupName } from "@/lib/qr-menu-addon-model";
+import { orderItemOptions, orderItems, orders, tableSessions } from "@/db/schema";
 import { getCurrentStaff } from "@/lib/auth";
 import { getCurrentHosStaff } from "@/lib/hos-auth";
 import { getPosLoginMode } from "@/lib/pos-login-mode";
 import { syncRiceOrderItemStock } from "@/lib/rice-stock";
 import { DailyOpeningRequiredError, ensureDailyOpeningCash } from "@/lib/daily-opening-cash";
-import { hasConsistentPotSpiciness } from "@/lib/pos-pot-spiciness";
+import { centsToDecimal, decimalToCents, OrderValidationError, parseRequestedItems, validatePosOrderItems } from "@/lib/pos-order-validation";
 import { lockOrderMenus, readSessionPromotionSummary, recordOrderPromotions } from "@/lib/promotion-store";
-
-type RequestedItem = { menuId: number; qty: number; isComplimentary: boolean; components: Array<{ menuComponentId: number; qty: number }>; options: Array<{ modifierOptionId: number; qty: number }> };
-const CENTS_PER_UNIT = BigInt(100);
-
-function decimalToCents(value: string) {
-  const match = /^(-?)(\d+)(?:\.(\d{1,2}))?$/.exec(value);
-  if (!match) throw new Error("Invalid menu price");
-  const cents = BigInt(match[2]) * CENTS_PER_UNIT + BigInt((match[3] ?? "").padEnd(2, "0") || "0");
-  return match[1] === "-" ? -cents : cents;
-}
-
-function centsToDecimal(value: bigint) {
-  const absolute = value < BigInt(0) ? -value : value;
-  return `${value < BigInt(0) ? "-" : ""}${absolute / CENTS_PER_UNIT}.${(absolute % CENTS_PER_UNIT).toString().padStart(2, "0")}`;
-}
-
-function parseRequestedItems(value: unknown): RequestedItem[] | null {
-  if (!Array.isArray(value) || value.length === 0 || value.length > 100) return null;
-  const quantities = new Map<number, number>();
-  const requested: RequestedItem[] = [];
-  for (const item of value) {
-    if (!item || typeof item !== "object") return null;
-    const row = item as { menuId?: unknown; qty?: unknown; isComplimentary?: unknown; components?: unknown; options?: unknown };
-    const menuId = Number(row.menuId);
-    const qty = Number(row.qty);
-    if (!Number.isSafeInteger(menuId) || menuId <= 0 || !Number.isInteger(qty) || qty <= 0 || qty > 1000) return null;
-    const rawComponents = row.components;
-    const components = rawComponents === undefined ? [] : Array.isArray(rawComponents) ? rawComponents.map(value => {
-      const component = value as { menuComponentId?: unknown; qty?: unknown };
-      return { menuComponentId: Number(component?.menuComponentId), qty: Number(component?.qty) };
-    }) : null;
-    const options = row.options === undefined ? [] : Array.isArray(row.options) ? row.options.map(value => {
-      const option = value as { modifierOptionId?: unknown; qty?: unknown };
-      return { modifierOptionId: Number(option?.modifierOptionId), qty: Number(option?.qty) };
-    }) : null;
-    if ((row.isComplimentary !== undefined && typeof row.isComplimentary !== "boolean") || components === null || components.length > 50 || components.some(component => !Number.isSafeInteger(component.menuComponentId) || component.menuComponentId <= 0 || !Number.isInteger(component.qty) || component.qty < 0 || component.qty > 1_000_000) || new Set(components.map(component => component.menuComponentId)).size !== components.length || options === null || options.length > 30 || options.some(option => !Number.isSafeInteger(option.modifierOptionId) || option.modifierOptionId <= 0 || !Number.isInteger(option.qty) || option.qty <= 0 || option.qty > 100) || new Set(options.map(option => option.modifierOptionId)).size !== options.length) return null;
-    const nextQty = (quantities.get(menuId) ?? 0) + qty;
-    if (!Number.isSafeInteger(nextQty) || nextQty > 1000) return null;
-    quantities.set(menuId, nextQty);
-    requested.push({ menuId, qty, isComplimentary: row.isComplimentary === true, components, options });
-  }
-  return requested;
-}
 
 type Context = { params: Promise<{ sessionId: string }> };
 
@@ -110,71 +65,7 @@ export async function POST(request: Request, { params }: Context) {
 
       const menuIds = [...new Set(requestedItems.map(item => item.menuId))];
       await lockOrderMenus(tx, menuIds);
-      const availableMenus = await tx.select({ menuId: menus.menuId, posName: menus.posName, price: menus.price, prepStationId: menus.prepStationId, kdsKind: menus.kdsKind, kdsGroupKey: menus.kdsGroupKey }).from(menus).where(and(inArray(menus.menuId, menuIds), eq(menus.isActive, 1)));
-      if (availableMenus.length !== menuIds.length) throw new OrderValidationError("판매할 수 없는 메뉴가 포함되어 있습니다.");
-      const menuById = new Map(availableMenus.map(menu => [menu.menuId, menu]));
-
-      const optionIds = [...new Set(requestedItems.flatMap(item => item.options.map(option => option.modifierOptionId)))];
-      const availableOptions = optionIds.length ? await tx.select({
-        menuId: menuModifierGroups.menuId,
-        modifierGroupId: menuModifierGroups.modifierGroupId,
-        groupName: modifierGroups.posName,
-        modifierOptionId: modifierOptions.modifierOptionId,
-        optionName: modifierOptions.posName,
-        priceDelta: modifierOptions.priceDelta,
-      }).from(menuModifierGroups).innerJoin(modifierGroups, eq(modifierGroups.modifierGroupId, menuModifierGroups.modifierGroupId)).innerJoin(modifierOptions, eq(modifierOptions.modifierGroupId, menuModifierGroups.modifierGroupId))
-        .where(and(inArray(menuModifierGroups.menuId, menuIds), inArray(modifierOptions.modifierOptionId, optionIds), eq(modifierOptions.isActive, 1))) : [];
-      const optionByMenuAndId = new Map(availableOptions.filter(option => !isQrMenuAddonGroupName(option.groupName)).map(option => [`${option.menuId}:${option.modifierOptionId}`, option]));
-
-      const componentMenu = alias(menus, "component_menu");
-      const configuredComponents = await tx.select({
-        menuComponentId: menuComponents.menuComponentId,
-        parentMenuId: menuComponents.parentMenuId,
-        componentMenuId: menuComponents.componentMenuId,
-        itemName: componentMenu.posName,
-        prepStationId: componentMenu.prepStationId,
-        active: componentMenu.isActive,
-        qtyPerUnit: menuComponents.qtyPerUnit,
-        printOnReceipt: menuComponents.printOnReceipt,
-      }).from(menuComponents).innerJoin(componentMenu, eq(componentMenu.menuId, menuComponents.componentMenuId)).where(inArray(menuComponents.parentMenuId, menuIds));
-      const componentsByMenu = new Map<number, typeof configuredComponents>();
-      configuredComponents.forEach(component => componentsByMenu.set(component.parentMenuId, [...(componentsByMenu.get(component.parentMenuId) ?? []), component]));
-
-      let orderTotalCents = BigInt(0);
-      const snapshots = requestedItems.map(requested => {
-        const menu = menuById.get(requested.menuId);
-        if (!menu) throw new OrderValidationError("메뉴를 찾을 수 없습니다.");
-        const selectedGroups = new Set<number>();
-        const options = requested.options.map(selected => {
-          const option = optionByMenuAndId.get(`${menu.menuId}:${selected.modifierOptionId}`);
-          if (!option || selectedGroups.has(option.modifierGroupId)) throw new OrderValidationError("메뉴 옵션이 변경되었습니다. 다시 선택해 주세요.");
-          selectedGroups.add(option.modifierGroupId);
-          return { ...option, qty: selected.qty };
-        });
-        const optionCents = options.reduce((sum, option) => sum + decimalToCents(option.priceDelta) * BigInt(option.qty), BigInt(0));
-        const unitPriceCents = requested.isComplimentary ? BigInt(0) : decimalToCents(menu.price) + optionCents;
-        if (unitPriceCents < BigInt(0)) throw new OrderValidationError("메뉴 옵션 금액을 확인해 주세요.");
-        const menuAmountCents = unitPriceCents * BigInt(requested.qty);
-        orderTotalCents += menuAmountCents;
-        const configured = componentsByMenu.get(menu.menuId) ?? [];
-        if (configured.some(component => component.active !== 1)) throw new OrderValidationError("사용할 수 없는 구성 메뉴가 포함되어 있습니다.");
-        const requestedByComponent = new Map(requested.components.map(component => [component.menuComponentId, component.qty]));
-        if (requested.components.length && (requested.components.length !== configured.length || configured.some(component => !requestedByComponent.has(component.menuComponentId)))) throw new OrderValidationError("구성 메뉴 설정이 변경되었습니다. 다시 시도해 주세요.");
-        const components = configured.map(component => {
-          const qty = requestedByComponent.has(component.menuComponentId) ? requestedByComponent.get(component.menuComponentId)! : component.qtyPerUnit * requested.qty;
-          if (!Number.isSafeInteger(qty) || qty < 0 || qty > 1_000_000) throw new OrderValidationError("구성 메뉴 수량을 확인해 주세요.");
-          return { ...component, qty };
-        });
-        return { menu, qty: requested.qty, isComplimentary: requested.isComplimentary, unitPrice: centsToDecimal(unitPriceCents), menuAmount: centsToDecimal(menuAmountCents), components, options };
-      });
-
-      if (!hasConsistentPotSpiciness(snapshots.flatMap(snapshot => {
-        if (snapshot.menu.kdsKind !== "POT") return [];
-        const taste = snapshot.options.find(option => option.groupName === "매운맛" || /^\s*\d+\s*[.번)]/.test(option.optionName));
-        return [{ potKey: snapshot.menu.kdsGroupKey?.trim() || "POT", optionName: taste?.optionName ?? null }];
-      }))) throw new OrderValidationError("같은 냄비 메뉴의 매운맛을 동일하게 선택해 주세요.");
-
-      const totalAmount = centsToDecimal(orderTotalCents);
+      const { snapshots, totalAmount } = await validatePosOrderItems(tx, requestedItems);
       const [orderInsert] = await tx.insert(orders).values({
         sessionId,
         orderType: "POS",
@@ -218,5 +109,3 @@ export async function POST(request: Request, { params }: Context) {
     return Response.json({ success: false, message: "주문 저장에 실패했습니다." }, { status: 500 });
   }
 }
-
-class OrderValidationError extends Error {}

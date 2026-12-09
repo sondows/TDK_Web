@@ -1,6 +1,7 @@
 import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { createHash } from "node:crypto";
 import { db } from "@/db";
-import { diningTables, qrCodes, qrOrderItemOptions, qrOrderItems, qrOrders, qrSessions, qrTableLinks, qrTableOrderClaims, tableSessions } from "@/db/schema";
+import { diningTables, menus, promotionEvents, promotions, qrCodes, qrOrderItemOptions, qrOrderItems, qrOrders, qrSessions, qrTableLinks, qrTableOrderClaims, tableSessions } from "@/db/schema";
 import { confirmQrTableOrderClaim, releasePendingQrTableOrderClaim } from "@/lib/qr-table-order-claims";
 import { getCurrentStaff } from "@/lib/auth";
 import { getCurrentHosStaff } from "@/lib/hos-auth";
@@ -11,7 +12,8 @@ import { canBindAcceptedQrOrderSession, canProcessQrOrder, qrOrderBlockReason } 
 import { qrCustomerSessionExpiredSql } from "@/lib/qr-session-expiry-policy";
 import { findOpenPromotionSession, previewOrderPromotions } from "@/lib/promotion-store";
 import { qrOrderPeople } from "@/lib/qr-orders-list-model";
-import { hasPositiveQrApprovalQuantity, parseQrApprovalEdit, qrApprovalBaselineMatches } from "@/lib/qr-order-approval-edit";
+import { hasPositiveQrApprovalQuantity, parseQrApprovalEdit, parseQrApprovalPreviewQuantities, qrApprovalBaselineMatches } from "@/lib/qr-order-approval-edit";
+import { previewIncrementalQrApprovalPromotions } from "@/lib/qr-promotion-preview-model";
 
 export const dynamic = "force-dynamic";
 
@@ -72,15 +74,55 @@ export async function GET(request: Request) {
     if (previewId !== null) {
       const order = orders.find(candidate => candidate.qrOrderId === Number(previewId) && candidate.canAccept);
       if (!order) return Response.json({ success: false, message: "승인 가능한 대기 주문을 찾을 수 없습니다." }, { status: 409, headers });
+      const quantities = parseQrApprovalPreviewQuantities(new URL(request.url).searchParams.get("quantities"),
+        order.items.map(item => ({ qrOrderItemId: item.qrOrderItemId, qty: item.qty })));
+      if (!quantities) return Response.json({ success: false, message: "미리보기 수량을 확인해 주세요." }, { status: 400, headers });
+      const orderIndex = orders.findIndex(candidate => candidate.qrOrderId === order.qrOrderId);
+      const earlierOrders = order.sessionId === null ? [] : orders.slice(0, orderIndex).filter(candidate =>
+        candidate.canAccept && candidate.sessionId === order.sessionId);
+      const priorRows = earlierOrders.flatMap(candidate => candidate.items.map(item => ({ qrOrderItemId: item.qrOrderItemId, qty: item.qty })));
+      const pendingQuantities = parseQrApprovalPreviewQuantities(new URL(request.url).searchParams.get("pendingQuantities"), priorRows);
+      if (!pendingQuantities) return Response.json({ success: false, message: "회차의 미리보기 수량을 확인해 주세요." }, { status: 400, headers });
       const preview = await db.transaction(async tx => {
         const sessionId = await findOpenPromotionSession(tx, order.tableId, order.sessionId);
-        return previewOrderPromotions(tx, sessionId, order.items.map(item => ({
-          menuId: item.menuId, quantity: item.qty, unitPrice: Number(item.unitPrice),
-        })));
+        const priorSales = earlierOrders.flatMap(candidate => candidate.items.map(item => ({
+          menuId: item.menuId, quantity: pendingQuantities.find(row => row.qrOrderItemId === item.qrOrderItemId)?.qty ?? item.qty,
+          unitPrice: Number(item.unitPrice),
+        })).filter(item => item.quantity > 0));
+        const currentSales = order.items.flatMap(item => {
+          const quantity = quantities.find(row => row.qrOrderItemId === item.qrOrderItemId)?.qty ?? item.qty;
+          return quantity > 0 ? [{ menuId: item.menuId, quantity, unitPrice: Number(item.unitPrice) }] : [];
+        });
+        return previewIncrementalQrApprovalPromotions(
+          sales => previewOrderPromotions(tx, sessionId, sales), priorSales, currentSales);
       }, { isolationLevel: "repeatable read", accessMode: "read only" });
       return Response.json({ success: true, preview }, { headers });
     }
-    return Response.json({ success: true, orders }, { headers });
+    const pendingSessionIds = [...new Set(orders.flatMap(order => order.sessionId === null ? [] : [order.sessionId]))];
+    const menuIds = [...new Set(items.map(item => Number(item.menuId)))];
+    const menuContext = menuIds.length ? await db.select({ menuId: menus.menuId, price: menus.price, isActive: menus.isActive })
+      .from(menus).where(inArray(menus.menuId, menuIds)).orderBy(asc(menus.menuId)) : [];
+    const ruleContext = menuIds.length ? await db.select({ promotionId: promotions.promotionId, menuId: promotions.menuId,
+      revision: promotions.revision, enabled: promotions.enabled, startsAt: promotions.startsAt, endsAt: promotions.endsAt,
+      buyQuantity: promotions.buyQuantity, rewardQuantity: promotions.rewardQuantity, value: promotions.value })
+      .from(promotions).where(inArray(promotions.menuId, menuIds)).orderBy(asc(promotions.promotionId)) : [];
+    const eventContext = pendingSessionIds.length ? await db.select({ eventId: promotionEvents.eventId,
+      sessionId: promotionEvents.sessionId, requestKey: promotionEvents.requestKey, eventType: promotionEvents.eventType,
+      discountDelta: promotionEvents.discountDelta }).from(promotionEvents)
+      .where(inArray(promotionEvents.sessionId, pendingSessionIds)).orderBy(asc(promotionEvents.eventId)) : [];
+    const withPromotionContext = orders.map(order => {
+      const siblings = order.sessionId === null ? [order] : orders.filter(candidate => candidate.sessionId === order.sessionId && candidate.canAccept);
+      const siblingLines = siblings.flatMap(candidate => candidate.items.map(item => [candidate.qrOrderId,
+        item.qrOrderItemId, item.menuId, item.qty, item.unitPrice]));
+      const siblingMenus = new Set(siblingLines.map(line => Number(line[2])));
+      const context = [order.sessionId, siblingLines,
+        menuContext.filter(row => siblingMenus.has(Number(row.menuId))),
+        ruleContext.filter(row => siblingMenus.has(Number(row.menuId))),
+        order.sessionId === null ? [] : eventContext.filter(row => row.sessionId === order.sessionId),
+        Math.floor(Date.now() / 60_000)];
+      return { ...order, promotionContextSignature: createHash("sha256").update(JSON.stringify(context)).digest("hex") };
+    });
+    return Response.json({ success: true, orders: withPromotionContext }, { headers });
   } catch {
     return Response.json({ success: false, message: "QR 주문 대기 목록을 불러오지 못했습니다." }, { status: 503 });
   }

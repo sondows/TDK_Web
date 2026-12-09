@@ -21,6 +21,14 @@ export function qrOrderOptionDisplayLabel(optionName: string, optionQty: number,
   return `${optionName}${optionQty === itemQty ? "" : ` ×${optionQty}`}`;
 }
 
+export function qrRequestPeopleLabel(people: { visitorAdultCount: number | null; visitorChildCount: number | null }): string {
+  const counts = [
+    people.visitorAdultCount !== null && people.visitorAdultCount > 0 ? `성인${people.visitorAdultCount}` : null,
+    people.visitorChildCount !== null && people.visitorChildCount > 0 ? `아동${people.visitorChildCount}` : null,
+  ].filter((count): count is string => count !== null);
+  return counts.length ? `(${counts.join(", ")})` : "";
+}
+
 export function totalQrOrderAmount<T extends { status: string; totalAmount: string | number }>(orders: readonly T[]): number {
   return orders.reduce((total, order) => total + (isBillableQrOrderStatus(order.status) ? Number(order.totalAmount) || 0 : 0), 0);
 }

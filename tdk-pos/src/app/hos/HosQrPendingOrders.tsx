@@ -1,18 +1,20 @@
 "use client";
 import { readJsonResponse } from "@/lib/api-response";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getHosQrOrderNetworkError, getHosQrOrderResponseError } from "@/lib/hos-qr-order-errors";
-import type { previewOrderPromotions } from "@/lib/promotion-store";
 import { qrOrderPeopleLabel } from "@/lib/qr-orders-list-model";
 import { qrApprovalEstimatedLineAmount } from "@/lib/qr-order-approval-edit";
 import { qrOrderApprovalStatusLabel } from "@/lib/qr-order-status-label";
+import { mapQrApprovalPromotionDiscounts } from "@/lib/qr-promotion-preview-model";
+import { qrApprovalPromotionSignature, useQrApprovalPromotions } from "@/lib/use-qr-approval-promotions";
 
 type PendingQrOrder = {
   qrOrderId: number;
   tableId: number;
   tableNo: string;
   sessionId: number | null;
+  promotionContextSignature: string;
   roundNumber: number;
   orderedAt: string;
   visitorAdultCount: number | null;
@@ -24,6 +26,7 @@ type PendingQrOrder = {
   blockedReason: "EXPIRED" | "SESSION_CLOSED" | "TABLE_MISMATCH" | "INVITE_REQUIRED" | "QR_INVALID" | null;
   items: Array<{
     qrOrderItemId: number;
+    menuId: number;
     itemName: string;
     qty: number;
     unitPrice: string;
@@ -36,7 +39,8 @@ type HosOrderDraft = { adult: number | null; child: number | null; initialAdult:
   baseline: { sessionId: number | null; visitorAdultCount: number | null; visitorChildCount: number | null; totalAmount: string;
     people: { origin: "CONFIRMED" | "PENDING" | "UNSPECIFIED"; adult: number | null; child: number | null };
     items: Array<{ qrOrderItemId: number; qty: number }> } };
-const orderSignature = (order: PendingQrOrder) => JSON.stringify([order.sessionId, order.people, order.items.map(item => [item.qrOrderItemId, item.qty, item.totalAmount, item.options])]);
+const orderSignature = (order: PendingQrOrder) => JSON.stringify([order.sessionId, order.people, order.totalAmount,
+  order.items.map(item => [item.qrOrderItemId, item.menuId, item.qty, item.unitPrice, item.totalAmount, item.options])]);
 function buildApprovalEdit(draft: HosOrderDraft) {
   const visitorsChanged = draft.adult !== draft.initialAdult || draft.child !== draft.initialChild;
   const quantities = draft.baseline.items.map(item => ({ qrOrderItemId: item.qrOrderItemId,
@@ -81,12 +85,38 @@ export default function HosQrPendingOrders({ onChanged, onBlockingUiChange, onPe
   const [processingId, setProcessingId] = useState<number | null>(null);
   const [drafts, setDrafts] = useState<Record<number, HosOrderDraft>>({});
   const [rejectPromptId, setRejectPromptId] = useState<number | null>(null);
-  const [promotionPreview, setPromotionPreview] = useState<{
-    id: number; lines?: Awaited<ReturnType<typeof previewOrderPromotions>>; failed?: boolean;
-  } | null>(null);
   const requestSequenceRef = useRef(0);
   const loadInFlightRef = useRef(false);
   const processingIdRef = useRef<number | null>(null);
+  const promotionInputs = useMemo(() => orders.filter(order => order.canAccept).map((order, index, eligibleOrders) => {
+    const draft = drafts[order.qrOrderId];
+    const activeDraft = draft?.signature === orderSignature(order) ? draft : null;
+    const earlierOrders = order.sessionId === null ? [] : eligibleOrders.slice(0, index).filter(candidate => candidate.sessionId === order.sessionId);
+    const pendingQuantities = Object.fromEntries(earlierOrders.flatMap(candidate => {
+      const earlierDraft = drafts[candidate.qrOrderId];
+      const activeEarlierDraft = earlierDraft?.signature === orderSignature(candidate) ? earlierDraft : null;
+      return candidate.items.map(item => [item.qrOrderItemId, activeEarlierDraft?.quantities[item.qrOrderItemId] ?? item.qty]);
+    }));
+    return { qrOrderId: order.qrOrderId, sessionId: order.sessionId, contextSignature: order.promotionContextSignature,
+      pendingQuantities,
+      items: order.items.map(item => ({ qrOrderItemId: item.qrOrderItemId, menuId: item.menuId,
+        qty: activeDraft?.quantities[item.qrOrderItemId] ?? item.qty, unitPrice: item.unitPrice })) };
+  }), [drafts, orders]);
+  const promotionPreviews = useQrApprovalPromotions(promotionInputs);
+  const promotionDisplay = useMemo(() => new Map(orders.map(order => {
+    const draft = drafts[order.qrOrderId];
+    const activeDraft = draft?.signature === orderSignature(order) ? draft : null;
+    const input = promotionInputs.find(candidate => candidate.qrOrderId === order.qrOrderId);
+    const preview = promotionPreviews.get(order.qrOrderId);
+    const signature = input ? qrApprovalPromotionSignature(input) : null;
+    const currentPreview = signature && preview?.signature === signature ? preview : null;
+    const discounts = currentPreview?.status === "ready" ? currentPreview.lines : [];
+    const subtotal = activeDraft ? order.items.reduce((sum, item) => sum + qrApprovalEstimatedLineAmount(item,
+      activeDraft.quantities[item.qrOrderItemId] ?? item.qty), 0) : Number(order.totalAmount);
+    return [order.qrOrderId, { activeDraft, currentPreview, discounts, subtotal,
+      total: Math.max(0, subtotal - discounts.reduce((sum, line) => sum + line.additionalDiscount, 0)),
+      mapped: mapQrApprovalPromotionDiscounts(order.items.map(item => ({ menuId: item.menuId, unitPrice: Number(item.unitPrice) })), discounts) }];
+  })), [drafts, orders, promotionInputs, promotionPreviews]);
   const beginEdit = (order: PendingQrOrder) => setDrafts(current => ({ ...current, [order.qrOrderId]: {
     adult: order.people.adult, child: order.people.child, initialAdult: order.people.adult, initialChild: order.people.child,
     quantities: Object.fromEntries(order.items.map(item => [item.qrOrderItemId, item.qty])), signature: orderSignature(order),
@@ -168,18 +198,6 @@ export default function HosQrPendingOrders({ onChanged, onBlockingUiChange, onPe
     }
   };
 
-  const inspectPromotion = async (id: number) => {
-    setPromotionPreview({ id });
-    try {
-      const response = await fetch(`/api/pos/qr-table-orders?promotionOrderId=${id}`, { cache: "no-store" });
-      const data = await readJsonResponse(response, response.url, "행사 미리보기") as { preview?: Awaited<ReturnType<typeof previewOrderPromotions>> };
-      if (!response.ok || !data.preview) throw new Error("행사 계산 실패");
-      setPromotionPreview(current => current?.id === id ? { id, lines: data.preview } : current);
-    } catch {
-      setPromotionPreview(current => current?.id === id ? { id, failed: true } : current);
-    }
-  };
-
   return <div className="mx-auto h-full min-h-0 w-full max-w-3xl overflow-y-auto overscroll-contain px-2 pb-5" data-hos-qr-pending-orders>
     {decisionError && rejectPromptId === null && <p className="mb-2 rounded-lg bg-red-50 px-3 py-2 text-sm font-semibold text-red-700" role="alert">{decisionError}</p>}
     {loadError && <div className="mb-2 flex items-center justify-between gap-3 rounded-lg bg-red-50 px-3 py-2 text-sm font-semibold text-red-700" role="alert">
@@ -211,22 +229,25 @@ export default function HosQrPendingOrders({ onChanged, onBlockingUiChange, onPe
               {order.note && <p className="mt-1 text-xs leading-5 text-slate-500">{order.note}</p>}
               {blockedLabel(order.blockedReason) && <p className="mt-1 rounded-md bg-amber-50 px-2 py-1.5 text-xs font-semibold text-amber-800" role="status">{blockedLabel(order.blockedReason)}</p>}
               <div className="mt-2 space-y-1.5">
-                {order.items.map(item => {
+                {order.items.map((item, itemIndex) => {
                   const optionText = item.options.map(option => `${option.optionName}${option.qty > 1 ? ` × ${option.qty}` : ""}`).join(", ");
-                  const draft = drafts[order.qrOrderId]; const stale = Boolean(draft && draft.signature !== orderSignature(order)); const activeDraft = stale ? null : draft; const qty = activeDraft?.quantities[item.qrOrderItemId] ?? item.qty; const amount = qrApprovalEstimatedLineAmount(item, qty);
-                  return <div className="py-1" key={item.qrOrderItemId}><div className="grid grid-cols-[minmax(0,1fr)_104px_minmax(64px,auto)] items-start gap-1.5 text-sm"><span className={`min-w-0 break-words font-medium ${qty === 0 ? "text-slate-400 line-through" : "text-slate-800"}`} title={item.itemName}>{item.itemName}</span><span className="flex items-center justify-center gap-0.5 tabular-nums"><button aria-label="품목 수량 감소" className="min-h-8 min-w-8" disabled={!activeDraft || qty <= 0} onClick={() => setDrafts(current => { const currentDraft = current[order.qrOrderId]; if (!currentDraft) return current; return { ...current, [order.qrOrderId]: { ...currentDraft, quantities: { ...currentDraft.quantities, [item.qrOrderItemId]: Math.max(0, qty - 1) } } }; })} style={{ visibility: activeDraft ? "visible" : "hidden" }} tabIndex={activeDraft ? 0 : -1} type="button">−</button><span className="w-6 text-center">{qty}</span><button aria-label="품목 수량 증가" className="min-h-8 min-w-8" disabled={!activeDraft || qty >= 99} onClick={() => setDrafts(current => { const currentDraft = current[order.qrOrderId]; if (!currentDraft) return current; return { ...current, [order.qrOrderId]: { ...currentDraft, quantities: { ...currentDraft.quantities, [item.qrOrderItemId]: Math.min(99, qty + 1) } } }; })} style={{ visibility: activeDraft ? "visible" : "hidden" }} tabIndex={activeDraft ? 0 : -1} type="button">＋</button></span><strong className="shrink-0 text-right tabular-nums text-slate-800">{money(amount)}</strong></div>{optionText && <p className="break-words pl-1 text-xs text-slate-500">{optionText}</p>}</div>;
+                  const display = promotionDisplay.get(order.qrOrderId)!;
+                  const qty = display.activeDraft?.quantities[item.qrOrderItemId] ?? item.qty;
+                  const amount = qrApprovalEstimatedLineAmount(item, qty);
+                  const lineDiscounts = display.mapped.byLine.get(itemIndex) ?? [];
+                  return <div className="py-1" key={item.qrOrderItemId}><div className="grid grid-cols-[minmax(0,1fr)_104px_minmax(64px,auto)] items-start gap-1.5 text-sm"><span className={`min-w-0 break-words font-medium ${qty === 0 ? "text-slate-400 line-through" : "text-slate-800"}`} title={item.itemName}>{item.itemName}{lineDiscounts.map(discount => <small className="block text-red-700" key={discount.promotionId}>{discount.name}</small>)}</span><span className="flex items-center justify-center gap-0.5 tabular-nums"><button aria-label="품목 수량 감소" className="min-h-8 min-w-8" disabled={!display.activeDraft || qty <= 0} onClick={() => setDrafts(current => { const currentDraft = current[order.qrOrderId]; if (!currentDraft) return current; return { ...current, [order.qrOrderId]: { ...currentDraft, quantities: { ...currentDraft.quantities, [item.qrOrderItemId]: Math.max(0, qty - 1) } } }; })} style={{ visibility: display.activeDraft ? "visible" : "hidden" }} tabIndex={display.activeDraft ? 0 : -1} type="button">−</button><span className="w-6 text-center">{qty}</span><button aria-label="품목 수량 증가" className="min-h-8 min-w-8" disabled={!display.activeDraft || qty >= 99} onClick={() => setDrafts(current => { const currentDraft = current[order.qrOrderId]; if (!currentDraft) return current; return { ...current, [order.qrOrderId]: { ...currentDraft, quantities: { ...currentDraft.quantities, [item.qrOrderItemId]: Math.min(99, qty + 1) } } }; })} style={{ visibility: display.activeDraft ? "visible" : "hidden" }} tabIndex={display.activeDraft ? 0 : -1} type="button">＋</button></span><strong className="shrink-0 text-right tabular-nums text-slate-800">{money(amount)}{lineDiscounts.map(discount => <small className="block text-red-700" key={discount.promotionId}>− {money(discount.amount)}</small>)}</strong></div>{optionText && <p className="break-words pl-1 text-xs text-slate-500">{optionText}</p>}</div>;
                 })}
+                {promotionDisplay.get(order.qrOrderId)?.mapped.unassigned.map(discount => <p className="flex justify-between text-xs text-red-700" key={discount.promotionId}><span>{discount.name}</span><span>− {money(discount.amount)}</span></p>)}
               </div>
-              <div className="mt-2 flex items-center justify-between gap-3 pt-1 text-sm font-bold text-slate-800">
-                <span>{drafts[order.qrOrderId] ? "임시 회차합계" : "회차합계"}</span><strong className="shrink-0 text-right tabular-nums">{money(drafts[order.qrOrderId] && drafts[order.qrOrderId].signature === orderSignature(order) ? order.items.reduce((sum, item) => sum + qrApprovalEstimatedLineAmount(item, drafts[order.qrOrderId].quantities[item.qrOrderItemId] ?? item.qty), 0) : order.totalAmount)}</strong>
+              {promotionDisplay.get(order.qrOrderId)?.currentPreview?.status === "failed" && <p className="mt-1 text-xs font-semibold text-amber-800" data-qr-promotion-preview-error role="status">예상 행사 할인을 확인하지 못했습니다. 할인 전 금액을 표시합니다.</p>}
+              {promotionDisplay.get(order.qrOrderId)?.currentPreview?.status === "loading" && <p className="mt-1 text-xs text-slate-500" role="status">예상 행사 할인 확인 중</p>}
+              <div className="mt-2 flex items-center justify-between gap-3 border-t border-slate-100 px-3 py-2 text-sm">
+                <span className="text-slate-500">주문금액</span>
+                <span className="ml-auto flex items-center gap-2 tabular-nums">
+                  {promotionDisplay.get(order.qrOrderId)?.discounts.length ? <del className="text-slate-400">{money(promotionDisplay.get(order.qrOrderId)!.subtotal)}</del> : null}
+                  <strong className="font-bold text-slate-900" data-qr-approval-total>{money(promotionDisplay.get(order.qrOrderId)!.total)}</strong>
+                </span>
               </div>
-              {order.canAccept && !drafts[order.qrOrderId] && <button className="mt-2 text-xs font-semibold text-blue-700" type="button"
-                onClick={() => void inspectPromotion(order.qrOrderId)}>예상 행사 할인 확인</button>}
-              {!drafts[order.qrOrderId] && promotionPreview?.id === order.qrOrderId && <p data-hos-promotion-preview className="mt-1 text-xs text-amber-950" role="status">
-                {promotionPreview.failed ? "행사 계산을 불러오지 못했습니다." : promotionPreview.lines
-                  ? `예상 추가 할인 ${money(promotionPreview.lines.reduce((sum, line) => sum + line.additionalDiscount, 0))} · 할인 미반영 — 결제 연동 전`
-                  : "행사 할인을 계산하고 있습니다."}
-              </p>}
             </article>
           </div>)}
         </div>}

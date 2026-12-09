@@ -47,6 +47,7 @@ export async function commandHomeAssistantSwitch(
   entityId: string,
   desiredState: "on" | "off",
   fetcher: typeof fetch = fetch,
+  waitForState: (milliseconds: number) => Promise<void> = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)),
 ) {
   const response = await request(fetcher, apiUrl(config.baseUrl, `services/switch/turn_${desiredState}`), {
     method: "POST",
@@ -63,7 +64,7 @@ export async function commandHomeAssistantSwitch(
   for (let attempt = 0; attempt < 6; attempt += 1) {
     state = await readHomeAssistantState(config, entityId, fetcher);
     if (state === desiredState) return { success: true as const, state };
-    if (attempt < 5) await new Promise(resolve => setTimeout(resolve, 400));
+    if (attempt < 5) await waitForState(200);
   }
   throw new HomeAssistantApiError("HA_STATE_NOT_CONFIRMED");
 }

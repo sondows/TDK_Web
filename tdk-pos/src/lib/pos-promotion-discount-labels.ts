@@ -1,15 +1,17 @@
 export type AppliedPromotionRule = {
+  promotionId: number;
   name: string;
   discount: number;
 };
 
-/** Formats only positive, server-confirmed promotion discounts for POS detail rows. */
-export function posPromotionDiscountLabels(rules: readonly AppliedPromotionRule[]) {
-  const labels = new Set<string>();
+/** Aggregate confirmed price buckets and sessions by promotion identity. */
+export function posPromotionDiscountRows(rules: readonly AppliedPromotionRule[]) {
+  const rows = new Map<number, { promotionId: number; name: string; amount: number }>();
   for (const rule of rules) {
-    const name = rule.name.trim();
-    if (!name || !Number.isFinite(rule.discount) || rule.discount <= 0) continue;
-    labels.add(name.endsWith("행사 할인") ? name : `${name} 행사 할인`);
+    if (!rule.name.trim() || !Number.isFinite(rule.discount) || rule.discount <= 0) continue;
+    const previous = rows.get(rule.promotionId);
+    rows.set(rule.promotionId, { promotionId: rule.promotionId, name: previous?.name ?? rule.name,
+      amount: (previous?.amount ?? 0) + rule.discount });
   }
-  return [...labels];
+  return [...rows.values()];
 }
