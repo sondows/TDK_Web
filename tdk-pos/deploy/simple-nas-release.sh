@@ -21,7 +21,7 @@ fi
 # SSH supplies a terminal. Renew sudo after a long Docker build if necessary.
 sudo() {
   command sudo -p 'NAS sudo password (input hidden):
-' -v || return
+' -v || fail 'NAS sudo authentication failed or timed out; enter the password in the active SSH terminal prompt'
   command sudo -n "$@"
 }
 

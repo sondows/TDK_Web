@@ -117,7 +117,13 @@ try {
   Invoke-DevelopmentChecks
   if (@(Invoke-Git @('rev-parse', 'HEAD'))[0].Trim() -ne $originalHead) { throw 'Git HEAD changed during tests.' }
   $statusAfter = @(Invoke-Git @('status', '--porcelain=v1', '--untracked-files=all', '--', 'deploy.bat', 'tdk-pos', $excludeLocalHttps))
-  if (($statusAfter -join "`n") -cne ($scopeStatus -join "`n")) { throw 'TDKON file list changed during tests. Review it before committing.' }
+  if (($statusAfter -join "`n") -cne ($scopeStatus -join "`n")) {
+    $statusChanges = @(Compare-Object -ReferenceObject $scopeStatus -DifferenceObject $statusAfter | ForEach-Object {
+      "$($_.SideIndicator) $($_.InputObject)"
+    })
+    $details = if ($statusChanges.Count) { $statusChanges -join "`n" } else { 'Git status ordering or formatting changed.' }
+    throw "TDKON file list changed during tests. Review the paths before committing:`n$details"
+  }
 
   if ($previewPaths.Count) {
     Write-Output 'Staging only reviewed TDKON paths...'

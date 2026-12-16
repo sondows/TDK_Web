@@ -24,7 +24,7 @@ EOF
 cat > "$sandbox/bin/sudo" <<'EOF'
 #!/bin/sh
 if [ "$1" = -p ]; then shift 2; fi
-if [ "$1" = -v ]; then exit 0; fi
+if [ "$1" = -v ]; then [ "${TDK_TEST_SUDO_FAIL:-0}" = 0 ]; exit $?; fi
 [ "$1" = -n ] && shift
 exec "$@"
 EOF
@@ -60,6 +60,13 @@ if TDK_TEST_DIRTY=1 sh "$sandbox/helper.sh" "$TDK_TEST_SHA" > "$sandbox/dirty-so
   echo 'dirty NAS source was built' >&2; exit 1
 fi
 grep -q 'NAS app source has local edits' "$sandbox/dirty-source.txt"
+test ! -s "$TDK_TEST_LOG"
+
+: > "$TDK_TEST_LOG"
+if TDK_TEST_SUDO_FAIL=1 sh "$sandbox/helper.sh" "$TDK_TEST_SHA" > "$sandbox/sudo-fail.txt" 2>&1; then
+  echo 'sudo authentication failure was accepted' >&2; exit 1
+fi
+grep -q 'NAS sudo authentication failed or timed out' "$sandbox/sudo-fail.txt"
 test ! -s "$TDK_TEST_LOG"
 
 : > "$TDK_TEST_LOG"
