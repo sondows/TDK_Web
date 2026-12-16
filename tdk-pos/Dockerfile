@@ -2,7 +2,7 @@ FROM node:22-bookworm-slim AS build
 
 WORKDIR /app
 COPY package.json package-lock.json ./
-RUN npm ci
+RUN npm ci --no-audit --no-fund --foreground-scripts --fetch-retries=5 --fetch-timeout=120000
 COPY . .
 ARG NEXT_PUBLIC_DEVICE_AGENT_URL=http://127.0.0.1:5168
 ENV NEXT_PUBLIC_DEVICE_AGENT_URL=$NEXT_PUBLIC_DEVICE_AGENT_URL

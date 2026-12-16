@@ -5635,3 +5635,9 @@ Files changed for this task: `src/app/webtoon/WebtoonReader.tsx`, `src/app/qrord
 3. PASS: `npm run build` completed, including the embedded TypeScript pass and static page generation. Standalone `npx.cmd tsc --noEmit`, ESLint for both changed files, and targeted `git diff --check` passed. The first reproduced build failed exactly at the eager secret guard; the build after the fix succeeded without the earlier route error. No runtime DB/API request, staging, commit, or deployment was performed.
 
 Files changed for this fix: `src/lib/qr-option-revision.ts`, `src/lib/menu-image-storage.ts`, and `PLANS.md`.
+
+### DEPLOY-NPM-CI-DIAGNOSTICS (IN_PROGRESS)
+
+The NAS excerpt identifies the Docker `RUN npm ci` layer but omits npm's underlying error, so the remote failure cause is not confirmed. Local `npm ci --dry-run --offline` passed and ran the project's `postinstall` script successfully; local Node/npm/Next versions are Node 22.17.0, npm 10.9.2, and Next 16.3.5. Docker is not installed in this workspace, so the NAS Linux install layer cannot be reproduced here.
+
+Updated the Docker install command to skip the nonessential npm audit/funding requests, retry transient fetch failures five times with a 120-second timeout, and print lifecycle script output in the build log. This preserves normal dependency installation and lifecycle scripts. Validate the changed command with an offline dry run and `git diff --check`; do not redeploy until the NAS's detailed `npm error` output confirms whether this resolves the failure. Existing container was not replaced; no deployment was run.
