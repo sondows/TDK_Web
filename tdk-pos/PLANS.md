@@ -5651,3 +5651,9 @@ The latest NAS output fails before Docker build: `sudo` times out waiting for it
 ### RELEASE-PREP-FILE-CHANGE-DIAGNOSTIC (IN_PROGRESS)
 
 The latest release preflight's local checks and TEST QR integration checks passed, then its before/after Git status comparison stopped before staging/commit. The console summary did not identify the paths, and the current worktree has no transient path beyond the three known local edits, so the specific status change cannot be inferred afterward. Updated `prepare-release.ps1` to include the exact added/removed status rows in future mismatch reports. No release-preparation script or deployment was run from this session; no commit/push occurred.
+
+### DOCKER-NPM-CI-POSTINSTALL-SCRIPT (FIXED)
+
+The NAS BuildKit log identified the exact cause: Docker copied only `package.json` and `package-lock.json`, then ran `npm ci`; the declared `postinstall` calls `scripts/patch-next-devtools-pointer-lifecycle.mjs`, which was not copied into `/app` until the later `COPY . .` layer. Added an explicit `COPY` for that script before `npm ci`. This preserves the postinstall patch and its normal dependency checks. Corrected Compose progress option placement to the global form `docker compose --progress plain build ...`, and updated the isolated shell test assertions. NAS reports its Compose version accepts this option position.
+
+Verification: NAS log confirms the previous existing container was not replaced. The shell release helper syntax and isolated success/failure/authentication tests pass; targeted `git diff --check` passes. Docker is unavailable in the local environment, so a full image build has not yet been run. No NAS build, deployment, commit, or push was performed by this session.

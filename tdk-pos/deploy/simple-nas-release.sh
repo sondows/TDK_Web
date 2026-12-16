@@ -42,10 +42,10 @@ tr -d '\r' < .env.production | grep -Eq '^DB_NAME=TDK_POS$' || fail 'production 
 sudo docker compose config --quiet || fail 'Docker Compose configuration is invalid'
 if [ "$agent_url" = - ]; then
   printf 'Building with the Dockerfile Device Agent default.\n'
-  sudo docker compose build --progress plain tdk-pos || fail 'Docker image build failed; existing container was not replaced'
+  sudo docker compose --progress plain build tdk-pos || fail 'Docker image build failed; existing container was not replaced'
 else
   printf 'Building with Device Agent URL %s\n' "$agent_url"
-  sudo docker compose build --progress plain --build-arg "NEXT_PUBLIC_DEVICE_AGENT_URL=$agent_url" tdk-pos || fail 'Docker image build failed; existing container was not replaced'
+  sudo docker compose --progress plain build --build-arg "NEXT_PUBLIC_DEVICE_AGENT_URL=$agent_url" tdk-pos || fail 'Docker image build failed; existing container was not replaced'
 fi
 sudo docker compose up -d --no-deps --no-build --force-recreate tdk-pos || fail 'container replacement failed; inspect NAS and rebuild after fixing the error'
 

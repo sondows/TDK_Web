@@ -33,7 +33,7 @@ cat > "$sandbox/bin/docker" <<'EOF'
 printf '%s\n' "$*" >> "$TDK_TEST_LOG"
 case "$1 $2 $3" in
   'compose config --quiet') exit 0 ;;
-  'compose build --progress') [ "${TDK_TEST_BUILD_FAIL:-0}" = 0 ] ;;
+  'compose --progress plain') [ "${TDK_TEST_BUILD_FAIL:-0}" = 0 ] ;;
   'compose up -d') [ "${TDK_TEST_UP_FAIL:-0}" = 0 ] ;;
   'compose ps -q') echo fake-container ;;
   'inspect --format '*) echo "${TDK_TEST_HEALTH:-healthy}" ;;
@@ -44,7 +44,7 @@ chmod +x "$sandbox/bin/git" "$sandbox/bin/sudo" "$sandbox/bin/docker"
 
 sh "$sandbox/helper.sh" "$TDK_TEST_SHA" > "$sandbox/success.txt"
 grep -q '^DEPLOYMENT COMPLETE:' "$sandbox/success.txt"
-grep -q '^compose build --progress plain tdk-pos$' "$TDK_TEST_LOG"
+grep -q '^compose --progress plain build tdk-pos$' "$TDK_TEST_LOG"
 grep -q '^compose up -d' "$TDK_TEST_LOG"
 if grep -Eiq 'save|backup|rollback' "$TDK_TEST_LOG"; then echo 'unexpected backup or rollback' >&2; exit 1; fi
 
@@ -81,6 +81,6 @@ if TDK_TEST_UP_FAIL=1 sh "$sandbox/helper.sh" "$TDK_TEST_SHA" http://127.0.0.1:5
   echo 'failed container replacement was accepted' >&2; exit 1
 fi
 grep -q 'container replacement failed' "$sandbox/up-fail.txt"
-grep -q '^compose build --progress plain --build-arg NEXT_PUBLIC_DEVICE_AGENT_URL=http://127.0.0.1:5169 tdk-pos$' "$TDK_TEST_LOG"
+grep -q '^compose --progress plain build --build-arg NEXT_PUBLIC_DEVICE_AGENT_URL=http://127.0.0.1:5169 tdk-pos$' "$TDK_TEST_LOG"
 
 printf 'PASS: simple NAS release, SHA guard, build failure, container failure, optional Device Agent port\n'
