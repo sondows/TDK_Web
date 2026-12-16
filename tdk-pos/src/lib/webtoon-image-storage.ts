@@ -7,7 +7,11 @@ import { isWebtoonAssetId } from "@/lib/webtoon-model";
 
 export const WEBTOON_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
 const MAX_PIXELS = 40_000_000;
-const storagePath = () => process.env.WEBTOON_IMAGE_STORAGE_PATH || path.join(process.cwd(), ".pos-runtime", "webtoons");
+const storagePath = () => process.env.WEBTOON_IMAGE_STORAGE_PATH || path.join(
+  process.cwd(),
+  process.env.NODE_ENV === "production" ? "storage" : ".pos-runtime",
+  "webtoons",
+);
 
 function imagePath(assetId: string) {
   if (!isWebtoonAssetId(assetId)) throw new Error("Invalid webtoon image id");

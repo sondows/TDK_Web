@@ -10,10 +10,10 @@ This deployment runs only the Next.js app. It connects to the existing NAS Maria
 4. Prepare the existing upload directories in the project directory on the NAS:
 
    ```sh
-   mkdir -p public/uploads/menu storage/receipt-logo
+   mkdir -p public/uploads/menu storage/receipt-logo storage/webtoons
    ```
 
-   The container runs as the `node` user (UID/GID 1000 in the selected image). Grant that user read/write access to both bind-mounted directories using the NAS ACL or ownership settings. Copy existing menu uploads and receipt logos into these directories before starting. Back up both directories with the database. Menu image URLs and the selected receipt logo filename are stored in MariaDB, while the image bytes are files.
+   The container runs as the `node` user (UID/GID 1000 in the selected image). Grant that user read/write access to all bind-mounted upload directories using the NAS ACL or ownership settings. For a Linux filesystem, for example, run `sudo chown -R 1000:1000 storage/webtoons` after creating the folder. Copy existing menu uploads and receipt logos into these directories before starting. Back up the upload directories with the database. Menu image URLs, webtoon image IDs, and the selected receipt logo filename are stored in MariaDB, while the image bytes are files.
 
 5. Production session/grant cookies use the `Secure` flag. Put an HTTPS reverse proxy in front of the app for browser use. Port 3000 remains the configured upstream and direct port mapping. Verify the NAS reverse proxy and firewall settings before opening access outside the LAN.
 
@@ -34,7 +34,7 @@ docker compose logs -f tdk-pos
 
 The healthcheck calls the existing `GET /api/pos-settings/login-mode` endpoint from inside the container. It checks that the server responds and can read `system_settings` from MariaDB. Docker does not automatically restart a merely unhealthy container; `restart: unless-stopped` restarts it after process exit or host restart.
 
-The menu image directory is mounted at its existing default `/app/public/uploads/menu`; the receipt logo directory is mounted at `/app/storage/receipt-logo`. Static assets elsewhere under `public` are copied into the image. Uploaded menu images are served through the existing `/api/menu-images/...` route. Do not change the storage path environment variables unless the matching bind mounts are changed too.
+The menu image directory is mounted at its existing default `/app/public/uploads/menu`; the receipt logo directory is mounted at `/app/storage/receipt-logo`; webtoon image bytes are stored at `/app/storage/webtoons` through `WEBTOON_IMAGE_STORAGE_PATH`. Static assets elsewhere under `public` are copied into the image. Uploaded menu images are served through the existing `/api/menu-images/...` route. Do not change the storage path environment variables unless the matching bind mounts are changed too.
 
 ## Database preparation
 

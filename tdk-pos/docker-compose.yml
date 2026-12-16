@@ -11,6 +11,7 @@ services:
       QR_TITLE_IMAGE_STORAGE_PATH: /app/storage/qr-title
       QR_NOTICE_IMAGE_STORAGE_PATH: /app/storage/qr-notices
       TDKTV_IMAGE_STORAGE_PATH: /app/storage/tdktv-images
+      WEBTOON_IMAGE_STORAGE_PATH: /app/storage/webtoons
     network_mode: host
     volumes:
       - ./public/uploads/menu:/app/public/uploads/menu
@@ -20,5 +21,10 @@ services:
       - type: bind
         source: ./storage/tdktv-images
         target: /app/storage/tdktv-images
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./storage/webtoons
+        target: /app/storage/webtoons
         bind:
           create_host_path: false

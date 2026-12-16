@@ -106,3 +106,20 @@
 | managed_devices_add_adm_hos.sql | managed_devices | REVIEW_REQUIRED (objects exist; definition not proven) | REVIEW_REQUIRED (objects exist; definition not proven) |
 | staff_common_pin_hos_production.sql | staff | REVIEW_REQUIRED (objects exist; definition not proven) | REVIEW_REQUIRED (objects exist; definition not proven) |
 | staff_common_pin_hos_test.sql | staff | REVIEW_REQUIRED (objects exist; definition not proven) | REVIEW_REQUIRED (objects exist; definition not proven) |
+
+## Direct metadata audit — DB-MIGRATION-FINAL (2026-12-16)
+
+`SELECT DATABASE(), VERSION()` confirmed the connection targets `TDK_POS_TEST` and `TDK_POS`, both MariaDB 10.11.18. Compared the 98 table declarations in `src/db/schema.ts` using `information_schema` (table engine/collation, columns/types/null/defaults, indexes, checks, and foreign-key semantics). Production has 95/98 declared tables. The only missing source-declared tables are the three webtoon tables below. The 95 shared tables have matching index, constraint, engine, and collation metadata; their column definitions match except for the known TEST-only `managed_devices.device_type` ADM/HOS enum and `adm_enabled`/`hos_enabled` columns. No attempt was made to synchronize that intentional difference.
+
+| SQL | Objects | TEST | Production |
+| --- | --- | --- | --- |
+| 20261216_webtoons_TEST.sql | webtoon_display_settings, webtoons, webtoon_assets | PRESENT — direct definitions match the migration and `src/db/schema.ts` | N/A |
+| 20261216_webtoons_PROPOSED_PRODUCTION.sql | webtoon_display_settings, webtoons, webtoon_assets | PRESENT — direct definitions match the migration and `src/db/schema.ts` | APPLIED 2026-12-16 — all three tables verified |
+| 20261217_webtoon_scene_gap_TEST.sql | webtoons.scene_gap_px | PRESENT — `INT UNSIGNED NOT NULL DEFAULT 0` | N/A |
+| 20261217_webtoon_scene_gap_PROPOSED_PRODUCTION.sql | webtoons.scene_gap_px | PRESENT — `INT UNSIGNED NOT NULL DEFAULT 0` | APPLIED 2026-12-16 — column verified |
+
+Other current source-declared localization, common-option, order-snapshot, and AI tables are present in both DBs; no shared-table metadata differences were detected for those areas. The user confirmed a recent verified TDK_POS backup exists and explicitly directed creation; backup path/checksum/restore evidence was not supplied for independent review. The production app DB account has CREATE, ALTER, INDEX, REFERENCES and normal DML privileges on `TDK_POS`.
+
+Applied SQL: `20261216_webtoons_PROPOSED_PRODUCTION.sql` then `20261217_webtoon_scene_gap_PROPOSED_PRODUCTION.sql`. Post-check confirmed all columns, indexes, checks, foreign keys, engines and collation against TEST/source. Only the migration's singleton display-settings row was created (`setting_id=1`, `columns=1`, `revision=0`); `webtoons` and `webtoon_assets` remain empty. No existing production business data was altered.
+
+Image storage audit: the attached production error confirms `EACCES` at `mkdir('/app/.pos-runtime')`. Runtime code now defaults to `/app/storage/webtoons` in production, and Compose sets that path and binds `./storage/webtoons`. Compose YAML parsing and the path/mount assertion passed. NAS folder existence/ownership and live write permission have not been verified. These source changes have not been deployed.

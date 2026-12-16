@@ -39,8 +39,16 @@ export async function POST(request: Request) {
     });
     return Response.json({ success: true, webtoon: await getAdminWebtoon(id) }, { status: 201, headers: noStore });
   } catch (error) {
-    const duplicate = (error as { code?: string }).code === "ER_DUP_ENTRY";
-    return Response.json({ success: false, message: duplicate ? "이미 사용 중인 공개 주소입니다." : "웹툰을 등록하지 못했습니다." }, { status: duplicate ? 409 : 500, headers: noStore });
+    const code = (error as { code?: string }).code;
+    console.error("Admin webtoon creation failed", { code: code ?? "UNKNOWN" });
+    const duplicate = code === "ER_DUP_ENTRY";
+    const schemaMissing = code === "ER_NO_SUCH_TABLE" || code === "ER_BAD_FIELD_ERROR";
+    const permissionDenied = code === "ER_TABLEACCESS_DENIED_ERROR" || code === "ER_DBACCESS_DENIED_ERROR" || code === "ER_COLUMNACCESS_DENIED_ERROR";
+    const message = duplicate ? "이미 사용 중인 공개 주소입니다."
+      : schemaMissing ? "웹툰 저장용 데이터베이스 구조가 준비되지 않았습니다. 관리자에게 문의해 주세요."
+        : permissionDenied ? "웹툰 저장 권한이 부족합니다. 관리자에게 문의해 주세요."
+          : "웹툰을 등록하지 못했습니다. 입력한 내용은 화면에 유지됩니다.";
+    return Response.json({ success: false, message }, { status: duplicate ? 409 : schemaMissing || permissionDenied ? 503 : 500, headers: noStore });
   }
 }
 

@@ -33,7 +33,17 @@ export async function POST(request: Request, context: Context) {
   } catch (error) {
     if (saved) await removeWebtoonImage(assetId).catch(() => undefined);
     const code = (error as { code?: string }).code;
-    return Response.json({ success: false, message: code === "ER_NO_REFERENCED_ROW_2" ? "Webtoon not found." : error instanceof Error ? error.message : "Image upload failed." }, { status: code === "ER_NO_REFERENCED_ROW_2" ? 404 : 400, headers });
+    console.error("Admin webtoon image upload failed", { code: code ?? "UNKNOWN" });
+    const schemaMissing = code === "ER_NO_SUCH_TABLE" || code === "ER_BAD_FIELD_ERROR";
+    const permissionDenied = code === "ER_TABLEACCESS_DENIED_ERROR" || code === "ER_DBACCESS_DENIED_ERROR" || code === "ER_COLUMNACCESS_DENIED_ERROR";
+    const storageUnavailable = code === "EACCES" || code === "EPERM" || code === "EROFS" || code === "ENOSPC";
+    const message = code === "ER_NO_REFERENCED_ROW_2" ? "웹툰을 찾을 수 없습니다."
+      : schemaMissing ? "웹툰 이미지용 데이터베이스 구조가 준비되지 않았습니다. 관리자에게 문의해 주세요."
+        : permissionDenied ? "웹툰 이미지 저장 권한이 부족합니다. 관리자에게 문의해 주세요."
+          : storageUnavailable ? "웹툰 이미지 저장 공간을 사용할 수 없습니다. 관리자에게 문의해 주세요."
+            : "이미지 업로드에 실패했습니다. 파일을 확인한 뒤 다시 시도해 주세요.";
+    const status = code === "ER_NO_REFERENCED_ROW_2" ? 404 : schemaMissing || permissionDenied || storageUnavailable ? 503 : 400;
+    return Response.json({ success: false, message }, { status, headers });
   }
 }
 
