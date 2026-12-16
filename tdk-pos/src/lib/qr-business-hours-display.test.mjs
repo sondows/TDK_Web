@@ -27,13 +27,17 @@ test("week rows show actual holiday names, holiday closure, temporary closure, a
   assert.equal(newYear.holidayName, "신정");
   assert.equal(newYear.hours.closed, true);
   assert.equal(newYear.closedLabel, "휴무");
+  assert.equal(newYear.closedKind, "off");
   assert.deepEqual(newYear.notes, ["신정"]);
   const special = rows.find(row => row.date === "2027-01-02");
   assert.equal(special.hours.openTime, "11:00");
   assert.ok(special.notes.includes("임시 영업시간"));
+  assert.deepEqual(special.noteKeys, ["specialHours"]);
   const closure = rows.find(row => row.date === "2027-01-03");
   assert.equal(closure.hours.closed, true);
   assert.equal(closure.closedLabel, "임시 휴무");
+  assert.equal(closure.closedKind, "temporaryClosed");
+  assert.deepEqual(closure.noteKeys, [null, null]);
   assert.ok(closure.notes.includes("매장 사정"));
   assert.ok(closure.notes.includes("대체공휴일"));
 });
@@ -68,6 +72,7 @@ test("temporary open hours on a holiday keep holiday name separate from two sche
   assert.equal(row.hours.openTime, "11:00");
   assert.equal(row.closedLabel, null);
   assert.deepEqual(row.notes, ["기독탄신일", "임시 영업시간"]);
+  assert.deepEqual(row.noteKeys, [null, "specialHours"]);
 });
 
 test("today override times appear in today's weekly schedule", () => {

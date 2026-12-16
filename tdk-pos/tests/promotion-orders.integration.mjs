@@ -13,10 +13,10 @@ const hash = value => createHash("sha256").update(value).digest("hex");
 const api = "/api/pos/qr-table-orders";
 const sessionPath = id => `/api/table-sessions/${id}/orders`;
 
-async function call(path, { cookie, body, method = body ? "POST" : "GET", status = 200 } = {}) {
+async function call(path, { cookie, body, method = body ? "POST" : "GET", status = 200, headers = {} } = {}) {
   const response = await fetch(new URL(path, base), {
     method, redirect: "manual", cache: "no-store", signal: AbortSignal.timeout(30000),
-    headers: { ...(cookie && { cookie }), ...(body && { origin: base.origin, "content-type": "application/json" }) },
+    headers: { ...(cookie && { cookie }), ...(body && { origin: base.origin, "content-type": "application/json" }), ...headers },
     body: body && JSON.stringify(body),
   });
   const data = await response.clone().json().catch(() => null);
@@ -37,9 +37,15 @@ const menus = [];
 const qrEditModifierGroupIds = [];
 const customers = [];
 const partyGroupIds = [];
+const mergePairs = [];
 const staffSessions = [];
 const trustIds = [];
 const previewKdsTaskIds = [];
+const visitOperationsConcurrency = process.argv.includes("--controlled-visit-operations");
+const cashOperationsConcurrency = process.argv.includes("--controlled-cash-operations");
+const hosFullConcurrency = process.argv.includes("--controlled-hos-full-cancellation");
+const controlledConcurrency = process.argv.includes("--controlled-payment-cancellation") || visitOperationsConcurrency || cashOperationsConcurrency || hosFullConcurrency;
+const cashCheckRequestKeys = [];
 let staffId;
 let noPosStaffId;
 let openingFundId = null;
@@ -103,8 +109,8 @@ try {
   assert.equal((await first("SELECT DATABASE() AS name")).name.toUpperCase(), "TDK_POS_TEST");
   const salt = randomBytes(16).toString("hex");
   const pinHash = `scrypt$16384$8$1$${salt}$${scryptSync("019374", salt, 64).toString("hex")}`;
-  staffId = await inserted(`INSERT INTO staff (staff_code,name,employee_pin_hash,role,is_active,pos_enabled,hos_enabled,admin_enabled)
-    VALUES (?,?,?,'MANAGER',1,1,1,1)`, [tag, tag, pinHash]);
+  staffId = await inserted(`INSERT INTO staff (staff_code,name,admin_login_id,employee_pin_hash,role,is_active,pos_enabled,hos_enabled,admin_enabled)
+    VALUES (?,?,?,?,'MANAGER',1,1,1,1)`, [tag, tag, tag.toLowerCase(), pinHash]);
   const openingSetting = await first("SELECT setting_value FROM system_settings WHERE setting_key='business_opening_cash_enabled'");
   if (openingSetting?.setting_value === "1") {
     openingBusinessDate = (await first("SELECT DATE_FORMAT(CURRENT_DATE(), '%Y-%m-%d') AS businessDate")).businessDate;
@@ -189,7 +195,7 @@ try {
   const cancelQty = async (visit, orderId, qty) => {
     const row = await first("SELECT order_item_id FROM order_items WHERE order_id=? AND menu_id=?", [orderId, menuId]);
     return call("/api/order-items/cancellations/batch", { cookie: pos, body: {
-      currentSessionId: visit.sessionId, reason: "고객 요청", cancellations: [{ orderItemId: row.order_item_id, qty }],
+      currentSessionId: visit.sessionId, reason: "고객 요청", loginId: tag.toLowerCase(), pin: "019374", cancellations: [{ orderItemId: row.order_item_id, qty }],
     } });
   };
   const group = async visits => {
@@ -207,6 +213,384 @@ try {
     assert.deepEqual(sale.payments.filter(row => row.status === "APPROVED").map(row => [row.methodCode, row.appliedAmount]), tenders);
     return sale;
   };
+
+  if (process.argv.includes("--hos-detail-consistency")) {
+    const { verifyHosDetailConsistency } = await import("./hos-detail-consistency.mjs");
+    await verifyHosDetailConsistency({ call, table, order, sea, cancelQty, readBill, act, cash, complete, pos, hos, query });
+  } else if (process.argv.includes("--hos-integration-scope")) {
+    const hosDetail = async visit => (await call(`/api/hos/tables/${visit.id}`, { cookie: hos })).data;
+    const left = await table();
+    const right = await table();
+    await call(`/api/table-sessions/${left.sessionId}`, { method: "PUT", cookie: pos, body: { personCount: 3, babyCount: 1 } });
+    const firstOrder = await order(left.sessionId, [sea(2)]);
+    await order(right.sessionId, [{ menuId: stewId, qty: 1 }]);
+    await group([left, right]);
+    await order(left.sessionId, [sea(1)]);
+    let [leftDetail, rightDetail] = await Promise.all([hosDetail(left), hosDetail(right)]);
+    let bill = await readBill(left);
+    assert.deepEqual([leftDetail.session.personCount, leftDetail.session.babyCount], [3, 1]);
+    assert.equal((await first("SELECT people_count_source AS source FROM table_sessions WHERE session_id=?", [left.sessionId])).source, "STAFF");
+    assert.deepEqual([leftDetail.confirmedAmounts.subtotal, leftDetail.confirmedAmounts.promotionDiscount,
+      leftDetail.confirmedAmounts.finalTotal, rightDetail.confirmedAmounts.finalTotal, bill.total], [3000, 1000, 2000, 10000, 12000]);
+    await cancelQty(left, firstOrder.orderId, 1);
+    [leftDetail, rightDetail] = await Promise.all([hosDetail(left), hosDetail(right)]);
+    bill = await readBill(left);
+    assert.deepEqual([leftDetail.confirmedAmounts.subtotal, leftDetail.confirmedAmounts.promotionDiscount,
+      leftDetail.confirmedAmounts.finalTotal, rightDetail.confirmedAmounts.finalTotal, bill.total], [2000, 0, 2000, 10000, 12000]);
+    assert.deepEqual(leftDetail.orders.map(row => row.sessionId), [left.sessionId, left.sessionId]);
+    assert.deepEqual(rightDetail.orders.map(row => row.sessionId), [right.sessionId]);
+    console.log("PASS party POS/HOS: staff counts, additional order and partial cancellation, distinct visit and combined payment scope");
+
+    const destination = await table();
+    const sourceA = await table();
+    const sourceB = await table();
+    await order(destination.sessionId, [{ menuId: stewId, qty: 1 }]);
+    const placedA = await order(sourceA.sessionId, [sea(3)]);
+    const placedB = await order(sourceB.sessionId, [sea(3)]);
+    const beforeA = await hosDetail(sourceA);
+    const beforeB = await hosDetail(sourceB);
+    for (const source of [sourceA, sourceB]) {
+      mergePairs.push([source.sessionId, destination.sessionId]);
+      await call(`/api/table-sessions/${source.sessionId}/merge`, { cookie: pos, body: { destinationTableId: destination.id } });
+    }
+    const merged = await hosDetail(destination);
+    const mergedBill = await readBill(destination);
+    assert.deepEqual([merged.confirmedAmounts.subtotal, merged.confirmedAmounts.promotionDiscount,
+      merged.confirmedAmounts.finalTotal, mergedBill.total], [16000, 2000, 14000, 14000]);
+    for (const [prior, placed] of [[beforeA, placedA], [beforeB, placedB]]) {
+      const allocation = prior.confirmedDiscounts.byItem.find(row => row.orderId === placed.orderId);
+      assert.ok(allocation && allocation.amount === 1000);
+      assert.ok(merged.confirmedDiscounts.byItem.some(row => row.orderItemId === allocation.orderItemId && row.amount === 1000));
+    }
+    assert.equal(new Set(merged.orders.map(row => row.orderId)).size, 3);
+    console.log("PASS multi-source merge POS/HOS: each source promotion attribution and non-duplicated total");
+  } else if (process.argv.includes("--hos-full-cancellation-only") || process.argv.includes("--hos-full-detail-only")) {
+    const detail = async visit => (await call(`/api/hos/tables/${visit.id}`, { cookie: hos })).data;
+    const endpoint = visit => `/api/hos/tables/${visit.id}/cancel-all-orders`;
+    const full = (visit, snapshot, status = 200, extra = {}) => call(endpoint(visit), { cookie: hos, status,
+      body: { sessionId: visit.sessionId, orderSnapshot: snapshot, ...extra } });
+    const normal = await table();
+    const normalOrder = await order(normal.sessionId, [sea(3), { menuId: stewId, qty: 1 }]);
+    const normalTaskKey = tag + "-hos-full";
+    const normalTaskId = await inserted(`INSERT INTO kds_tasks (order_id,task_key,member_items,kind,compatibility_key,status,
+      cooking_started_at_ms,cooking_completed_at_ms,changed_at_ms) VALUES (?,?,?,'SOLO',?,'DONE',1000,2000,2000)`,
+    [normalOrder.orderId, normalTaskKey, "[]", normalTaskKey]);
+    previewKdsTaskIds.push([normalTaskId, normalTaskKey]);
+    const normalKds = await query("SELECT * FROM kds_tasks WHERE task_id=?", [normalTaskId]);
+    await call(`/api/table-sessions/${normal.sessionId}/discounts`, { cookie: pos, body: { discounts: [{ type: "AMOUNT", amount: 250 }] } });
+    const normalDetail = await detail(normal);
+    assert.match(normalDetail.orderSnapshot, /^[0-9a-f]{64}$/);
+    assert.equal((await detail(normal)).orderSnapshot, normalDetail.orderSnapshot);
+    await call(endpoint(normal), { body: { sessionId: normal.sessionId, orderSnapshot: normalDetail.orderSnapshot }, status: 401 });
+    await call(endpoint(normal), { cookie: pos, body: { sessionId: normal.sessionId, orderSnapshot: normalDetail.orderSnapshot }, status: 401 });
+    await call(endpoint(normal), { cookie: hos, body: { sessionId: normal.sessionId }, status: 400 });
+    await full(normal, "0".repeat(64), 409);
+    await full(normal, normalDetail.orderSnapshot, 409, { sessionId: normal.sessionId + 999999 });
+    await call(endpoint(normal), { cookie: `${pos}; ${hos}`, body: { sessionId: normal.sessionId,
+      orderSnapshot: normalDetail.orderSnapshot, staffId: 1, cancellations: [] } });
+    const normalHistory = await query(`SELECT c.cancelled_qty,c.cancelled_by_staff_id FROM order_item_cancellations c
+      JOIN order_items i USING(order_item_id) WHERE i.order_id=? ORDER BY c.cancellation_id`, [normalOrder.orderId]);
+    assert.deepEqual(normalHistory.map(row => [row.cancelled_qty, row.cancelled_by_staff_id]), [[3, staffId], [1, staffId]]);
+    assert.deepEqual(await query("SELECT * FROM kds_tasks WHERE task_id=?", [normalTaskId]), normalKds);
+    await full(normal, normalDetail.orderSnapshot, 409);
+    console.log("PASS HOS full cancellation: personal HOS actor, server targets, malformed/auth and repeat rejection");
+    await full(normal, (await detail(normal)).orderSnapshot, 409);
+    await call("/api/hos/tables/0/cancel-all-orders", { cookie: hos, body: { sessionId: normal.sessionId, orderSnapshot: normalDetail.orderSnapshot }, status: 400 });
+    const inactive = await table(false);
+    await full(inactive, normalDetail.orderSnapshot, 409, { sessionId: normal.sessionId });
+    noPosStaffId = await inserted(`INSERT INTO staff (staff_code,name,employee_pin_hash,role,is_active,pos_enabled,hos_enabled,admin_enabled)
+      VALUES (?,?,?,'STAFF',1,0,0,0)`, [tag + "N", tag + " disabled HOS", pinHash]);
+    const disabledHos = await credential("HOS", "HOS", noPosStaffId);
+    await call(endpoint(normal), { cookie: disabledHos, body: { sessionId: normal.sessionId, orderSnapshot: normalDetail.orderSnapshot }, status: 401 });
+    await query("UPDATE staff SET hos_enabled=1,is_active=0 WHERE staff_id=?", [noPosStaffId]);
+    await call(endpoint(normal), { cookie: disabledHos, body: { sessionId: normal.sessionId, orderSnapshot: normalDetail.orderSnapshot }, status: 401 });
+    await query("UPDATE staff SET is_active=1 WHERE staff_id=?", [noPosStaffId]);
+    const revokedHos = await credential("HOS", "HOS", noPosStaffId);
+    await query("UPDATE staff SET hos_enabled=0 WHERE staff_id=?", [noPosStaffId]);
+    await call(endpoint(normal), { cookie: revokedHos, body: { sessionId: normal.sessionId, orderSnapshot: normalDetail.orderSnapshot }, status: 401 });
+    await query("UPDATE staff SET hos_enabled=1 WHERE staff_id=?", [noPosStaffId]);
+    await query("UPDATE staff_sessions SET status='EXPIRED' WHERE staff_id=? AND session_type='HOS'", [noPosStaffId]);
+    await call(endpoint(normal), { cookie: disabledHos, body: { sessionId: normal.sessionId, orderSnapshot: normalDetail.orderSnapshot }, status: 401 });
+
+    const stale = await table();
+    await order(stale.sessionId, [sea(1)]);
+    const old = await detail(stale);
+    await order(stale.sessionId, [sea(1)]);
+    const staleOrders = await query("SELECT * FROM orders WHERE session_id=? ORDER BY order_id", [stale.sessionId]);
+    await full(stale, old.orderSnapshot, 409);
+    assert.deepEqual(await query("SELECT * FROM orders WHERE session_id=? ORDER BY order_id", [stale.sessionId]), staleOrders);
+    console.log("PASS HOS snapshot: new order rejected without changes");
+    const quantityVisit = await table();
+    const quantityOrder = await order(quantityVisit.sessionId, [sea(3)]);
+    const quantitySnapshot = await detail(quantityVisit);
+    const [quantityItem] = await query("SELECT order_item_id FROM order_items WHERE order_id=?", [quantityOrder.orderId]);
+    await call("/api/order-items/cancellations/batch", { cookie: hos, headers: { "X-TDK-Program": "HOS" }, body: {
+      currentSessionId: quantityVisit.sessionId, reason: "고객 요청", cancellations: [{ orderItemId: quantityItem.order_item_id, qty: 1 }] } });
+    const quantityBefore = await query("SELECT * FROM order_item_cancellations WHERE order_item_id=?", [quantityItem.order_item_id]);
+    await full(quantityVisit, quantitySnapshot.orderSnapshot, 409);
+    assert.deepEqual(await query("SELECT * FROM order_item_cancellations WHERE order_item_id=?", [quantityItem.order_item_id]), quantityBefore);
+    const sameTotal = await table();
+    const sameOrder = await order(sameTotal.sessionId, [sea(1)]);
+    const sameBefore = await detail(sameTotal);
+    const [sameItem] = await query("SELECT order_item_id FROM order_items WHERE order_id=?", [sameOrder.orderId]);
+    await call("/api/order-items/cancellations/batch", { cookie: hos, headers: { "X-TDK-Program": "HOS" }, body: {
+      currentSessionId: sameTotal.sessionId, reason: "고객 요청", cancellations: [{ orderItemId: sameItem.order_item_id, qty: 1 }] } });
+    await order(sameTotal.sessionId, [extra(1)]);
+    const sameAfter = await detail(sameTotal);
+    assert.equal(sameAfter.confirmedAmounts.finalTotal, sameBefore.confirmedAmounts.finalTotal);
+    assert.notEqual(sameAfter.orderSnapshot, sameBefore.orderSnapshot);
+    const sameDb = await query("SELECT * FROM orders WHERE session_id=? ORDER BY order_id", [sameTotal.sessionId]);
+    await full(sameTotal, sameBefore.orderSnapshot, 409);
+    assert.deepEqual(await query("SELECT * FROM orders WHERE session_id=? ORDER BY order_id", [sameTotal.sessionId]), sameDb);
+    const scopeA = await table();
+    const scopeB = await table();
+    await order(scopeA.sessionId, [sea(1)]);
+    await order(scopeB.sessionId, [sea(1)]);
+    const beforeGroup = await detail(scopeA);
+    await group([scopeA, scopeB]);
+    await full(scopeA, beforeGroup.orderSnapshot, 409);
+    const moved = await table();
+    const movedTarget = await table(false);
+    await order(moved.sessionId, [sea(1)]);
+    const movedSnapshot = await detail(moved);
+    await call(`/api/table-sessions/${moved.sessionId}/move`, { cookie: pos, method: "PATCH", body: { destinationTableId: movedTarget.id } });
+    await full(moved, movedSnapshot.orderSnapshot, 409);
+    assert.equal((await query("SELECT status FROM orders WHERE session_id=?", [moved.sessionId]))[0].status, "ACCEPTED");
+    console.log("PASS HOS snapshot: equal-value different items and party relation change rejected");
+
+    for (const method of ["CASH", "CARD", "CUSTOMER_PAYMENT"]) {
+      const visit = await table();
+      await order(visit.sessionId, [sea(3), { menuId: stewId, qty: 2 }]);
+      const reviewed = await detail(visit);
+      if (method === "CUSTOMER_PAYMENT") {
+        const customerId = await inserted(`INSERT INTO customers (name,is_payment_managed,uses_fixed_coupon,fixed_coupon_amount,
+          fixed_coupon_balance_policy,fixed_coupon_cash_change_enabled,auto_complete_payment,auto_print_sign_receipt)
+          VALUES (?,1,1,15000,'FORFEIT',0,0,0)`, [tag + " HOS full coupon"]);
+        customers.push(customerId);
+        await act(visit, await readBill(visit), { action: "PAY_CUSTOMER", customerId, amount: 15000, couponQuantity: 1, requestKey: randomUUID() });
+      } else await act(visit, await readBill(visit), { action: "PAY", methodCode: method, amount: 500 });
+      const paymentEvidence = async () => Promise.all([
+        query("SELECT * FROM orders WHERE session_id=? ORDER BY order_id", [visit.sessionId]),
+        query("SELECT i.* FROM order_items i JOIN orders o USING(order_id) WHERE o.session_id=? ORDER BY i.order_item_id", [visit.sessionId]),
+        query("SELECT c.* FROM order_item_cancellations c JOIN order_items i USING(order_item_id) JOIN orders o USING(order_id) WHERE o.session_id=? ORDER BY c.cancellation_id", [visit.sessionId]),
+        query("SELECT p.* FROM payments p JOIN payment_session_allocations a USING(payment_id) WHERE a.session_id=? ORDER BY p.payment_id", [visit.sessionId]),
+        query("SELECT l.* FROM customer_prepaid_ledger l JOIN payment_session_allocations a USING(payment_id) WHERE a.session_id=? ORDER BY l.ledger_id", [visit.sessionId]),
+        query("SELECT * FROM promotion_events WHERE session_id=? ORDER BY event_id", [visit.sessionId]),
+      ]);
+      const paymentBefore = await paymentEvidence();
+      await full(visit, reviewed.orderSnapshot, 409);
+      assert.deepEqual(await paymentEvidence(), paymentBefore);
+      const [payment] = await query("SELECT p.payment_id FROM payments p JOIN payment_session_allocations a USING(payment_id) WHERE a.session_id=? AND p.status='APPROVED'", [visit.sessionId]);
+      assert.ok(payment);
+      await act(visit, await readBill(visit), { action: "CANCEL_PAYMENT", paymentId: payment.payment_id });
+      const latest = await detail(visit);
+      await full(visit, latest.orderSnapshot);
+    }
+    console.log("PASS HOS payment protection: cash, card, coupon and cancelled payment");
+
+    const partyLeft = await table();
+    const partyRight = await table();
+    await order(partyLeft.sessionId, [sea(1)]);
+    await order(partyRight.sessionId, [sea(1)]);
+    await group([partyLeft, partyRight]);
+    const otherBefore = await query("SELECT * FROM orders WHERE session_id=?", [partyRight.sessionId]);
+    await full(partyLeft, (await detail(partyLeft)).orderSnapshot);
+    assert.deepEqual(await query("SELECT * FROM orders WHERE session_id=?", [partyRight.sessionId]), otherBefore);
+    const dest = await table();
+    const source = await table();
+    const outside = await table();
+    await order(dest.sessionId, [sea(1)]);
+    await order(source.sessionId, [sea(1)]);
+    await order(outside.sessionId, [sea(1)]);
+    mergePairs.push([source.sessionId, dest.sessionId]);
+    await call(`/api/table-sessions/${source.sessionId}/merge`, { cookie: pos, body: { destinationTableId: dest.id } });
+    const outsideBefore = await query("SELECT * FROM orders WHERE session_id=?", [outside.sessionId]);
+    await full(dest, (await detail(dest)).orderSnapshot);
+    assert.deepEqual(await query("SELECT * FROM orders WHERE session_id=?", [outside.sessionId]), outsideBefore);
+    assert.equal((await query("SELECT COUNT(*) n FROM orders WHERE session_id IN (?,?) AND status='CANCELLED'", [dest.sessionId, source.sessionId]))[0].n, 2);
+    console.log("PASS HOS cancellation scope: party selected visit and merged sources only");
+    if (process.argv.includes("--hos-full-detail-only")) {
+      const regularHos = await credential("HOS", "HOS", noPosStaffId);
+      const regularVisit = await table();
+      const regularOrder = await order(regularVisit.sessionId, [sea(1)]);
+      await call(endpoint(regularVisit), { cookie: `${pos}; ${regularHos}`, body: { sessionId: regularVisit.sessionId,
+        orderSnapshot: (await detail(regularVisit)).orderSnapshot, staffId: staffId } });
+      const [regularHistory] = await query(`SELECT c.cancelled_by_staff_id FROM order_item_cancellations c
+        JOIN order_items i USING(order_item_id) WHERE i.order_id=?`, [regularOrder.orderId]);
+      assert.equal(regularHistory.cancelled_by_staff_id, noPosStaffId);
+      console.log("PASS HOS regular STAFF, no ADM: own identity with concurrent POS cookie");
+
+      const discountVisit = await table();
+      await order(discountVisit.sessionId, [sea(3)]);
+      const beforeDiscount = await detail(discountVisit);
+      const discountPath = `/api/table-sessions/${discountVisit.sessionId}/discounts`;
+      await call(discountPath, { cookie: pos, body: { discounts: [{ type: "AMOUNT", amount: 250 }] } });
+      const afterDiscount = await detail(discountVisit);
+      assert.notEqual(afterDiscount.orderSnapshot, beforeDiscount.orderSnapshot);
+      const storedDiscount = await query("SELECT * FROM table_session_discounts WHERE session_id=?", [discountVisit.sessionId]);
+      await full(discountVisit, beforeDiscount.orderSnapshot, 409);
+      assert.deepEqual(await query("SELECT * FROM table_session_discounts WHERE session_id=?", [discountVisit.sessionId]), storedDiscount);
+      await call(discountPath, { cookie: pos, method: "DELETE" });
+      await full(discountVisit, afterDiscount.orderSnapshot, 409);
+      assert.equal((await query("SELECT COUNT(*) n FROM table_session_discounts WHERE session_id=?", [discountVisit.sessionId]))[0].n, 0);
+      const promoVisit = await table();
+      const promoOrder = await order(promoVisit.sessionId, [sea(3)]);
+      const promoBefore = await detail(promoVisit);
+      assert.equal(promoBefore.promotionDiscount, 1000);
+      const [promoItem] = await query("SELECT order_item_id FROM order_items WHERE order_id=?", [promoOrder.orderId]);
+      await call("/api/order-items/cancellations/batch", { cookie: hos, headers: { "X-TDK-Program": "HOS" }, body: {
+        currentSessionId: promoVisit.sessionId, reason: "고객 요청", cancellations: [{ orderItemId: promoItem.order_item_id, qty: 1 }] } });
+      const promoAfter = await detail(promoVisit);
+      assert.equal(promoAfter.promotionDiscount, 0);
+      const promoHistory = await query("SELECT * FROM order_item_cancellations WHERE order_item_id=?", [promoItem.order_item_id]);
+      await full(promoVisit, promoBefore.orderSnapshot, 409);
+      assert.deepEqual(await query("SELECT * FROM order_item_cancellations WHERE order_item_id=?", [promoItem.order_item_id]), promoHistory);
+      console.log("PASS snapshot: actual session-discount apply/removal and promotion threshold changes");
+
+      const optionGroup = await inserted("INSERT INTO modifier_groups (pos_name,min_select,max_select,is_required,is_active) VALUES (?,0,2,0,1)", [tag + " snapshot options"]);
+      qrEditModifierGroupIds.push(optionGroup);
+      await query("INSERT INTO menu_modifier_groups (menu_id,modifier_group_id) VALUES (?,?)", [menuId, optionGroup]);
+      const optionA = await inserted("INSERT INTO modifier_options (modifier_group_id,pos_name,price_delta) VALUES (?,?,300)", [optionGroup, tag + " option A"]);
+      const optionB = await inserted("INSERT INTO modifier_options (modifier_group_id,pos_name,price_delta) VALUES (?,?,300)", [optionGroup, tag + " option B"]);
+      const optionVisit = await table();
+      const optionOrder = await order(optionVisit.sessionId, [{ menuId, qty: 1, options: [{ modifierOptionId: optionA, qty: 1 }] }]);
+      const optionBefore = await detail(optionVisit);
+      await query("UPDATE order_item_options SET modifier_option_id=?,option_name=? WHERE order_item_id IN (SELECT order_item_id FROM order_items WHERE order_id=?)", [optionB, tag + " option B", optionOrder.orderId]);
+      const optionAfter = await detail(optionVisit);
+      assert.equal(optionAfter.confirmedAmounts.finalTotal, optionBefore.confirmedAmounts.finalTotal);
+      assert.notEqual(optionAfter.orderSnapshot, optionBefore.orderSnapshot);
+      const optionRows = () => query("SELECT * FROM order_item_options WHERE order_item_id IN (SELECT order_item_id FROM order_items WHERE order_id=?)", [optionOrder.orderId]);
+      const optionStored = await optionRows();
+      await full(optionVisit, optionBefore.orderSnapshot, 409);
+      assert.deepEqual(await optionRows(), optionStored);
+      await query("UPDATE order_item_options SET qty=2 WHERE order_item_id IN (SELECT order_item_id FROM order_items WHERE order_id=?)", [optionOrder.orderId]);
+      const optionQuantityStored = await optionRows();
+      await full(optionVisit, optionAfter.orderSnapshot, 409);
+      assert.deepEqual(await optionRows(), optionQuantityStored);
+      console.log("PASS snapshot: synthetic equal-price option replacement detected; existing post-order option edit API not used");
+
+      const completed = await table();
+      const completedOrder = await order(completed.sessionId, [sea(3)]);
+      const oldCompleted = await detail(completed);
+      await act(completed, await readBill(completed), cash(2000));
+      const completedResult = await act(completed, await readBill(completed), complete);
+      assert.ok(completedResult.data.completedCheckoutIds.length);
+      const completedRows = await query("SELECT * FROM orders WHERE order_id=?", [completedOrder.orderId]);
+      await full(completed, oldCompleted.orderSnapshot, 409);
+      const { data: reopened } = await call("/api/table-sessions", { cookie: pos, body: { tableId: completed.id, personCount: 1, babyCount: 0 } });
+      assert.notEqual(reopened.sessionId, completed.sessionId);
+      const newOrder = await order(reopened.sessionId, [sea(1)]);
+      await full(completed, oldCompleted.orderSnapshot, 409);
+      assert.deepEqual(await query("SELECT * FROM orders WHERE order_id=?", [completedOrder.orderId]), completedRows);
+      assert.equal((await first("SELECT status FROM orders WHERE order_id=?", [newOrder.orderId])).status, "ACCEPTED");
+      console.log("PASS completed checkout and closed/reopened visit reject prior snapshot without affecting new order");
+      if (process.argv.includes("--hos-full-kds")) {
+        const { register } = await import("node:module");
+        register("./qr-promotion-test-loader.mjs", import.meta.url);
+        const kds = await import("../src/lib/kds-server.ts");
+        const { pool: kdsPool } = await import("../src/db/index.ts");
+        const kdsMenus = [];
+        try {
+          for (const [suffix, kind] of [["P", "POT"], ["A", "ADDON"], ["S", "SOLO"], ["X", "SOLO"]]) {
+            const id = await inserted(`INSERT INTO menus (menu_code,pos_name,category_id,price,is_active,is_qr_visible,kds_visible,kds_kind,kds_post_cook_timer)
+              VALUES (?,?,?,1000,1,1,1,?,?)`, [tag + "DETAIL" + suffix, tag + " KDS " + suffix, category.category_id, kind, suffix === "P" ? 1 : 0]);
+            menus.push(id);
+            kdsMenus.push(id);
+          }
+          for (const phase of ["WAITING", "COOKING", "PENDING_COMPLETION", "DONE", "BOILING", "INDEPENDENT_ADDON_DONE"]) {
+            await query("UPDATE menus SET kds_post_cook_timer=? WHERE menu_id=?", [phase === "BOILING" ? 1 : 0, kdsMenus[0]]);
+            await query("UPDATE menus SET kds_group_key=? WHERE menu_id=?", [phase === "INDEPENDENT_ADDON_DONE" ? "SEPARATE" : null, kdsMenus[1]]);
+            const visit = await table();
+            const otherVisit = await table();
+            const otherOrder = await order(otherVisit.sessionId, [{ menuId: kdsMenus[2], qty: 1 }]);
+            const placed = await order(visit.sessionId, [...kdsMenus.map(id => ({ menuId: id, qty: 1 })), { menuId: kdsMenus[2], qty: 1, isComplimentary: true }]);
+            const [cancelled] = await query("SELECT order_item_id FROM order_items WHERE order_id=? AND menu_id=?", [placed.orderId, kdsMenus[3]]);
+            await call("/api/order-items/cancellations/batch", { cookie: hos, headers: { "X-TDK-Program": "HOS" }, body: {
+              currentSessionId: visit.sessionId, reason: "고객 요청", cancellations: [{ orderItemId: cancelled.order_item_id, qty: 1 }] } });
+            await db.beginTransaction();
+            try { await kds.materializeKdsOrder(db, placed.orderId); await kds.materializeKdsOrder(db, otherOrder.orderId); await db.commit(); }
+            catch (error) { await db.rollback(); throw error; }
+            let tasks = await query("SELECT * FROM kds_tasks WHERE order_id=? ORDER BY task_id", [placed.orderId]);
+            const otherTasks = await query("SELECT * FROM kds_tasks WHERE order_id=? ORDER BY task_id", [otherOrder.orderId]);
+            for (const task of [...tasks, ...otherTasks]) previewKdsTaskIds.push([task.task_id, task.task_key]);
+            console.log("TEST KDS fixture", { phase, orderId: placed.orderId, otherOrderId: otherOrder.orderId,
+              taskIds: [...tasks, ...otherTasks].map(task => task.task_id) });
+            const pot = tasks.find(task => task.kind === "POT");
+            assert.ok(pot);
+            const members = typeof pot.member_items === "string" ? JSON.parse(pot.member_items) : pot.member_items;
+            assert.deepEqual(new Set(members.map(member => member.kind)), new Set(phase === "INDEPENDENT_ADDON_DONE" ? ["POT"] : ["POT", "ADDON"]));
+            const [soloItem] = await query("SELECT order_item_id FROM order_items WHERE order_id=? AND menu_id=? AND item_type='NORMAL'", [placed.orderId, kdsMenus[2]]);
+            const solo = tasks.find(task => (typeof task.member_items === "string" ? JSON.parse(task.member_items) : task.member_items)
+              .some(member => member.itemId === soloItem.order_item_id));
+            assert.ok(solo && solo.kind === "SOLO");
+            if (phase === "INDEPENDENT_ADDON_DONE") {
+              const [addonItem] = await query("SELECT order_item_id FROM order_items WHERE order_id=? AND menu_id=?", [placed.orderId, kdsMenus[1]]);
+              const addon = tasks.find(task => (typeof task.member_items === "string" ? JSON.parse(task.member_items) : task.member_items)
+                .some(member => member.itemId === addonItem.order_item_id));
+              assert.ok(addon && addon.kind === "SOLO");
+              assert.equal((await kds.completeWaitingKdsTask(addon.task_id, { status: "WAITING", changedAtMs: null }, "ADDON")).status, "DONE");
+            } else if (phase !== "WAITING") {
+              await kds.updateKdsTask(pot.task_id, "STATUS", { status: "WAITING", changedAtMs: null }, undefined, undefined, 1000);
+              await kds.updateKdsTask(solo.task_id, "STATUS", { status: "WAITING", changedAtMs: null }, undefined, undefined, 1000);
+              let [state] = await query("SELECT * FROM kds_tasks WHERE task_id=?", [pot.task_id]);
+              assert.equal(state.status, "COOKING");
+              if (phase === "PENDING_COMPLETION" || phase === "DONE" || phase === "BOILING") {
+                await new Promise(resolve => setTimeout(resolve, 1250));
+                const request = await kds.requestKdsTaskCompletion(pot.task_id, { status: "COOKING", changedAtMs: Number(state.changed_at_ms) }, phase === "BOILING" ? 3 : undefined, 1);
+                if (phase !== "PENDING_COMPLETION") {
+                  assert.equal(await kds.finalizeKdsTaskCompletion(pot.task_id, request.requestedAtMs, true), true);
+                  [state] = await query("SELECT * FROM kds_tasks WHERE task_id=?", [pot.task_id]);
+                  assert.equal(state.status, "DONE");
+                  if (phase === "BOILING") assert.ok(state.post_cook_timer_started_at_ms);
+                }
+                const [soloState] = await query("SELECT * FROM kds_tasks WHERE task_id=?", [solo.task_id]);
+                const soloRequest = await kds.requestKdsTaskCompletion(solo.task_id, { status: "COOKING", changedAtMs: Number(soloState.changed_at_ms) }, undefined, 1);
+                if (phase !== "PENDING_COMPLETION") assert.equal(await kds.finalizeKdsTaskCompletion(solo.task_id, soloRequest.requestedAtMs, true), true);
+              }
+            }
+            tasks = await query("SELECT * FROM kds_tasks WHERE order_id=? ORDER BY task_id", [placed.orderId]);
+            const snapshotBeforePoll = (await detail(visit)).orderSnapshot;
+            if (phase === "BOILING") await new Promise(resolve => setTimeout(resolve, 1100));
+            assert.equal((await detail(visit)).orderSnapshot, snapshotBeforePoll);
+            await full(visit, snapshotBeforePoll);
+            assert.deepEqual(await query("SELECT * FROM kds_tasks WHERE order_id=? ORDER BY task_id", [placed.orderId]), tasks);
+            assert.deepEqual(await query("SELECT * FROM kds_tasks WHERE order_id=? ORDER BY task_id", [otherOrder.orderId]), otherTasks);
+            for (const task of [pot, solo]) {
+              const [after] = await query("SELECT * FROM kds_tasks WHERE task_id=?", [task.task_id]);
+              await assert.rejects(kds.updateKdsTask(task.task_id, "STATUS", { status: after.status,
+                changedAtMs: after.changed_at_ms === null ? null : Number(after.changed_at_ms) }), /취소/);
+            }
+            await db.beginTransaction();
+            try { await kds.materializeKdsOrder(db, placed.orderId); await db.commit(); }
+            catch (error) { await db.rollback(); throw error; }
+            assert.deepEqual(await query("SELECT * FROM kds_tasks WHERE order_id=? ORDER BY task_id", [placed.orderId]), tasks);
+            const history = await query(`SELECT c.cancelled_by_staff_id FROM order_item_cancellations c JOIN order_items i USING(order_item_id)
+              WHERE i.order_id=?`, [placed.orderId]);
+            assert.ok(history.length >= 4 && history.every(row => row.cancelled_by_staff_id === staffId));
+            console.log(`PASS KDS ${phase}: existing task and times retained, cancelled task cannot restart`);
+          }
+        } finally {
+          await kdsPool.end();
+        }
+      }
+    }
+  } else if (controlledConcurrency) {
+    const { testPaymentCancellationConcurrency } = await import("./checkout-cancellation-concurrency.mjs");
+    await testPaymentCancellationConcurrency({ base, db, query, call, table, order, sea, readBill, pos, secondPos, hos, staffId,
+      visitOperationsConcurrency, cashOperationsConcurrency, hosFullConcurrency, trackCashCheck: key => cashCheckRequestKeys.push(key),
+      trackModifierGroup: id => qrEditModifierGroupIds.push(id),
+      trackMerge: (source, destination) => mergePairs.push([source, destination]),
+      trackParty: id => partyGroupIds.push(id),
+      seedKds: async (orderId, itemId, label) => {
+        const key = `${tag}-race-${label}`;
+        const id = await inserted(`INSERT INTO kds_tasks (order_id,task_key,member_items,kind,compatibility_key,status,
+          cooking_started_at_ms,cooking_completed_at_ms,changed_at_ms) VALUES (?,?,?,'SOLO',?,'DONE',1000,2000,2000)`,
+        [orderId, key, JSON.stringify([{ itemId, kind: "SOLO" }]), key]);
+        previewKdsTaskIds.push([id, key]);
+        return id;
+      },
+    });
+  } else {
 
   const main = await table();
   const previewOtherMenuId = await inserted(`INSERT INTO menus (menu_code,pos_name,category_id,price,is_active,is_qr_visible,kds_visible)
@@ -283,9 +667,9 @@ try {
   const optionPreview = (await previewRequest(optionVisit, optionItems)).data;
   assert.deepEqual([optionPreview.subtotal, optionPreview.discount, optionPreview.expectedTotal], [7300, 1000, 6300]);
   const optionOrder = await order(optionVisit.sessionId, optionItems);
-  previewKdsTaskIds.push(await inserted(`INSERT INTO kds_tasks
+  previewKdsTaskIds.push([await inserted(`INSERT INTO kds_tasks
     (order_id,task_key,member_items,kind,compatibility_key,status,cooking_started_at_ms,cooking_completed_at_ms,changed_at_ms)
-    VALUES (?,?,?,'SOLO',?,'DONE',?,?,?)`, [optionOrder.orderId, tag + "-preview", "[]", tag, 1000, 2000, 2000]));
+    VALUES (?,?,?,'SOLO',?,'DONE',?,?,?)`, [optionOrder.orderId, tag + "-preview", "[]", tag, 1000, 2000, 2000]), tag + "-preview"]);
   const optionSummary = await summary(optionVisit.sessionId);
   assert.deepEqual([optionSummary.gross, optionSummary.discount, optionSummary.expectedAmount], [7300, 1000, 6300]);
   const storedOptions = await query(`SELECT i.item_type,i.qty,i.unit_price,i.total_amount,o.unit_price AS option_price,o.total_amount AS option_total
@@ -293,7 +677,7 @@ try {
   assert.deepEqual(storedOptions.map(row => [row.item_type, Number(row.unit_price), Number(row.option_price), Number(row.option_total)]),
     [["NORMAL", 4300, 300, 300], ["SERVICE", 0, 0, 0], ["SERVICE", 0, 0, 0]]);
   noPosStaffId = await inserted(`INSERT INTO staff (staff_code,name,employee_pin_hash,role,is_active,pos_enabled,hos_enabled,admin_enabled)
-    VALUES (?,?,?,'STAFF',1,0,1,0)`, [tag + "N", tag + " no POS", pinHash]);
+    VALUES (?,?,?,'STAFF',1,0,0,0)`, [tag + "N", tag + " no POS", pinHash]);
   const noPosCookie = await credential("POS", "POS", noPosStaffId);
   const noPosAccount = await first("SELECT is_active,pos_enabled FROM staff WHERE staff_id=?", [noPosStaffId]);
   assert.deepEqual([noPosAccount.is_active, noPosAccount.pos_enabled], [1, 0]);
@@ -320,8 +704,533 @@ try {
     return Promise.all(statements.map((sql, index) => query(sql, index === 9 ? [menuId, previewOtherMenuId] : [10, 11, 15].includes(index) ? [optionGroup] : [visit.id])));
   };
   const unchanged = async (visit, action) => { const baseline = await snapshot(visit); await action(); assert.deepEqual(await snapshot(visit), baseline); };
+  const paidCancelVisit = await table();
+  const paidCancelOrder = await order(paidCancelVisit.sessionId, [sea(3)]);
+  const paidCancelItem = await first("SELECT order_item_id FROM order_items WHERE order_id=? AND menu_id=?", [paidCancelOrder.orderId, menuId]);
+  await act(paidCancelVisit, await readBill(paidCancelVisit), cash(500));
+  const paidCancelBody = qty => ({ currentSessionId: paidCancelVisit.sessionId, reason: "고객 요청",
+    cancellations: [{ orderItemId: paidCancelItem.order_item_id, qty }] });
+  await unchanged(paidCancelVisit, () => call("/api/order-items/cancellations/batch", { cookie: hos,
+    headers: { "X-TDK-Program": "HOS" }, body: paidCancelBody(3), status: 409 }));
+  await call("/api/order-items/cancellations/batch", { cookie: hos, headers: { "X-TDK-Program": "HOS" }, body: paidCancelBody(1) });
+  await unchanged(paidCancelVisit, () => call("/api/order-items/cancellations/batch", { cookie: hos,
+    headers: { "X-TDK-Program": "HOS" }, body: paidCancelBody(2), status: 409 }));
+  const paidCancelPayment = await first("SELECT p.payment_id FROM payments p JOIN payment_session_allocations a USING(payment_id) WHERE a.session_id=? AND p.status='APPROVED'", [paidCancelVisit.sessionId]);
+  assert.ok(paidCancelPayment?.payment_id);
+  await act(paidCancelVisit, await readBill(paidCancelVisit), { action: "CANCEL_PAYMENT", paymentId: paidCancelPayment.payment_id });
+  await call("/api/order-items/cancellations/batch", { cookie: hos, headers: { "X-TDK-Program": "HOS" }, body: paidCancelBody(2) });
+  console.log("PASS full cancellation payment guard: cash, sequential partial cancellation and cancelled payment");
+  const cardCancelVisit = await table();
+  const cardCancelOrder = await order(cardCancelVisit.sessionId, [sea(3)]);
+  const cardItem = await first("SELECT order_item_id FROM order_items WHERE order_id=? AND menu_id=?", [cardCancelOrder.orderId, menuId]);
+  await act(cardCancelVisit, await readBill(cardCancelVisit), card(500));
+  await unchanged(cardCancelVisit, () => call("/api/order-items/cancellations/batch", { cookie: hos,
+    headers: { "X-TDK-Program": "HOS" }, body: { currentSessionId: cardCancelVisit.sessionId, reason: "고객 요청",
+      cancellations: [{ orderItemId: cardItem.order_item_id, qty: 3 }] }, status: 409 }));
+  console.log("PASS full cancellation payment guard: card partial payment");
+  for (const paidAmount of [1000, 1500]) {
+    const visit = await table();
+    const placed = await order(visit.sessionId, [sea(3)]);
+    const item = await first("SELECT order_item_id FROM order_items WHERE order_id=? AND menu_id=?", [placed.orderId, menuId]);
+    await act(visit, await readBill(visit), cash(paidAmount));
+    const body = { currentSessionId: visit.sessionId, reason: "고객 요청", cancellations: [{ orderItemId: item.order_item_id, qty: 1 }] };
+    const options = { cookie: hos, headers: { "X-TDK-Program": "HOS" }, body };
+    await call("/api/order-items/cancellations/batch", options);
+    assert.deepEqual([(await readBill(visit)).total, (await readBill(visit)).paid], [2000, paidAmount]);
+    if (paidAmount === 1500) {
+      await unchanged(visit, () => call("/api/order-items/cancellations/batch", { ...options, status: 409 }));
+    } else {
+      await call("/api/order-items/cancellations/batch", options);
+      assert.deepEqual([(await readBill(visit)).total, (await readBill(visit)).paid], [1000, 1000]);
+    }
+  }
+  console.log("PASS partial cancellation after-promotion total greater/equal/less than paid");
+  const hosCancelVisit = await table();
+  const hosCancelOrder = await order(hosCancelVisit.sessionId, [sea(3), { menuId: stewId, qty: 1 }]);
+  const seaRow = await first("SELECT order_item_id FROM order_items WHERE order_id=? AND menu_id=?", [hosCancelOrder.orderId, menuId]);
+  const cancelPath = "/api/order-items/cancellations/batch";
+  const cancelBody = qty => ({ currentSessionId: hosCancelVisit.sessionId, reason: "고객 요청", staffId: 1,
+    cancellations: [{ orderItemId: seaRow.order_item_id, qty }] });
+  await unchanged(hosCancelVisit, () => call(cancelPath, { cookie: hos, headers: { "X-TDK-Program": "HOS" }, body: cancelBody(4), status: 409 }));
+  await call(cancelPath, { cookie: hos, headers: { "X-TDK-Program": "HOS" }, body: cancelBody(1) });
+  assert.deepEqual([(await summary(hosCancelVisit.sessionId)).discount, (await readBill(hosCancelVisit)).total], [0, 12000]);
+  await call(cancelPath, { cookie: hos, headers: { "X-TDK-Program": "HOS" }, body: cancelBody(2) });
+  const cancellationHistory = await query("SELECT cancelled_qty,cancelled_by_staff_id FROM order_item_cancellations WHERE order_item_id=? ORDER BY cancellation_id", [seaRow.order_item_id]);
+  assert.deepEqual(cancellationHistory.map(row => [row.cancelled_qty, row.cancelled_by_staff_id]), [[1, staffId], [2, staffId]]);
+  await unchanged(hosCancelVisit, () => call(cancelPath, { cookie: hos, headers: { "X-TDK-Program": "HOS" }, body: cancelBody(1), status: 409 }));
+  assert.equal((await first("SELECT COUNT(*) AS n FROM orders WHERE order_id=?", [hosCancelOrder.orderId])).n, 1);
+  console.log("PASS HOS batch cancellation: actual staff identity, partial/full item, validation, history and rollback");
+  const hosVisit = await table();
+  const hosOrder = await order(hosVisit.sessionId, [{ menuId: stewId, qty: 2 }, extra(1), sea(3)]);
+  const hosDetailPath = `/api/hos/tables/${hosVisit.id}`;
+  await call(hosDetailPath, { status: 401 });
+  const noHosCookie = await credential("HOS", "HOS", noPosStaffId);
+  await unchanged(hosVisit, async () => {
+    const denied = await call(hosDetailPath, { cookie: noHosCookie, status: 401 });
+    assert.equal(denied.data?.orders, undefined);
+  });
+  await unchanged(hosVisit, async () => {
+    const detail = (await call(hosDetailPath, { cookie: hos })).data;
+    const item = detail.orders.flatMap(row => row.items).find(row => row.menuId === menuId);
+    const discount = detail.confirmedDiscounts.byItem.find(row => row.orderItemId === item.orderItemId);
+    assert.deepEqual([discount.orderId, discount.menuId, discount.amount, discount.name], [hosOrder.orderId, menuId, 1000, config.name]);
+    assert.ok(discount.eventId > 0);
+    assert.deepEqual([detail.promotionDiscount, detail.confirmedDiscounts.unassigned.length, detail.confirmedDiscounts.sessionDiscounts.length], [1000, 0, 0]);
+    assert.deepEqual(detail.confirmedAmounts, { subtotal: 24000, promotionDiscount: 1000, sessionDiscountTotal: 0, totalDiscount: 1000, finalTotal: 23000 });
+    const bill = await readBill(hosVisit);
+    assert.deepEqual([bill.gross, bill.total], [24000, 23000]);
+  });
+  await query("INSERT INTO table_session_discounts (session_id,discount_type,label,discount_amount,applied_by_staff_id) VALUES (?,'SNS_REVIEW',?,1000,?)", [hosVisit.sessionId, tag + ' SNS', staffId]);
+  await unchanged(hosVisit, async () => {
+    const detail = (await call(hosDetailPath, { cookie: hos })).data;
+    assert.deepEqual([detail.promotionDiscount, detail.confirmedDiscounts.byItem[0].amount, detail.confirmedDiscounts.sessionDiscounts[0].amount], [1000, 1000, 1000]);
+    assert.deepEqual(detail.confirmedAmounts, { subtotal: 24000, promotionDiscount: 1000, sessionDiscountTotal: 1000, totalDiscount: 2000, finalTotal: 22000 });
+    assert.deepEqual([(await readBill(hosVisit)).gross, (await readBill(hosVisit)).total], [24000, 22000]);
+  });
+  const onlySessionVisit = await table();
+  await order(onlySessionVisit.sessionId, [{ menuId: stewId, qty: 2 }, { menuId: previewOtherMenuId, qty: 1 }]);
+  await unchanged(onlySessionVisit, async () => {
+    const detail = (await call(`/api/hos/tables/${onlySessionVisit.id}`, { cookie: hos })).data;
+    assert.deepEqual(detail.confirmedAmounts, { subtotal: 24000, promotionDiscount: 0, sessionDiscountTotal: 0, totalDiscount: 0, finalTotal: 24000 });
+  });
+  await query("INSERT INTO table_session_discounts (session_id,discount_type,label,discount_amount,applied_by_staff_id) VALUES (?,'SNS_REVIEW',?,1000,?)", [onlySessionVisit.sessionId, tag + ' SNS', staffId]);
+  await unchanged(onlySessionVisit, async () => {
+    const detail = (await call(`/api/hos/tables/${onlySessionVisit.id}`, { cookie: hos })).data;
+    const bill = await readBill(onlySessionVisit);
+    assert.deepEqual([detail.confirmedAmounts.subtotal, detail.confirmedAmounts.promotionDiscount,
+      detail.confirmedAmounts.sessionDiscountTotal, detail.confirmedAmounts.totalDiscount, detail.confirmedAmounts.finalTotal],
+    [24000, 0, 1000, 1000, 23000]);
+    assert.deepEqual([bill.gross, bill.total], [24000, 23000]);
+  });
+  const hosExtra = await order(hosVisit.sessionId, [sea(3)]);
+  let hosDetail = (await call(hosDetailPath, { cookie: hos })).data;
+  assert.equal(hosDetail.promotionDiscount, 2000);
+  assert.equal(hosDetail.confirmedDiscounts.byItem.reduce((sum, line) => sum + line.amount, 0) + hosDetail.confirmedDiscounts.unassigned.reduce((sum, line) => sum + line.amount, 0), 2000);
+  await cancelQty(hosVisit, hosExtra.orderId, 1);
+  hosDetail = (await call(hosDetailPath, { cookie: hos })).data;
+  assert.equal(hosDetail.promotionDiscount, 1000);
+  assert.equal(hosDetail.confirmedDiscounts.byItem.reduce((sum, line) => sum + line.amount, 0) + hosDetail.confirmedDiscounts.unassigned.reduce((sum, line) => sum + line.amount, 0), 1000);
+  console.log("PASS HOS confirmed discounts: authenticated API, 24000 to 23000/22000, additional order, cancellation and read-only snapshots");
+  for (const [initial, added, expected] of [[2, 1, 1000], [3, 2, 1000], [3, 3, 2000]]) {
+    const visit = await table();
+    await order(visit.sessionId, [sea(initial)]);
+    await order(visit.sessionId, [sea(added)]);
+    await unchanged(visit, async () => {
+      const detail = (await call(`/api/hos/tables/${visit.id}`, { cookie: hos })).data;
+      const allocated = detail.confirmedDiscounts.byItem.reduce((sum, line) => sum + line.amount, 0);
+      const unassigned = detail.confirmedDiscounts.unassigned.reduce((sum, line) => sum + line.amount, 0);
+      assert.equal(detail.promotionDiscount, expected);
+      assert.equal(allocated + unassigned, expected);
+      const bill = await readBill(visit);
+      assert.deepEqual([bill.gross, bill.total], [(initial + added) * 1000, (initial + added) * 1000 - expected]);
+      assert.deepEqual([detail.confirmedAmounts.subtotal, detail.confirmedAmounts.finalTotal], [bill.gross, bill.total]);
+    });
+  }
+  for (const [initial, cancelled, expected] of [[3, 1, 0], [6, 1, 1000], [6, 3, 1000], [3, 3, 0]]) {
+    const visit = await table();
+    const placed = await order(visit.sessionId, [sea(initial)]);
+    await cancelQty(visit, placed.orderId, cancelled);
+    await unchanged(visit, async () => {
+      const detail = (await call(`/api/hos/tables/${visit.id}`, { cookie: hos })).data;
+      const allocated = detail.confirmedDiscounts.byItem.reduce((sum, line) => sum + line.amount, 0);
+      const unassigned = detail.confirmedDiscounts.unassigned.reduce((sum, line) => sum + line.amount, 0);
+      assert.equal(detail.promotionDiscount, expected);
+      assert.equal(allocated + unassigned, expected);
+      const bill = await readBill(visit);
+      assert.deepEqual([bill.gross, bill.total], [(initial - cancelled) * 1000, (initial - cancelled) * 1000 - expected]);
+      assert.deepEqual([detail.confirmedAmounts.subtotal, detail.confirmedAmounts.finalTotal], [bill.gross, bill.total]);
+    });
+  }
+  console.log("PASS HOS permission and remaining additional order/cancellation cases");
+  const rateMenuId = await inserted(`INSERT INTO menus (menu_code,pos_name,category_id,price,is_active,is_qr_visible,kds_visible)
+    VALUES (?,?,?,4000,1,1,0)`, [tag + "R", tag + " rate item", category.category_id]);
+  menus.push(rateMenuId);
+  await call("/api/admin/promotions", { cookie: admin, status: 201, body: {
+    name: tag + " review", menuId: rateMenuId, kind: "PERCENT", value: 50, enabled: true, startsAt: null, endsAt: null,
+  } });
+  const rateVisit = await table();
+  const rateOrder = await order(rateVisit.sessionId, [{ menuId: rateMenuId, qty: 1 }]);
+  await unchanged(rateVisit, async () => {
+    const detail = (await call(`/api/hos/tables/${rateVisit.id}`, { cookie: hos })).data;
+    assert.deepEqual([detail.promotionDiscount, detail.confirmedDiscounts.byItem[0]?.orderId,
+      detail.confirmedDiscounts.byItem[0]?.menuId, detail.confirmedDiscounts.byItem[0]?.amount,
+      detail.confirmedDiscounts.byItem[0]?.name], [2000, rateOrder.orderId, rateMenuId, 2000, tag + " review"]);
+    const bill = await readBill(rateVisit);
+    assert.deepEqual([bill.gross, bill.total], [4000, 2000]);
+  });
+  console.log("PASS HOS item percentage discount");
+  const groupA = await table();
+  const groupB = await table();
+  await order(groupA.sessionId, [{ menuId: stewId, qty: 2 }, sea(3), extra(1)]);
+  await order(groupB.sessionId, [{ menuId: stewId, qty: 3 }, { menuId: previewOtherMenuId, qty: 1 }]);
+  const groupDiscountPath = `/api/table-sessions/${groupB.sessionId}/discounts`;
+  await call(groupDiscountPath, { cookie: pos, body: { discounts: [{ type: "AMOUNT", amount: 1000 }] } });
+  const readHos = async visit => (await call(`/api/hos/tables/${visit.id}`, { cookie: hos })).data;
+  const checkSeparate = async () => {
+    await unchanged(groupA, async () => {
+      const detail = await readHos(groupA);
+      assert.deepEqual([detail.confirmedAmounts.subtotal, detail.confirmedAmounts.finalTotal, detail.confirmedAmounts.sessionDiscountTotal], [24000, 23000, 0]);
+      assert.ok(detail.orders.every(row => row.sessionId === groupA.sessionId));
+    });
+    await unchanged(groupB, async () => {
+      const detail = await readHos(groupB);
+      assert.deepEqual([detail.confirmedAmounts.subtotal, detail.confirmedAmounts.finalTotal, detail.confirmedAmounts.sessionDiscountTotal], [34000, 33000, 1000]);
+      assert.ok(detail.orders.every(row => row.sessionId === groupB.sessionId));
+    });
+  };
+  await checkSeparate();
+  const groupPath = await group([groupA, groupB]);
+  await checkSeparate();
+  for (const visit of [groupA, groupB]) {
+    const partyBill = await readBill(visit);
+    assert.deepEqual([partyBill.gross, partyBill.total], [58000, 56000]);
+    assert.deepEqual(new Set(partyBill.sessionIds), new Set([groupA.sessionId, groupB.sessionId]));
+  }
+  await releaseGroup(groupPath);
+  await checkSeparate();
+  await call(groupDiscountPath, { cookie: pos, method: "DELETE" });
+  assert.equal((await readHos(groupB)).confirmedAmounts.finalTotal, 34000);
+  assert.equal((await readHos(groupB)).confirmedDiscounts.sessionDiscounts.length, 0);
+  console.log("PASS HOS separate party scope, POS group bill, release and session discount removal");
+  const partyPaidA = await table();
+  const partyPaidB = await table();
+  const partyOrderA = await order(partyPaidA.sessionId, [sea(3)]);
+  const partyOrderB = await order(partyPaidB.sessionId, [sea(3)]);
+  const [partyItemA] = await query("SELECT order_item_id FROM order_items WHERE order_id=?", [partyOrderA.orderId]);
+  const [partyItemB] = await query("SELECT order_item_id FROM order_items WHERE order_id=?", [partyOrderB.orderId]);
+  await group([partyPaidA, partyPaidB]);
+  await act(partyPaidA, await readBill(partyPaidA), cash(1500));
+  const partyAllocation = await query(`SELECT a.session_id,a.applied_amount FROM payment_session_allocations a
+    JOIN payments p USING(payment_id) WHERE a.session_id IN (?,?) AND p.status='APPROVED' ORDER BY a.session_id`, [partyPaidA.sessionId, partyPaidB.sessionId]);
+  assert.deepEqual(partyAllocation.map(row => [row.session_id, Number(row.applied_amount)]), [[partyPaidA.sessionId, 1500]]);
+  assert.deepEqual([(await readBill(partyPaidA)).paid, (await readBill(partyPaidB)).paid], [1500, 1500]);
+  const cancelParty = (current, item, qty, status = 200) => call("/api/order-items/cancellations/batch", {
+    cookie: hos, headers: { "X-TDK-Program": "HOS" }, status,
+    body: { currentSessionId: current.sessionId, reason: "고객 요청", cancellations: [{ orderItemId: item.order_item_id, qty }] },
+  });
+  await unchanged(partyPaidA, () => cancelParty(partyPaidA, partyItemA, 3, 409));
+  await cancelParty(partyPaidA, partyItemA, 1);
+  await unchanged(partyPaidA, () => cancelParty(partyPaidA, partyItemA, 1, 409));
+  assert.equal((await first("SELECT COUNT(*) AS n FROM order_item_cancellations WHERE order_item_id=?", [partyItemB.order_item_id])).n, 0);
+  const partyPayment = await first("SELECT payment_id FROM payment_session_allocations WHERE session_id=?", [partyPaidA.sessionId]);
+  await act(partyPaidA, await readBill(partyPaidA), { action: "CANCEL_PAYMENT", paymentId: partyPayment.payment_id });
+  await cancelParty(partyPaidA, partyItemA, 2);
+  console.log("PASS party allocated cash: full and sequential cancellation blocked, payment cancellation permits order cancellation");
+  const boundaryA = await table();
+  const boundaryB = await table();
+  const boundaryOrderA = await order(boundaryA.sessionId, [sea(3)]);
+  const boundaryOrderB = await order(boundaryB.sessionId, [sea(3)]);
+  const [boundaryItemA] = await query("SELECT order_item_id FROM order_items WHERE order_id=?", [boundaryOrderA.orderId]);
+  const [boundaryItemB] = await query("SELECT order_item_id FROM order_items WHERE order_id=?", [boundaryOrderB.orderId]);
+  await group([boundaryA, boundaryB]);
+  await act(boundaryB, await readBill(boundaryB), cash(1000));
+  const boundaryAllocations = await query(`SELECT a.session_id,a.applied_amount FROM payment_session_allocations a
+    JOIN payments p USING(payment_id) WHERE a.session_id IN (?,?) AND p.status='APPROVED'`, [boundaryA.sessionId, boundaryB.sessionId]);
+  assert.deepEqual(boundaryAllocations.map(row => [row.session_id, Number(row.applied_amount)]), [[boundaryB.sessionId, 1000]]);
+  const paidBeforeOtherCancel = await snapshot(boundaryB);
+  await cancelParty(boundaryA, boundaryItemA, 3);
+  assert.deepEqual(await snapshot(boundaryB), paidBeforeOtherCancel);
+  assert.deepEqual([(await readBill(boundaryB)).total, (await readBill(boundaryB)).paid], [2000, 1000]);
+  await cancelParty(boundaryB, boundaryItemB, 1);
+  assert.deepEqual([(await readBill(boundaryB)).total, (await readBill(boundaryB)).paid], [2000, 1000]);
+  await cancelParty(boundaryB, boundaryItemB, 1);
+  assert.deepEqual([(await readBill(boundaryB)).total, (await readBill(boundaryB)).paid], [1000, 1000]);
+  await unchanged(boundaryB, () => cancelParty(boundaryB, boundaryItemB, 1, 409));
+  const boundaryHistory = await query("SELECT cancelled_qty,cancelled_by_staff_id FROM order_item_cancellations WHERE order_item_id=?", [boundaryItemA.order_item_id]);
+  assert.deepEqual(boundaryHistory.map(row => [row.cancelled_qty, row.cancelled_by_staff_id]), [[3, staffId]]);
+  console.log("PASS party different allocation: unpaid visit cancellation; paid visit greater/equal/less boundaries");
+
+  const sourcePaidDest = await table();
+  const sourcePaid = await table();
+  const sourceUnpaid = await table();
+  await order(sourcePaidDest.sessionId, [sea(3)]);
+  const sourcePaidOrder = await order(sourcePaid.sessionId, [sea(3)]);
+  const sourceUnpaidOrder = await order(sourceUnpaid.sessionId, [sea(3)]);
+  const [sourcePaidItem] = await query("SELECT order_item_id FROM order_items WHERE order_id=?", [sourcePaidOrder.orderId]);
+  const [sourceUnpaidItem] = await query("SELECT order_item_id FROM order_items WHERE order_id=?", [sourceUnpaidOrder.orderId]);
+  await act(sourcePaid, await readBill(sourcePaid), cash(1000));
+  for (const source of [sourcePaid, sourceUnpaid]) {
+    mergePairs.push([source.sessionId, sourcePaidDest.sessionId]);
+    await call(`/api/table-sessions/${source.sessionId}/merge`, { cookie: pos, body: { destinationTableId: sourcePaidDest.id } });
+  }
+  const sourceAllocation = await query(`SELECT a.session_id,a.applied_amount FROM payment_session_allocations a JOIN payments p USING(payment_id)
+    WHERE a.session_id IN (?,?,?) AND p.status='APPROVED'`, [sourcePaidDest.sessionId, sourcePaid.sessionId, sourceUnpaid.sessionId]);
+  assert.deepEqual(sourceAllocation.map(row => [row.session_id, Number(row.applied_amount)]), [[sourcePaid.sessionId, 1000]]);
+  assert.deepEqual([(await readBill(sourcePaidDest)).total, (await readBill(sourcePaidDest)).paid], [6000, 1000]);
+  await unchanged(sourcePaid, () => cancelParty(sourcePaidDest, sourcePaidItem, 3, 409));
+  const paidAndDestinationBefore = await Promise.all([sourcePaidDest, sourcePaid].map(snapshot));
+  await cancelParty(sourcePaidDest, sourceUnpaidItem, 3);
+  assert.deepEqual(await Promise.all([sourcePaidDest, sourcePaid].map(snapshot)), paidAndDestinationBefore);
+  const unpaidHistory = await query("SELECT cancelled_qty,cancelled_by_staff_id FROM order_item_cancellations WHERE order_item_id=?", [sourceUnpaidItem.order_item_id]);
+  assert.deepEqual(unpaidHistory.map(row => [row.cancelled_qty, row.cancelled_by_staff_id]), [[3, staffId]]);
+  await cancelParty(sourcePaidDest, sourcePaidItem, 1);
+  assert.deepEqual([(await readBill(sourcePaidDest)).total, (await readBill(sourcePaidDest)).paid], [4000, 1000]);
+  await cancelParty(sourcePaidDest, sourcePaidItem, 1);
+  assert.deepEqual([(await readBill(sourcePaidDest)).total, (await readBill(sourcePaidDest)).paid], [3000, 1000]);
+  await unchanged(sourcePaid, () => cancelParty(sourcePaidDest, sourcePaidItem, 1, 409));
+  console.log("PASS merged source cash allocation: unpaid source full cancellation and paid source greater/equal/less boundaries");
+  const sourceOverDest = await table();
+  const sourceOver = await table();
+  const sourceOverOther = await table();
+  await order(sourceOverDest.sessionId, [sea(3)]);
+  const sourceOverOrder = await order(sourceOver.sessionId, [sea(3)]);
+  await order(sourceOverOther.sessionId, [sea(3)]);
+  const [sourceOverItem] = await query("SELECT order_item_id FROM order_items WHERE order_id=?", [sourceOverOrder.orderId]);
+  const kdsKey = tag + "-source-over";
+  previewKdsTaskIds.push([await inserted(`INSERT INTO kds_tasks
+    (order_id,task_key,member_items,kind,compatibility_key,status,cooking_started_at_ms,cooking_completed_at_ms,changed_at_ms)
+    VALUES (?,?,?,'SOLO',?,'DONE',1000,2000,2000)`, [sourceOverOrder.orderId, kdsKey, "[]", kdsKey]), kdsKey]);
+  await act(sourceOver, await readBill(sourceOver), cash(1500));
+  for (const source of [sourceOver, sourceOverOther]) {
+    mergePairs.push([source.sessionId, sourceOverDest.sessionId]);
+    await call(`/api/table-sessions/${source.sessionId}/merge`, { cookie: pos, body: { destinationTableId: sourceOverDest.id } });
+  }
+  await cancelParty(sourceOverDest, sourceOverItem, 1);
+  const sourceOverBefore = await Promise.all([sourceOverDest, sourceOver, sourceOverOther].map(snapshot));
+  const sourceOverMerges = await query("SELECT * FROM table_session_merges WHERE destination_session_id=? ORDER BY merge_id", [sourceOverDest.sessionId]);
+  assert.ok(sourceOverBefore[1][5].length > 0);
+  await cancelParty(sourceOverDest, sourceOverItem, 1, 409);
+  assert.deepEqual(await Promise.all([sourceOverDest, sourceOver, sourceOverOther].map(snapshot)), sourceOverBefore);
+  assert.deepEqual(await query("SELECT * FROM table_session_merges WHERE destination_session_id=? ORDER BY merge_id", [sourceOverDest.sessionId]), sourceOverMerges);
+  console.log("PASS merged source: partial cancellation below allocated 1500 blocked with KDS and merge state intact");
+  const mergeDest = await table();
+  const mergeSource = await table();
+  await order(mergeDest.sessionId, [{ menuId: stewId, qty: 2 }, sea(3), extra(1)]);
+  await order(mergeSource.sessionId, [{ menuId: stewId, qty: 3 }, { menuId: previewOtherMenuId, qty: 1 }]);
+  await call(`/api/table-sessions/${mergeSource.sessionId}/discounts`, { cookie: pos, body: { discounts: [{ type: "AMOUNT", amount: 1000 }] } });
+  mergePairs.push([mergeSource.sessionId, mergeDest.sessionId]);
+  await call(`/api/table-sessions/${mergeSource.sessionId}/merge`, { cookie: pos, body: { destinationTableId: mergeDest.id } });
+  await unchanged(mergeDest, async () => {
+    const detail = await readHos(mergeDest);
+    assert.deepEqual([detail.confirmedAmounts.subtotal, detail.confirmedAmounts.promotionDiscount, detail.confirmedAmounts.sessionDiscountTotal, detail.confirmedAmounts.finalTotal], [58000, 1000, 1000, 56000]);
+    assert.equal(new Set(detail.orders.map(row => row.orderId)).size, detail.orders.length);
+    assert.deepEqual(new Set(detail.orders.map(row => row.sessionId)), new Set([mergeDest.sessionId, mergeSource.sessionId]));
+    assert.deepEqual([(await readBill(mergeDest)).gross, (await readBill(mergeDest)).total], [58000, 56000]);
+  });
+  await act(mergeDest, await readBill(mergeDest), cash(500));
+  await unchanged(mergeDest, async () => {
+    const detail = await readHos(mergeDest);
+    const bill = await readBill(mergeDest);
+    assert.deepEqual([detail.confirmedAmounts.finalTotal, bill.total, bill.remaining], [56000, 56000, 55500]);
+  });
+  console.log("PASS HOS merged session order and discount scope");
+  const mergeExtra = await table();
+  const extraOrder = await order(mergeExtra.sessionId, [sea(3)]);
+  const [extraItem] = await query("SELECT order_item_id FROM order_items WHERE order_id=?", [extraOrder.orderId]);
+  mergePairs.push([mergeExtra.sessionId, mergeDest.sessionId]);
+  await call(`/api/table-sessions/${mergeExtra.sessionId}/merge`, { cookie: pos, body: { destinationTableId: mergeDest.id } });
+  const mergedBill = await readBill(mergeDest);
+  assert.deepEqual([mergedBill.total, mergedBill.paid], [58000, 500]);
+  const mergedAllocations = await query(`SELECT a.session_id,a.applied_amount FROM payment_session_allocations a JOIN payments p USING(payment_id)
+    WHERE a.session_id IN (?,?,?) AND p.status='APPROVED' ORDER BY a.session_id`, [mergeDest.sessionId, mergeSource.sessionId, mergeExtra.sessionId]);
+  assert.deepEqual(mergedAllocations.map(row => [row.session_id, Number(row.applied_amount)]), [[mergeDest.sessionId, 500]]);
+  await cancelParty(mergeDest, extraItem, 1);
+  const mergedItems = await query(`SELECT i.order_item_id,i.qty,COALESCE(SUM(c.cancelled_qty),0) cancelled
+    FROM order_items i JOIN orders o USING(order_id) LEFT JOIN order_item_cancellations c USING(order_item_id)
+    WHERE o.session_id IN (?,?,?) GROUP BY i.order_item_id,i.qty ORDER BY i.order_item_id`,
+  [mergeDest.sessionId, mergeSource.sessionId, mergeExtra.sessionId]);
+  const beforeMerged = await Promise.all([mergeDest, mergeSource, mergeExtra].map(snapshot));
+  await call("/api/order-items/cancellations/batch", { cookie: hos, headers: { "X-TDK-Program": "HOS" }, status: 409,
+    body: { currentSessionId: mergeDest.sessionId, reason: "고객 요청", cancellations: mergedItems.map(item => ({
+      orderItemId: item.order_item_id, qty: Number(item.qty) - Number(item.cancelled),
+    })) } });
+  assert.deepEqual(await Promise.all([mergeDest, mergeSource, mergeExtra].map(snapshot)), beforeMerged);
+  console.log("PASS multi-merge: source partial cancellation succeeds; whole merged order blocked by destination payment");
+  const couponSpecial = await table();
+  await order(couponSpecial.sessionId, [sea(3), { menuId: stewId, qty: 2 }]);
+  const specialCustomer = await inserted(`INSERT INTO customers (name,is_payment_managed,uses_fixed_coupon,fixed_coupon_amount,
+    fixed_coupon_balance_policy,fixed_coupon_cash_change_enabled,auto_complete_payment,auto_print_sign_receipt)
+    VALUES (?,1,1,15000,'FORFEIT',0,0,0)`, [tag + " coupon special"]);
+  customers.push(specialCustomer);
+  const couponSpecialBill = await readBill(couponSpecial);
+  await act(couponSpecial, couponSpecialBill, { action: "PAY_CUSTOMER", customerId: specialCustomer,
+    amount: 15000, couponQuantity: 1, requestKey: randomUUID() });
+  const couponItems = await query("SELECT i.order_item_id,i.qty FROM order_items i JOIN orders o USING(order_id) WHERE o.session_id=?", [couponSpecial.sessionId]);
+  await unchanged(couponSpecial, () => call("/api/order-items/cancellations/batch", { cookie: hos,
+    headers: { "X-TDK-Program": "HOS" }, body: { currentSessionId: couponSpecial.sessionId, reason: "고객 요청",
+      cancellations: couponItems.map(item => ({ orderItemId: item.order_item_id, qty: item.qty })) }, status: 409 }));
+  await unchanged(couponSpecial, async () => {
+    const detail = await readHos(couponSpecial);
+    const bill = await readBill(couponSpecial);
+    assert.deepEqual([detail.confirmedAmounts.subtotal, detail.confirmedAmounts.promotionDiscount,
+      detail.confirmedAmounts.finalTotal, bill.total, bill.coupon.applied, bill.remaining], [23000, 1000, 22000, 22000, 15000, 7000]);
+  });
+  const couponPaymentRow = await first(`SELECT p.payment_id FROM payments p JOIN payment_session_allocations a USING(payment_id)
+    WHERE a.session_id=? AND p.status='APPROVED'`, [couponSpecial.sessionId]);
+  assert.ok(couponPaymentRow?.payment_id);
+  await act(couponSpecial, await readBill(couponSpecial), { action: "CANCEL_PAYMENT", paymentId: couponPaymentRow.payment_id });
+  await unchanged(couponSpecial, async () => {
+    const detail = await readHos(couponSpecial);
+    const bill = await readBill(couponSpecial);
+    assert.deepEqual([detail.confirmedAmounts.finalTotal, bill.total, bill.remaining, bill.coupon.applied], [22000, 22000, 22000, 0]);
+  });
+  console.log("PASS coupon tender keeps HOS order total and POS remaining separate");
+  const afterMergeDest = await table();
+  const afterMergePaid = await table();
+  const afterMergeUnpaid = await table();
+  const transferableCouponCustomer = await inserted(`INSERT INTO customers (name,is_payment_managed,uses_fixed_coupon,fixed_coupon_amount,
+    fixed_coupon_balance_policy,fixed_coupon_cash_change_enabled,auto_complete_payment,auto_print_sign_receipt)
+    VALUES (?,1,1,15000,'CASH_CHANGE',1,0,0)`, [tag + " allocation coupon"]);
+  customers.push(transferableCouponCustomer);
+  const afterMergeDestOrder = await order(afterMergeDest.sessionId, [sea(3)]);
+  const afterMergePaidOrder = await order(afterMergePaid.sessionId, [sea(3), { menuId: stewId, qty: 2 }]);
+  const afterMergeUnpaidOrder = await order(afterMergeUnpaid.sessionId, [sea(3)]);
+  await call(`/api/table-sessions/${afterMergePaid.sessionId}/discounts`, { cookie: pos, body: { discounts: [{ type: "AMOUNT", amount: 4000 }] } });
+  const afterMergeItems = await query("SELECT order_item_id,menu_id FROM order_items WHERE order_id=?", [afterMergePaidOrder.orderId]);
+  const afterMergeSea = afterMergeItems.find(item => item.menu_id === menuId);
+  const afterMergeStew = afterMergeItems.find(item => item.menu_id === stewId);
+  const [afterMergeUnpaidItem] = await query("SELECT order_item_id FROM order_items WHERE order_id=?", [afterMergeUnpaidOrder.orderId]);
+  for (const [name, orderId] of [["dest", afterMergeDestOrder.orderId], ["paid", afterMergePaidOrder.orderId], ["unpaid", afterMergeUnpaidOrder.orderId]]) {
+    const key = `${tag}-after-merge-${name}`;
+    const id = await inserted(`INSERT INTO kds_tasks (order_id,task_key,member_items,kind,compatibility_key,status,
+      cooking_started_at_ms,cooking_completed_at_ms,changed_at_ms) VALUES (?,?,?,'SOLO',?,'DONE',1000,2000,2000)`, [orderId, key, "[]", key]);
+    previewKdsTaskIds.push([id, key]);
+  }
+  for (const source of [afterMergePaid, afterMergeUnpaid]) {
+    mergePairs.push([source.sessionId, afterMergeDest.sessionId]);
+    await call(`/api/table-sessions/${source.sessionId}/merge`, { cookie: pos, body: { destinationTableId: afterMergeDest.id } });
+  }
+  assert.equal((await readBill(afterMergeDest)).total, 22000);
+  await act(afterMergeDest, await readBill(afterMergeDest), { action: "PAY_CUSTOMER", customerId: transferableCouponCustomer,
+    amount: 15000, couponQuantity: 1, requestKey: randomUUID() });
+  await act(afterMergeDest, await readBill(afterMergeDest), cash(3000));
+  const afterMergeAllocations = await query(`SELECT a.session_id,a.applied_amount,m.method_code FROM payment_session_allocations a
+    JOIN payments p USING(payment_id) JOIN payment_methods m USING(payment_method_id)
+    WHERE a.session_id IN (?,?,?) AND p.status='APPROVED' ORDER BY p.payment_id,a.session_id`,
+  [afterMergeDest.sessionId, afterMergePaid.sessionId, afterMergeUnpaid.sessionId]);
+  assert.deepEqual(afterMergeAllocations.map(row => [row.session_id, Number(row.applied_amount), row.method_code]),
+    [[afterMergeDest.sessionId, 2000, "CUSTOMER_PAYMENT"], [afterMergePaid.sessionId, 13000, "CUSTOMER_PAYMENT"], [afterMergePaid.sessionId, 3000, "CASH"]]);
+  assert.deepEqual([(await readBill(afterMergeDest)).total, (await readBill(afterMergeDest)).paid], [22000, 18000]);
+  const afterMergeRelations = () => query("SELECT * FROM table_session_merges WHERE destination_session_id=? ORDER BY merge_id", [afterMergeDest.sessionId]);
+  const afterMergeLedger = () => query("SELECT * FROM customer_prepaid_ledger WHERE customer_id=? ORDER BY ledger_id", [transferableCouponCustomer]);
+  const stableRelations = await afterMergeRelations();
+  const stableLedger = await afterMergeLedger();
+  const [destBeforeCancel, paidBeforeCancel, unpaidBeforeCancel] = await Promise.all([afterMergeDest, afterMergePaid, afterMergeUnpaid].map(snapshot));
+  assert.ok([destBeforeCancel, paidBeforeCancel, unpaidBeforeCancel].every(value => value[5].length === 1));
+  await cancelParty(afterMergeDest, afterMergeUnpaidItem, 3);
+  assert.deepEqual(await Promise.all([afterMergeDest, afterMergePaid].map(snapshot)), [destBeforeCancel, paidBeforeCancel]);
+  const unpaidAfterCancel = await snapshot(afterMergeUnpaid);
+  assert.deepEqual(unpaidAfterCancel[5], unpaidBeforeCancel[5]);
+  assert.deepEqual(unpaidAfterCancel[0], unpaidBeforeCancel[0]);
+  assert.equal(unpaidAfterCancel[1].length, 1);
+  assert.equal(unpaidAfterCancel[1][0].status, "CANCELLED");
+  assert.equal(unpaidAfterCancel[2][0].status, "CANCELLED");
+  const afterMergeHistory = await query("SELECT cancelled_qty,cancelled_by_staff_id FROM order_item_cancellations WHERE order_item_id=?", [afterMergeUnpaidItem.order_item_id]);
+  assert.deepEqual(afterMergeHistory.map(row => [row.cancelled_qty, row.cancelled_by_staff_id]), [[3, staffId]]);
+  assert.deepEqual(await afterMergeRelations(), stableRelations);
+  assert.deepEqual(await afterMergeLedger(), stableLedger);
+  assert.deepEqual([(await readBill(afterMergeDest)).total, (await readBill(afterMergeDest)).paid], [20000, 18000]);
+  await cancelParty(afterMergeDest, afterMergeSea, 1);
+  assert.deepEqual([(await readBill(afterMergeDest)).total, (await readBill(afterMergeDest)).paid], [20000, 18000]);
+  await cancelParty(afterMergeDest, afterMergeSea, 1);
+  assert.deepEqual([(await readBill(afterMergeDest)).total, (await readBill(afterMergeDest)).paid], [19000, 18000]);
+  await cancelParty(afterMergeDest, afterMergeSea, 1);
+  assert.deepEqual([(await readBill(afterMergeDest)).total, (await readBill(afterMergeDest)).paid], [18000, 18000]);
+  const afterMergeBeforeDenied = await Promise.all([afterMergeDest, afterMergePaid, afterMergeUnpaid].map(snapshot));
+  await cancelParty(afterMergeDest, afterMergeStew, 1, 409);
+  assert.deepEqual(await Promise.all([afterMergeDest, afterMergePaid, afterMergeUnpaid].map(snapshot)), afterMergeBeforeDenied);
+  assert.deepEqual(await afterMergeRelations(), stableRelations);
+  assert.deepEqual(await afterMergeLedger(), stableLedger);
+  await cancelParty(afterMergeDest, afterMergeStew, 2, 409);
+  const afterMergeRemaining = await query(`SELECT i.order_item_id,i.qty,COALESCE(SUM(c.cancelled_qty),0) cancelled
+    FROM order_items i JOIN orders o USING(order_id) LEFT JOIN order_item_cancellations c USING(order_item_id)
+    WHERE o.session_id IN (?,?,?) AND i.status<>'CANCELLED' GROUP BY i.order_item_id,i.qty ORDER BY i.order_item_id`,
+  [afterMergeDest.sessionId, afterMergePaid.sessionId, afterMergeUnpaid.sessionId]);
+  await call("/api/order-items/cancellations/batch", { cookie: hos, headers: { "X-TDK-Program": "HOS" }, status: 409,
+    body: { currentSessionId: afterMergeDest.sessionId, reason: "고객 요청", cancellations: afterMergeRemaining.map(item => ({
+      orderItemId: item.order_item_id, qty: Number(item.qty) - Number(item.cancelled),
+    })) } });
+  assert.deepEqual(await Promise.all([afterMergeDest, afterMergePaid, afterMergeUnpaid].map(snapshot)), afterMergeBeforeDenied);
+  assert.deepEqual(await afterMergeRelations(), stableRelations);
+  assert.deepEqual(await afterMergeLedger(), stableLedger);
+  console.log("PASS after-merge allocation: cash/coupon same source, greater/equal/less, unpaid source KDS and relations");
+  const couponSourceDest = await table();
+  const couponSource = await table();
+  const couponSourceOther = await table();
+  await order(couponSourceDest.sessionId, [sea(3)]);
+  const couponSourceOrder = await order(couponSource.sessionId, [sea(3), { menuId: stewId, qty: 2 }]);
+  await order(couponSourceOther.sessionId, [sea(3)]);
+  await act(couponSource, await readBill(couponSource), { action: "PAY_CUSTOMER", customerId: specialCustomer,
+    amount: 15000, couponQuantity: 1, requestKey: randomUUID() });
+  for (const source of [couponSource, couponSourceOther]) {
+    mergePairs.push([source.sessionId, couponSourceDest.sessionId]);
+    await call(`/api/table-sessions/${source.sessionId}/merge`, { cookie: pos, body: { destinationTableId: couponSourceDest.id } });
+  }
+  const sourceCouponAllocation = await query(`SELECT a.session_id,a.applied_amount FROM payment_session_allocations a
+    JOIN payments p USING(payment_id) WHERE a.session_id IN (?,?,?) AND p.status='APPROVED'`,
+  [couponSourceDest.sessionId, couponSource.sessionId, couponSourceOther.sessionId]);
+  assert.deepEqual(sourceCouponAllocation.map(row => [row.session_id, Number(row.applied_amount)]), [[couponSource.sessionId, 15000]]);
+  assert.deepEqual([(await readBill(couponSourceDest)).total, (await readBill(couponSourceDest)).paid], [26000, 15000]);
+  const sourceCouponItems = await query("SELECT order_item_id,menu_id FROM order_items WHERE order_id=?", [couponSourceOrder.orderId]);
+  const sourceCouponSea = sourceCouponItems.find(item => item.menu_id === menuId);
+  const sourceCouponStew = sourceCouponItems.find(item => item.menu_id === stewId);
+  const couponSourceRelations = () => query("SELECT * FROM table_session_merges WHERE destination_session_id=? ORDER BY merge_id", [couponSourceDest.sessionId]);
+  const sourceCouponBefore = await Promise.all([couponSourceDest, couponSource, couponSourceOther].map(snapshot));
+  const sourceRelationsBefore = await couponSourceRelations();
+  const sourceLedgerBefore = await query("SELECT * FROM customer_prepaid_ledger WHERE customer_id=? ORDER BY ledger_id", [specialCustomer]);
+  await cancelParty(couponSourceDest, sourceCouponStew, 1, 409);
+  assert.deepEqual(await Promise.all([couponSourceDest, couponSource, couponSourceOther].map(snapshot)), sourceCouponBefore);
+  assert.deepEqual(await couponSourceRelations(), sourceRelationsBefore);
+  assert.deepEqual(await query("SELECT * FROM customer_prepaid_ledger WHERE customer_id=? ORDER BY ledger_id", [specialCustomer]), sourceLedgerBefore);
+  await cancelParty(couponSourceDest, sourceCouponSea, 1);
+  assert.deepEqual([(await readBill(couponSourceDest)).total, (await readBill(couponSourceDest)).paid], [26000, 15000]);
+  await unchanged(couponSource, () => cancelParty(couponSourceDest, sourceCouponStew, 1, 409));
+  console.log("PASS merged source coupon allocation: paid source partial cancellation and excess-payment rollback");
+  await act(mergeDest, await readBill(mergeDest), { action: "PAY_CUSTOMER", customerId: specialCustomer,
+    amount: 15000, couponQuantity: 1, requestKey: randomUUID() });
+  const mergedWithCoupon = await readBill(mergeDest);
+  assert.deepEqual([mergedWithCoupon.total, mergedWithCoupon.paid], [58000, 15500]);
+  const couponAllocations = await query(`SELECT a.session_id,a.applied_amount,m.method_code FROM payment_session_allocations a
+    JOIN payments p USING(payment_id) JOIN payment_methods m USING(payment_method_id)
+    WHERE a.session_id IN (?,?,?) AND p.status='APPROVED' ORDER BY p.payment_id,a.session_id`,
+  [mergeDest.sessionId, mergeSource.sessionId, mergeExtra.sessionId]);
+  assert.deepEqual(couponAllocations.map(row => [row.session_id, Number(row.applied_amount), row.method_code]),
+    [[mergeDest.sessionId, 500, "CASH"], [mergeDest.sessionId, 15000, "CUSTOMER_PAYMENT"]]);
+  const mergedCouponBefore = await Promise.all([mergeDest, mergeSource, mergeExtra].map(snapshot));
+  const mergedLedgerBefore = await query("SELECT * FROM customer_prepaid_ledger WHERE customer_id=? ORDER BY ledger_id", [specialCustomer]);
+  await call("/api/order-items/cancellations/batch", { cookie: hos, headers: { "X-TDK-Program": "HOS" }, status: 409,
+    body: { currentSessionId: mergeDest.sessionId, reason: "고객 요청", cancellations: mergedItems.map(item => ({
+      orderItemId: item.order_item_id, qty: Number(item.qty) - Number(item.cancelled),
+    })) } });
+  assert.deepEqual(await Promise.all([mergeDest, mergeSource, mergeExtra].map(snapshot)), mergedCouponBefore);
+  assert.deepEqual(await query("SELECT * FROM customer_prepaid_ledger WHERE customer_id=? ORDER BY ledger_id", [specialCustomer]), mergedLedgerBefore);
+  console.log("PASS multi-merge cash and coupon: actual allocations and full cancellation rollback");
+  const mixed = await table();
+  const mixedOrder = await order(mixed.sessionId, [sea(3), { menuId: stewId, qty: 2 }]);
+  await call(`/api/table-sessions/${mixed.sessionId}/discounts`, { cookie: pos, body: { discounts: [{ type: "AMOUNT", amount: 1000 }] } });
+  await act(mixed, await readBill(mixed), cash(1000));
+  await act(mixed, await readBill(mixed), card(1000));
+  await act(mixed, await readBill(mixed), { action: "PAY_CUSTOMER", customerId: specialCustomer,
+    amount: 15000, couponQuantity: 1, requestKey: randomUUID() });
+  let mixedBill = await readBill(mixed);
+  assert.deepEqual([mixedBill.total, mixedBill.paid], [21000, 17000]);
+  const mixedItems = await query("SELECT order_item_id,menu_id FROM order_items WHERE order_id=?", [mixedOrder.orderId]);
+  const mixedCancel = menu => ({ cookie: hos, headers: { "X-TDK-Program": "HOS" }, body: {
+    currentSessionId: mixed.sessionId, reason: "고객 요청",
+    cancellations: [{ orderItemId: mixedItems.find(item => item.menu_id === menu).order_item_id, qty: 1 }],
+  } });
+  const ledgerBefore = await query("SELECT * FROM customer_prepaid_ledger WHERE customer_id=? ORDER BY ledger_id", [specialCustomer]);
+  await unchanged(mixed, () => call("/api/order-items/cancellations/batch", { ...mixedCancel(stewId), status: 409 }));
+  assert.deepEqual(await query("SELECT * FROM customer_prepaid_ledger WHERE customer_id=? ORDER BY ledger_id", [specialCustomer]), ledgerBefore);
+  await call("/api/order-items/cancellations/batch", mixedCancel(menuId));
+  mixedBill = await readBill(mixed);
+  assert.deepEqual([mixedBill.total, mixedBill.paid], [21000, 17000]);
+  const cashPayment = await first(`SELECT p.payment_id FROM payments p JOIN payment_session_allocations a USING(payment_id)
+    JOIN payment_methods m USING(payment_method_id)
+    WHERE a.session_id=? AND m.method_code='CASH' AND p.status='APPROVED'`, [mixed.sessionId]);
+  assert.ok(cashPayment);
+  await act(mixed, mixedBill, { action: "CANCEL_PAYMENT", paymentId: cashPayment.payment_id });
+  mixedBill = await readBill(mixed);
+  assert.deepEqual([mixedBill.total, mixedBill.paid], [21000, 16000]);
+  console.log("PASS mixed cash/card/coupon with session discount: blocked overpayment, valid partial cancellation and cancelled cash");
   await act(optionVisit, await readBill(optionVisit), cash(500));
   const optionSnapshot = await snapshot(optionVisit);
+  await unchanged(optionVisit, async () => {
+    const detail = (await call(`/api/hos/tables/${optionVisit.id}`, { cookie: hos })).data;
+    const bill = await readBill(optionVisit);
+    assert.deepEqual([detail.confirmedAmounts.subtotal, detail.confirmedAmounts.finalTotal], [7300, 6300]);
+    assert.deepEqual([bill.gross, bill.total, bill.remaining], [7300, 6300, 5800]);
+  });
   assert.ok(optionSnapshot[5].length > 0 && optionSnapshot[7].length > 0, "KDS and payment fixtures must exist before snapshot");
   await unchanged(optionVisit, async () => { await previewRequest(optionVisit, optionItems); await previewRequest(optionVisit, optionItems); });
   await unchanged(newTable, () => previewRequest(newTable, [sea(3)]));
@@ -343,6 +1252,155 @@ try {
   assert.equal((await previewRequest({ id: closedVisit.id, sessionId: nextSession }, [sea(3)])).data.discount, 1000);
   console.log("PASS POS preview protection: options, free items, POS access, closed sessions and business snapshots");
   console.log("PASS POS promotion preview: quantities 0–6, actual order/discount, free and cumulative orders, new table");
+  const seedRegressionKds = async (orderId, label) => {
+    const key = `${tag}-regression-${label}`;
+    const id = await inserted(`INSERT INTO kds_tasks (order_id,task_key,member_items,kind,compatibility_key,status,
+      cooking_started_at_ms,cooking_completed_at_ms,changed_at_ms) VALUES (?,?,?,'SOLO',?,'DONE',1000,2000,2000)`,
+    [orderId, key, "[]", key]);
+    previewKdsTaskIds.push([id, key]);
+    return id;
+  };
+  const splitDest = await table();
+  const splitSource = await table();
+  const splitOther = await table();
+  await query("UPDATE table_sessions SET person_count=3,baby_count=1,people_count_source='STAFF' WHERE session_id=?", [splitSource.sessionId]);
+  const splitDestOrder = await order(splitDest.sessionId, [sea(3)]);
+  const splitSourceOrder = await order(splitSource.sessionId, [{ menuId: previewOtherMenuId, qty: 1, options: paidChoice }, sea(3)]);
+  await order(splitOther.sessionId, [sea(3)]);
+  await seedRegressionKds(splitDestOrder.orderId, "split-dest");
+  await seedRegressionKds(splitSourceOrder.orderId, "split-source");
+  await call(`/api/table-sessions/${splitSource.sessionId}/discounts`, { cookie: pos, body: { discounts: [{ type: "AMOUNT", amount: 250 }] } });
+  await act(splitSource, await readBill(splitSource), cash(500));
+  for (const source of [splitSource, splitOther]) {
+    mergePairs.push([source.sessionId, splitDest.sessionId]);
+    await call(`/api/table-sessions/${source.sessionId}/merge`, { cookie: pos, body: { destinationTableId: splitDest.id } });
+  }
+  const [splitRelation] = await query("SELECT * FROM table_session_merges WHERE source_session_id=? AND destination_session_id=? AND status='ACTIVE'", [splitSource.sessionId, splitDest.sessionId]);
+  const [splitSourceBefore, splitDestBefore, splitOtherBefore] = await Promise.all([splitSource, splitDest, splitOther].map(snapshot));
+  const splitPath = `/api/table-session-merges/${splitRelation.merge_id}/separate`;
+  await call(splitPath, { cookie: pos, body: { destinationTableId: splitDest.id }, status: 409 });
+  assert.deepEqual(await Promise.all([splitSource, splitDest, splitOther].map(snapshot)), [splitSourceBefore, splitDestBefore, splitOtherBefore]);
+  await call(splitPath, { cookie: pos, body: { destinationTableId: splitSource.id } });
+  assert.deepEqual(await Promise.all([splitSource, splitDest, splitOther].map(snapshot)), [splitSourceBefore, splitDestBefore, splitOtherBefore]);
+  assert.equal((await first("SELECT status FROM table_session_merges WHERE merge_id=?", [splitRelation.merge_id])).status, "SEPARATED");
+  assert.equal((await first("SELECT status FROM table_session_merges WHERE source_session_id=? AND destination_session_id=?", [splitOther.sessionId, splitDest.sessionId])).status, "ACTIVE");
+  assert.deepEqual([splitSourceBefore[0][0].person_count, splitSourceBefore[0][0].baby_count, splitSourceBefore[0][0].people_count_source], [3, 1, "STAFF"]);
+  assert.deepEqual([(await readBill(splitSource)).paid, (await readHos(splitSource)).confirmedAmounts.finalTotal], [500, (await summary(splitSource.sessionId)).expectedAmount - 250]);
+  console.log("PASS separation: two source merges, occupied target rollback, paid source separated with existing orders, discounts and KDS");
+
+  const moveSource = await table();
+  const moveTarget = await table(false);
+  const moveOccupied = await table();
+  await query("UPDATE table_sessions SET person_count=3,baby_count=1,people_count_source='STAFF' WHERE session_id=?", [moveSource.sessionId]);
+  const moveOrder = await order(moveSource.sessionId, [{ menuId: previewOtherMenuId, qty: 1, options: paidChoice }, sea(3)]);
+  await seedRegressionKds(moveOrder.orderId, "move");
+  await call(`/api/table-sessions/${moveSource.sessionId}/discounts`, { cookie: pos, body: { discounts: [{ type: "AMOUNT", amount: 250 }] } });
+  await act(moveSource, await readBill(moveSource), cash(500));
+  const moveBefore = await snapshot(moveSource);
+  const movePath = `/api/table-sessions/${moveSource.sessionId}/move`;
+  await call(movePath, { cookie: pos, method: "PATCH", body: { destinationTableId: moveOccupied.id }, status: 409 });
+  assert.deepEqual(await snapshot(moveSource), moveBefore);
+  await call(movePath, { cookie: pos, method: "PATCH", body: { destinationTableId: moveTarget.id } });
+  const movedVisit = { ...moveTarget, sessionId: moveSource.sessionId };
+  const moveAfter = await snapshot(movedVisit);
+  assert.deepEqual(moveAfter, [[{ ...moveBefore[0][0], table_id: moveTarget.id }], ...moveBefore.slice(1)]);
+  assert.equal((await first("SELECT COUNT(*) n FROM table_sessions WHERE table_id=? AND status='OPEN'", [moveSource.id])).n, 0);
+  assert.deepEqual([moveAfter[0][0].person_count, moveAfter[0][0].baby_count, moveAfter[0][0].people_count_source], [3, 1, "STAFF"]);
+  assert.equal((await readBill(movedVisit)).paid, 500);
+  assert.equal((await readHos(movedVisit)).confirmedAmounts.finalTotal, (await readBill(movedVisit)).total);
+  console.log("PASS move: occupied target rollback, paid visit moved with people, options, discounts and KDS");
+
+  const copySource = await table();
+  const copyTarget = await table(false);
+  await query("UPDATE table_sessions SET person_count=3,baby_count=1,people_count_source='STAFF' WHERE session_id=?", [copySource.sessionId]);
+  const copyOrder = await order(copySource.sessionId, [{ menuId: previewOtherMenuId, qty: 1, options: paidChoice }, sea(3), sea(1, true), sea(1)]);
+  await seedRegressionKds(copyOrder.orderId, "copy");
+  const copyCancelled = await first("SELECT order_item_id FROM order_items WHERE order_id=? AND menu_id=? AND qty=1 AND item_type='NORMAL'", [copyOrder.orderId, menuId]);
+  await cancelParty(copySource, copyCancelled, 1);
+  await call(`/api/table-sessions/${copySource.sessionId}/discounts`, { cookie: pos, body: { discounts: [{ type: "AMOUNT", amount: 250 }] } });
+  await act(copySource, await readBill(copySource), cash(500));
+  const copyPath = `/api/table-sessions/${copySource.sessionId}/copy-orders`;
+  await unchanged(copySource, () => call(copyPath, { cookie: pos, body: { destinationTableIds: [copyTarget.id] }, status: 409 }));
+  assert.equal((await first("SELECT COUNT(*) n FROM table_sessions WHERE table_id=?", [copyTarget.id])).n, 0);
+  const copyPayment = await first("SELECT payment_id FROM payment_session_allocations WHERE session_id=?", [copySource.sessionId]);
+  await act(copySource, await readBill(copySource), { action: "CANCEL_PAYMENT", paymentId: copyPayment.payment_id });
+  const copyBefore = await snapshot(copySource);
+  await call(copyPath, { cookie: pos, body: { destinationTableIds: [copyTarget.id] } });
+  const copiedSession = await first("SELECT session_id,group_id,person_count,baby_count FROM table_sessions WHERE table_id=? AND status='OPEN'", [copyTarget.id]);
+  assert.ok(copiedSession?.group_id);
+  partyGroupIds.push(copiedSession.group_id);
+  const copyAfter = await snapshot(copySource);
+  for (let index = 1; index < copyBefore.length; index++) {
+    if (index === 6) {
+      assert.deepEqual(copyAfter[index], copyBefore[index].map(checkout => ({ ...checkout, status: "CANCELLED" })));
+    } else {
+      assert.deepEqual(copyAfter[index], copyBefore[index], `source snapshot ${index}`);
+    }
+  }
+  assert.deepEqual(copyAfter[0], [{ ...copyBefore[0][0], group_id: copiedSession.group_id }]);
+  assert.deepEqual([copiedSession.person_count, copiedSession.baby_count], [3, 1]);
+  const copied = await snapshot({ ...copyTarget, sessionId: copiedSession.session_id });
+  assert.equal(copied[1].length, 1);
+  assert.deepEqual([copied[1][0].created_by_staff_id, copied[1][0].accepted_by_staff_id], [staffId, staffId]);
+  assert.equal(copied[2].length, 3);
+  assert.equal(copyBefore[13].length, 1);
+  assert.deepEqual(copied[2].map(item => [item.menu_id, item.qty, item.item_type]), copyBefore[2].filter(item => item.status !== "CANCELLED").map(item => [item.menu_id, item.qty, item.item_type]));
+  assert.deepEqual(copied[3].map(option => [option.modifier_option_id, option.qty, option.unit_price, option.total_amount]),
+    copyBefore[3].map(option => [option.modifier_option_id, option.qty, option.unit_price, option.total_amount]));
+  assert.deepEqual([copied[5].length, copied[6].length, copied[7].length, copied[13].length, copied[14].length], [0, 0, 0, 0, 0]);
+  assert.deepEqual([(await summary(copiedSession.session_id)).gross, (await summary(copiedSession.session_id)).discount], [7300, 1000]);
+  console.log("PASS copy: paid source blocked, remaining source orders/options/free item copied, promotion recalculated, KDS and payments not copied");
+  if (process.argv.includes("--copy-kds-materialization")) {
+    const { register } = await import("node:module");
+    register("./qr-promotion-test-loader.mjs", import.meta.url);
+    const { materializeKdsOrder } = await import("../src/lib/kds-server.ts");
+    const kdsMenus = [];
+    for (const [code, kind] of [["P", "POT"], ["A", "ADDON"], ["S", "SOLO"], ["X", "SOLO"]]) {
+      const id = await inserted(`INSERT INTO menus (menu_code,pos_name,category_id,price,is_active,is_qr_visible,kds_visible,kds_kind)
+        VALUES (?,?,?,1000,1,1,1,?)`, [tag + "K" + code, tag + " KDS " + code, category.category_id, kind]);
+      menus.push(id);
+      kdsMenus.push(id);
+    }
+    const kdsSource = await table();
+    const kdsTarget = await table(false);
+    const placed = await order(kdsSource.sessionId, kdsMenus.map(id => ({ menuId: id, qty: 1 })));
+    const [cancelledItem] = await query("SELECT order_item_id FROM order_items WHERE order_id=? AND menu_id=?", [placed.orderId, kdsMenus[3]]);
+    await cancelParty(kdsSource, cancelledItem, 1);
+    await call(`/api/table-sessions/${kdsSource.sessionId}/copy-orders`, { cookie: pos, body: { destinationTableIds: [kdsTarget.id] } });
+    const copiedVisit = await first("SELECT session_id,group_id FROM table_sessions WHERE table_id=? AND status='OPEN'", [kdsTarget.id]);
+    partyGroupIds.push(copiedVisit.group_id);
+    const [copiedOrder] = await query("SELECT order_id FROM orders WHERE session_id=?", [copiedVisit.session_id]);
+    const taskIds = [placed.orderId, copiedOrder.order_id];
+    try {
+      await db.beginTransaction();
+      try {
+        await materializeKdsOrder(db, placed.orderId);
+        await materializeKdsOrder(db, copiedOrder.order_id);
+        await materializeKdsOrder(db, copiedOrder.order_id);
+        await db.commit();
+      } catch (error) {
+        await db.rollback();
+        throw error;
+      }
+      const tasks = await query("SELECT * FROM kds_tasks WHERE order_id IN (?,?) ORDER BY order_id,task_id", taskIds);
+      const sourceTasks = tasks.filter(task => task.order_id === placed.orderId);
+      const copyTasks = tasks.filter(task => task.order_id === copiedOrder.order_id);
+      assert.equal(copyTasks.length, 2);
+      assert.ok(copyTasks.every(task => task.status === "WAITING" && task.cooking_started_at_ms === null && task.cooking_completed_at_ms === null));
+      const parseMembers = task => typeof task.member_items === "string" ? JSON.parse(task.member_items) : task.member_items;
+      const potTask = copyTasks.find(task => task.kind === "POT");
+      assert.deepEqual(new Set(parseMembers(potTask).map(member => member.kind)), new Set(["POT", "ADDON"]));
+      const copiedItems = await query("SELECT order_item_id,menu_id FROM order_items WHERE order_id=?", [copiedOrder.order_id]);
+      assert.deepEqual(new Set(copiedItems.map(item => item.menu_id)), new Set(kdsMenus.slice(0, 3)));
+      assert.deepEqual(new Set(copyTasks.flatMap(parseMembers).map(member => member.itemId)), new Set(copiedItems.map(item => item.order_item_id)));
+      assert.ok(sourceTasks.length > 0);
+      assert.deepEqual(await query("SELECT * FROM kds_tasks WHERE order_id=? ORDER BY task_id", [placed.orderId]), sourceTasks);
+      console.log("PASS scoped KDS materialization: copied POT/addon/SOLO, cancelled item absent, WAITING, repeat idempotent");
+    } finally {
+      const rows = await query("SELECT task_id,task_key FROM kds_tasks WHERE order_id IN (?,?)", taskIds);
+      for (const row of rows) previewKdsTaskIds.push([row.task_id, row.task_key]);
+    }
+  }
   if (!process.argv.includes("--pos-preview-only")) {
   const couponLayoutVisit = await table();
   await order(couponLayoutVisit.sessionId, [sea(1)]);
@@ -1430,10 +2488,20 @@ try {
   assert.deepEqual((await summary(newSession)).rules.map(entry => [entry.quantity, entry.discount]), [[1, 0]]);
   console.log("PASS stage 3 HTTP/DB: POS and HOS, same-visit quantity, request retry, promotion versions, pricing, cancellation, atomic rollback, isolated new visit");
   }
+  }
 } finally {
   try {
+    if (controlledConcurrency && staffId) {
+      const ownedGroups = await query("SELECT group_id FROM party_groups WHERE created_by_staff_id=?", [staffId]);
+      for (const row of ownedGroups) if (!partyGroupIds.includes(row.group_id)) partyGroupIds.push(row.group_id);
+    }
+    console.log("TEST fixture IDs", { tag, staffId, noPosStaffId, tables: tables.map(({ id, sessionId }) => [id, sessionId]),
+      menus, customers, partyGroupIds, mergePairs, modifierGroupIds: qrEditModifierGroupIds, kdsTaskIds: previewKdsTaskIds.map(([id]) => id) });
     await db.beginTransaction();
-    for (const id of previewKdsTaskIds) await query("DELETE FROM kds_tasks WHERE task_id=? AND task_key=?", [id, tag + "-preview"]);
+    for (const key of cashCheckRequestKeys) await query(`DELETE FROM audit_logs WHERE staff_id=? AND entity_type='CASH_CHECK'
+      AND JSON_UNQUOTE(JSON_EXTRACT(description,'$.requestKey'))=?`, [staffId, key]);
+    for (const [source, destination] of mergePairs) await query("DELETE FROM table_session_merges WHERE source_session_id=? AND destination_session_id=?", [source, destination]);
+    for (const [id, key] of previewKdsTaskIds) await query("DELETE FROM kds_tasks WHERE task_id=? AND task_key=?", [id, key]);
     for (const table of tables) {
       const relatedCheckouts = await query(`SELECT DISTINCT c.checkout_id FROM checkouts c
         JOIN checkout_items ci USING (checkout_id) JOIN order_items oi USING (order_item_id)
@@ -1443,6 +2511,7 @@ try {
         JOIN table_sessions s USING (session_id) WHERE s.table_id=?`, [table.id, table.id]);
       for (const row of relatedCheckouts) {
         await query("DELETE FROM audit_logs WHERE action_type='VISIT_COUPON_FINALIZED' AND entity_type='PAYMENT' AND entity_id IN (SELECT payment_id FROM payments WHERE checkout_id=?)", [row.checkout_id]);
+        await query("DELETE FROM customer_prepaid_ledger WHERE reverses_ledger_id IS NOT NULL AND payment_id IN (SELECT payment_id FROM payments WHERE checkout_id=?)", [row.checkout_id]);
         await query("DELETE FROM customer_prepaid_ledger WHERE payment_id IN (SELECT payment_id FROM payments WHERE checkout_id=?)", [row.checkout_id]);
         await query("DELETE FROM payment_other_details WHERE payment_id IN (SELECT payment_id FROM payments WHERE checkout_id=?)", [row.checkout_id]);
         await query("DELETE FROM payment_session_allocations WHERE payment_id IN (SELECT payment_id FROM payments WHERE checkout_id=?)", [row.checkout_id]);

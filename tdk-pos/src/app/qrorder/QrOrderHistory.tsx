@@ -2,7 +2,6 @@
 import { readJsonResponse } from "@/lib/api-response";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import { useRouter } from "next/navigation";
 import Image from "next/image";
 import QRCode from "qrcode";
 import QrStoreTitle from "@/app/qr/QrStoreTitle";
@@ -13,11 +12,14 @@ import { getQrCookingProgress, type QrCookingProgress } from "@/lib/qr-cooking-p
 import type { QrPublicTitleSettings } from "@/lib/qr-title-model";
 import type { QrPublicNotice } from "@/lib/qr-notice-model";
 import QrBottomNavigation, { QR_BOTTOM_NAV_HEIGHT } from "./QrBottomNavigation";
+import QrWebtoonSection from "./QrWebtoonSection";
 import { mapQrPromotionDiscounts, type QrPromotionDiscount } from "@/lib/qr-promotion-preview-model";
 import { mapConfirmedPromotions, type QrConfirmedPromotion } from "@/lib/qr-confirmed-promotion-display";
-import { qrOrderApprovalStatusLabel } from "@/lib/qr-order-status-label";
+import { qrPeopleText, qrText } from "@/lib/qr-copy";
+import { useQrCustomerLanguage } from "@/app/qr/QrCustomerLanguageProvider";
 import { qrOrderOptionDisplayLabel, qrRequestPeopleLabel } from "@/lib/qr-order-history-model";
 import { qrOrderSummaryPanelIsOpen, qrOrderSummaryPanelTranslate, qrOrderSummaryPeopleLabel } from "@/lib/qr-order-summary-panel-model";
+import { qrTranslatedSnapshot, type QrMenuTranslations } from "@/lib/qr-menu-translations";
 
 type OrderItem = {
   qrOrderId: number;
@@ -86,9 +88,8 @@ const emptyOwnRequests: QrOwnRequest[] = [];
 const emptyItems: OrderItem[] = [];
 const emptyPosOrders: PosOrder[] = [];
 const emptyPosItems: PosOrderItem[] = [];
-const won = (amount: string | number) => `${new Intl.NumberFormat("ko-KR").format(Math.round(Number(amount) || 0))}원`;
 const amountNumber = (amount: number) => new Intl.NumberFormat("ko-KR").format(Math.round(amount));
-const dateTime = (value: string) => new Intl.DateTimeFormat("ko-KR", { hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(value));
+const dateTime = (value: string) => new Intl.DateTimeFormat("ko-KR", { timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(value));
 const orderTime = (value: string) => new Intl.DateTimeFormat("ko-KR", {
   timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
 }).format(new Date(value));
@@ -105,15 +106,16 @@ function readOrderPanelGeometry(hasHero: boolean, titleHeight: number) {
   }), viewportHeight, bottomReserved };
 }
 function QrCookingProgressLine({ progress, kdsKind }: { progress: QrCookingProgress; kdsKind: string }) {
+  const { locale } = useQrCustomerLanguage();
   const isPot = kdsKind === "POT";
   const steps: Array<{ step: number; label: string; span?: number }> = isPot
-    ? [{ step: 1, label: "조리대기" }, { step: 2, label: "조리중" }, { step: 3, label: "주방완료" }, { step: 4, label: "찌개끓이기" }, { step: 5, label: "조리완료" }]
-    : [{ step: 1, label: "조리대기" }, { step: 2, label: "조리중" }, { step: 3, label: "조리완료", span: 3 }];
+    ? [{ step: 1, label: qrText(locale, "waiting") }, { step: 2, label: qrText(locale, "cooking") }, { step: 3, label: qrText(locale, "kitchenDone") }, { step: 4, label: qrText(locale, "tableBoil") }, { step: 5, label: qrText(locale, "cookDone") }]
+    : [{ step: 1, label: qrText(locale, "waiting") }, { step: 2, label: qrText(locale, "cooking") }, { step: 3, label: qrText(locale, "cookDone"), span: 3 }];
   const visibleCurrentStep = isPot ? progress.currentStep : Math.min(progress.currentStep, 3);
   const currentLabel = isPot && progress.currentStep === 4
-    ? `찌개끓이기 ${progress.timerElapsedSegments * 10}%`
+    ? `${qrText(locale, "tableBoil")} ${progress.timerElapsedSegments * 10}%`
     : steps.find(item => item.step === visibleCurrentStep)?.label ?? "";
-  return <div aria-label={`조리 진행 상태: ${currentLabel}`} className="mt-2 grid min-w-0 gap-x-[2px]" role="status" style={{ gridTemplateColumns: "17fr 17fr 17fr 29fr 20fr" }}>
+  return <div aria-label={`${qrText(locale, "cookingProgress")}: ${currentLabel}`} className="mt-2 grid min-w-0 gap-x-[2px]" role="status" style={{ gridTemplateColumns: "17fr 17fr 17fr 29fr 20fr" }}>
     {steps.map(({ step, label, span }) => {
       const current = step === visibleCurrentStep;
       const past = step < visibleCurrentStep;
@@ -121,11 +123,11 @@ function QrCookingProgressLine({ progress, kdsKind }: { progress: QrCookingProgr
       const isBoil = step === 4;
       const colorClass = current ? "text-blue-700" : isWaiting && !past ? "text-slate-300" : past ? "text-slate-500" : "text-slate-300";
       return <div className={`min-w-0 overflow-visible text-center ${span === 3 ? "col-span-3" : ""}`} key={step}>
-        {isBoil && progress.timerSegments > 0 ? <div aria-label={`찌개끓이기 ${progress.timerElapsedSegments}/10단계`} className="grid h-[3px] overflow-hidden rounded-full" style={{ gridTemplateColumns: "repeat(10, minmax(0, 1fr))" }}>
+        {isBoil && progress.timerSegments > 0 ? <div aria-label={`${qrText(locale, "tableBoil")} ${progress.timerElapsedSegments}/10`} className="grid h-[3px] overflow-hidden rounded-full" style={{ gridTemplateColumns: "repeat(10, minmax(0, 1fr))" }}>
           {Array.from({ length: 10 }, (_, segment) => <span className={segment < progress.timerElapsedSegments ? "bg-red-500" : "bg-slate-200"} key={segment} />)}
         </div> : <span aria-hidden="true" className={`block h-[3px] rounded-full ${current ? "bg-blue-600" : isWaiting && !past ? "bg-slate-100" : past ? "bg-slate-400" : "bg-slate-200"}`} />}
         <span aria-current={current ? "step" : undefined}
-          className={`mt-1 block whitespace-nowrap leading-tight transition-[font-size] duration-150 ease-out motion-reduce:transition-none ${current ? "text-[12px] font-semibold" : "text-[8px]"} ${colorClass}`}>{isBoil && current ? currentLabel : label}</span>
+          className={`mt-1 block break-words leading-tight transition-[font-size] duration-150 ease-out motion-reduce:transition-none ${current ? "text-[12px] font-semibold" : "text-[8px]"} ${colorClass}`}>{isBoil && current ? currentLabel : label}</span>
       </div>;
     })}
   </div>;
@@ -151,6 +153,7 @@ function QrSummaryDivider() {
 type SummaryPanelDrag = { pointerId: number; startY: number; startTranslate: number; maxTranslate: number; currentTranslate: number; startScrollTop: number; source: "header" | "body"; moved: boolean };
 type SummaryPanelTouchDrag = { startY: number; startScrollTop: number; maxTranslate: number; currentTranslate: number; scrollsList: boolean; draggingPanel: boolean; moved: boolean };
 function QrOrderSummaryPanel({ amount, peopleLabel, children, footer }: { amount: string; peopleLabel: string; children: ReactNode; footer: ReactNode }) {
+  const { locale } = useQrCustomerLanguage();
   const [open, setOpen] = useState(false);
   const [dragTranslate, setDragTranslate] = useState<number | null>(null);
   const panelRef = useRef<HTMLElement | null>(null);
@@ -287,7 +290,7 @@ function QrOrderSummaryPanel({ amount, peopleLabel, children, footer }: { amount
     };
   }, [open]);
 
-  return <section aria-label="주문집계 패널" className="fixed inset-x-0 z-40 mx-auto flex w-full max-w-2xl flex-col overflow-hidden rounded-t-3xl border border-[#E1E5E3] shadow-none transition-transform duration-300 ease-out motion-reduce:transition-none"
+  return <section aria-label={qrText(locale, "orderSummary")} className="fixed inset-x-0 z-40 mx-auto flex w-full max-w-2xl flex-col overflow-hidden rounded-t-3xl border border-[#E1E5E3] shadow-none transition-transform duration-300 ease-out motion-reduce:transition-none"
     ref={panelRef} style={{ bottom: QR_BOTTOM_NAV_HEIGHT, height: "min(76dvh, 560px)", maxHeight: "calc(100dvh - 5.25rem - env(safe-area-inset-bottom))",
       transform: dragTranslate !== null ? `translateY(${dragTranslate}px)` : `translateY(${open ? "0px" : "calc(100% - 68px)"})`, transitionDuration: dragTranslate !== null ? "0ms" : undefined }}>
     <button aria-controls="qr-order-summary-body" aria-expanded={open} className="flex h-[68px] w-full shrink-0 touch-none flex-col items-center justify-center gap-2 bg-[#414D4A] px-4 text-left text-white" onClick={event => {
@@ -296,8 +299,8 @@ function QrOrderSummaryPanel({ amount, peopleLabel, children, footer }: { amount
     }} onPointerCancel={event => finishDrag(event, true)} onPointerDown={startDrag} onPointerMove={moveDrag} onPointerUp={event => finishDrag(event)} type="button">
       <span aria-hidden="true" className="h-1 w-10 shrink-0 rounded-full bg-[#C8CECC]" />
       <span className="flex min-w-0 w-full items-center gap-2 leading-tight">
-        <strong className="shrink-0 text-sm">주문집계</strong>
-        {peopleLabel && <span className="min-w-0 truncate text-xs font-medium text-[#DFE5E2]">{peopleLabel}</span>}
+        <strong className="shrink-0 text-sm">{qrText(locale, "orderSummary")}</strong>
+        {peopleLabel && <span className="min-w-0 break-words text-xs font-medium leading-tight text-[#DFE5E2]">{peopleLabel}</span>}
         <strong className="ml-auto shrink-0 whitespace-nowrap text-sm tabular-nums">{amount}</strong>
       </span>
     </button>
@@ -309,7 +312,33 @@ function QrOrderSummaryPanel({ amount, peopleLabel, children, footer }: { amount
 }
 
 export default function QrOrderHistory({ titleData, notices = [] }: { titleData: QrPublicTitleSettings; notices?: QrPublicNotice[] }) {
-  const router = useRouter();
+  const { locale } = useQrCustomerLanguage();
+  const [displayCatalog, setDisplayCatalog] = useState<{ translations: QrMenuTranslations; menus: Array<{ menuId: number; name: string }>; modifierGroups: Array<{ modifierOptionId: number; optionName: string; linkedMenuId?: number | null }> } | null>(null);
+  useEffect(() => {
+    let controller: AbortController | null = null;
+    const refresh = () => {
+      if (document.visibilityState === "hidden") return;
+      controller?.abort();
+      const current = new AbortController();
+      controller = current;
+      fetch("/api/qr/menu-catalog", { cache: "no-store", signal: current.signal })
+        .then(response => response.ok ? response.json() : null)
+        .then(data => { if (!current.signal.aborted && data?.success && Array.isArray(data.menus) && Array.isArray(data.modifierGroups)) setDisplayCatalog(data); })
+        .catch(() => { /* Order history stays available when the catalog cannot be loaded. */ });
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 45_000);
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => { controller?.abort(); window.clearInterval(timer); window.removeEventListener("focus", refresh); document.removeEventListener("visibilitychange", refresh); };
+  }, [locale]);
+  const displayOrderName = (menuId: number | string, snapshot: string) => qrTranslatedSnapshot(displayCatalog?.translations, locale, `M:${menuId}:name`, snapshot, displayCatalog?.menus.find(menu => menu.menuId === Number(menuId))?.name);
+  const displayOrderOption = (option: { modifierOptionId: number | null; optionName: string }) => {
+    const current = displayCatalog?.modifierGroups.find(row => row.modifierOptionId === option.modifierOptionId);
+    const key = current?.linkedMenuId ? `M:${current.linkedMenuId}:name` : `O:${option.modifierOptionId}:name`;
+    return qrTranslatedSnapshot(displayCatalog?.translations, locale, key, option.optionName, current?.optionName);
+  };
+  const won = (amount: string | number) => locale === "ko" ? `${new Intl.NumberFormat("ko-KR").format(Math.round(Number(amount) || 0))}원` : new Intl.NumberFormat(locale, { style:"currency", currency:"KRW", maximumFractionDigits:0 }).format(Math.round(Number(amount) || 0));
   const [payload, setPayload] = useState<Payload | null>(null);
   const [error, setError] = useState("");
   const [accessState, setAccessState] = useState<"AUTH_EXPIRED" | "AUTH_REQUIRED" | "PAYMENT_COMPLETED" | null>(null);
@@ -318,8 +347,8 @@ export default function QrOrderHistory({ titleData, notices = [] }: { titleData:
   const [invite, setInvite] = useState<Invite | null>(null);
   const [shareOpen, setShareOpen] = useState(false);
   const [shareBusy, setShareBusy] = useState(false);
-  const [shareError, setShareError] = useState("");
-  const [shareMessage, setShareMessage] = useState("");
+  const [shareError, setShareError] = useState<"" | "genericError" | "linkCopyFailed">("");
+  const [shareMessage, setShareMessage] = useState<"" | "linkCopied" | "linkShared">("");
   const [panelBaseTop, setPanelBaseTop] = useState<number | null>(null);
   const [panelBackgroundStart, setPanelBackgroundStart] = useState(34);
   const [panelBackgroundMinHeight, setPanelBackgroundMinHeight] = useState(0);
@@ -491,12 +520,12 @@ export default function QrOrderHistory({ titleData, notices = [] }: { titleData:
     setAccessState(null);
     setServerOffset((data.serverNow ?? Date.now()) - Date.now());
     setError("");
-    if ((data.ownRequests?.length ?? 0) === 0 && (data.posOrders?.length ?? 0) === 0 && (data.orders?.length ?? 0) === 0) router.replace("/qrorder/order");
-  }, [router]);
+  }, []);
 
   useEffect(() => {
     let mounted = true;
     let inFlight = false;
+    let pendingRefresh = false;
     let activeController: AbortController | null = null;
     const load = () => {
       if (!mounted || inFlight || document.visibilityState === "hidden") return;
@@ -518,23 +547,37 @@ export default function QrOrderHistory({ titleData, notices = [] }: { titleData:
       }).finally(() => {
         inFlight = false;
         activeController = null;
+        if (mounted && pendingRefresh && document.visibilityState === "visible") {
+          pendingRefresh = false;
+          load();
+        }
       });
     };
-    const refreshWhenVisible = () => { if (document.visibilityState === "visible") load(); };
+    const refreshWhenVisible = () => {
+      if (document.visibilityState !== "visible") return;
+      if (inFlight) pendingRefresh = true;
+      else load();
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        pendingRefresh = false;
+        activeController?.abort();
+      } else refreshWhenVisible();
+    };
     const poll = window.setInterval(load, 5000);
     const tick = window.setInterval(() => setNow(Date.now()), 1000);
-    document.addEventListener("visibilitychange", refreshWhenVisible);
-    window.addEventListener("focus", load);
-    window.addEventListener("online", load);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("focus", refreshWhenVisible);
+    window.addEventListener("online", refreshWhenVisible);
     load();
     return () => {
       mounted = false;
       activeController?.abort();
       window.clearInterval(poll);
       window.clearInterval(tick);
-      document.removeEventListener("visibilitychange", refreshWhenVisible);
-      window.removeEventListener("focus", load);
-      window.removeEventListener("online", load);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("focus", refreshWhenVisible);
+      window.removeEventListener("online", refreshWhenVisible);
     };
   }, [refresh]);
 
@@ -548,12 +591,17 @@ export default function QrOrderHistory({ titleData, notices = [] }: { titleData:
   const confirmedSummary = payload?.confirmedSummary;
   const aggregateItems = confirmedSummary?.items ?? [];
   const visibleAggregateItems = aggregateItems.filter(item => item.itemType !== "COMPONENT");
+  const displaySummaryName = (item: ConfirmedSummaryItem) => {
+    const matches = posItems.filter(row => item.orderItemIds.includes(row.orderItemId));
+    if (!matches.length || matches.length !== item.orderItemIds.length || matches.some(row => row.menuId !== matches[0].menuId || row.itemName !== item.itemName)) return item.itemName;
+    return displayOrderName(matches[0].menuId, item.itemName);
+  };
   const confirmedPromotions = payload?.confirmedPromotions ?? [];
   const aggregatePromotions = mapConfirmedPromotions(visibleAggregateItems, confirmedPromotions, true);
   const manualDiscount = Math.max(0, (confirmedSummary?.discountAmount ?? 0) - confirmedPromotions.reduce((sum, item) => sum + item.amount, 0));
   const canUseOrderAction = Boolean(payload?.success && accessState === null);
   const showSummaryPanel = Boolean(payload?.canViewCurrentVisitOrders && accessState !== "PAYMENT_COMPLETED");
-  const summaryPeopleLabel = qrOrderSummaryPeopleLabel(payload?.confirmedPeople ?? null);
+  const summaryPeopleLabel = locale === "ko" ? qrOrderSummaryPeopleLabel(payload?.confirmedPeople ?? null) : payload?.confirmedPeople ? qrPeopleText(locale, payload.confirmedPeople.adult, payload.confirmedPeople.child) : qrText(locale, "peopleUnknown");
   const summaryAmount = confirmedSummary ? won(confirmedSummary.totalAmount) : "—";
   const serverNow = now ? now + serverOffset : payload?.serverNow ?? 0;
   const inviteIsValid = Boolean(invite && Date.parse(invite.expiresAt) > serverNow);
@@ -573,8 +621,8 @@ export default function QrOrderHistory({ titleData, notices = [] }: { titleData:
       }
       const qrData = await QRCode.toDataURL(result.url, { width: 280, margin: 1, errorCorrectionLevel: "M" });
       setInvite({ url: result.url, qrData, expiresAt: result.expiresAt });
-    } catch (reason) {
-      setShareError(reason instanceof Error ? reason.message : "함께 주문할 QR을 만들지 못했습니다.");
+    } catch {
+      setShareError("genericError");
     } finally {
       inviteRequestRef.current = false;
       setShareBusy(false);
@@ -619,9 +667,9 @@ export default function QrOrderHistory({ titleData, notices = [] }: { titleData:
         input.remove();
       }
       if (!copied) throw new Error("copy failed");
-      setShareMessage("주문 링크를 복사했습니다.");
+      setShareMessage("linkCopied");
     } catch {
-      setShareError("링크를 복사하지 못했습니다. 주소를 길게 눌러 복사해 주세요.");
+      setShareError("linkCopyFailed");
     }
   };
 
@@ -632,8 +680,8 @@ export default function QrOrderHistory({ titleData, notices = [] }: { titleData:
       return;
     }
     try {
-      await navigator.share({ title: "함께 주문하기", text: `테이블 ${payload?.tableNo ?? ""}에서 함께 주문해 주세요.`, url: invite.url });
-      setShareMessage("주문 링크를 공유했습니다.");
+      await navigator.share({ title: qrText(locale, "shareOrder"), text: qrText(locale, "shareAtTable", { number: payload?.tableNo ?? "" }), url: invite.url });
+      setShareMessage("linkShared");
     } catch (reason) {
       if (reason instanceof DOMException && reason.name === "AbortError") return;
       await copyInvite();
@@ -641,51 +689,52 @@ export default function QrOrderHistory({ titleData, notices = [] }: { titleData:
   };
 
   return <main className="isolate min-h-svh w-full overflow-x-clip bg-white text-slate-900" ref={mainRef} style={{ paddingBottom: showSummaryPanel ? `calc(${QR_BOTTOM_NAV_HEIGHT} + 80px)` : QR_BOTTOM_NAV_HEIGHT }}>
-    {titleData.photos.length > 0 && <QrTitleCarousel fixedHero onTap={() => setPanelSnap(nextQrOrderPanelSnap(panelSnapIndexRef.current, "show-image"))} photos={titleData.photos} />}
+    {titleData.photos.length > 0 && <QrTitleCarousel fixedHero locale={locale} onTap={() => setPanelSnap(nextQrOrderPanelSnap(panelSnapIndexRef.current, "show-image"))} photos={titleData.photos} />}
     <div aria-hidden="true" ref={panelSpacerRef} style={{ height: panelBaseTop === null ? titleData.photos.length ? "75vw" : "62dvh" : `${panelBaseTop}px` }} />
-    <section aria-label="주문내역 패널" className="relative z-20 mx-auto w-full max-w-2xl" ref={panelSectionRef} data-qr-content-start
+    <section aria-label={qrText(locale, "orderHistory")} className="relative z-20 mx-auto w-full max-w-2xl" ref={panelSectionRef} data-qr-content-start
       onLostPointerCapture={event => finishPanelDrag(event.nativeEvent, true)} onPointerCancel={event => finishPanelDrag(event.nativeEvent, true)}
       onPointerDown={startPanelDrag} onPointerMove={movePanelDrag} onPointerUp={event => finishPanelDrag(event.nativeEvent)}
       style={{ touchAction: "pan-y pinch-zoom" }}>
         <div className="relative">
           <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 z-0 bg-white" style={{ top: `${panelBackgroundStart}px`, minHeight: `${panelBackgroundMinHeight}px` }} />
           <div className="relative z-10">
-            <QrStoreTitle fixedHero orderHistoryHeader notices={notices} onShareTableQr={payload?.canViewOrders && accessState === null ? openShare : undefined} screenSettings={titleData.screenSettings} settings={titleData} />
+            <QrStoreTitle fixedHero locale={locale} orderHistoryHeader notices={notices} onShareTableQr={payload?.canViewOrders && accessState === null ? openShare : undefined} screenSettings={titleData.screenSettings} settings={titleData} />
             <div className="mx-auto mt-4 max-w-lg px-4 pb-4">
-      {accessState === "AUTH_EXPIRED" && <p className="mt-3 rounded-xl bg-red-50 p-3 text-sm text-red-700" role="alert">인증 시간이 만료되었습니다.</p>}
-      {accessState === "AUTH_REQUIRED" && <p className="mt-3 rounded-xl bg-slate-100 p-3 text-sm text-slate-700" role="status">테이블 QR을 스캔해 주세요.</p>}
+      {accessState === "AUTH_EXPIRED" && <p className="mt-3 rounded-xl bg-red-50 p-3 text-sm text-red-700" role="alert">{qrText(locale, "authExpired")}</p>}
+      {accessState === "AUTH_REQUIRED" && <p className="mt-3 rounded-xl bg-slate-100 p-3 text-sm text-slate-700" role="status">{qrText(locale, "scanTable")}</p>}
       {accessState === "PAYMENT_COMPLETED" && <div className="mt-3 rounded-xl bg-emerald-50 p-4 text-center text-emerald-800" role="status">
-        <p className="font-bold">결제가 완료되었습니다.</p>
-        <p className="mt-1 text-sm">이용해 주셔서 감사합니다.</p>
+        <p className="font-bold">{qrText(locale, "paymentComplete")}</p>
+        <p className="mt-1 text-sm">{qrText(locale, "thankYou")}</p>
       </div>}
-      {error && <p className="mt-3 rounded-xl bg-red-50 p-3 text-sm text-red-700" role="alert">{error}</p>}
-      {!payload && !error && accessState === null && <p className="py-5 text-center text-sm text-slate-500">주문내역을 불러오는 중입니다.</p>}
-      {payload && accessState !== "PAYMENT_COMPLETED" && ownPendingRequests.length > 0 && <section aria-label="내 주문 요청" className="mt-3">
+      {error && <p className="mt-3 rounded-xl bg-red-50 p-3 text-sm text-red-700" role="alert">{qrText(locale, "genericError")}</p>}
+      {!payload && !error && accessState === null && <p className="py-5 text-center text-sm text-slate-500">{qrText(locale, "loadOrders")}</p>}
+      {payload?.success && accessState === null && ownPendingRequests.length === 0 && unifiedRounds.length === 0 && <p className="py-4 text-center text-sm text-slate-500">{qrText(locale, "noOrders")}</p>}
+      {payload && accessState !== "PAYMENT_COMPLETED" && ownPendingRequests.length > 0 && <section aria-label={qrText(locale, "myOrderRequests")} className="mt-3">
         {ownPendingRequests.map(request => {
           const requestItems = ownRequestItems.filter(item => Number(item.qrOrderId) === Number(request.qrOrderId));
           const discounts = payload.pendingPromotions?.[request.qrOrderId] ?? [];
           const mapped = mapQrPromotionDiscounts(requestItems.map(item => ({ menuId: Number(item.menuId), unitPrice: Number(item.unitPrice) })), discounts);
           const estimatedTotal = Math.max(0, Number(request.totalAmount) - discounts.reduce((sum, discount) => sum + discount.amount, 0));
-          const peopleLabel = qrRequestPeopleLabel(request);
+          const peopleLabel = locale === "ko" ? qrRequestPeopleLabel(request) : qrPeopleText(locale, request.visitorAdultCount, request.visitorChildCount);
           return <article className="border-b border-slate-200 py-2" key={request.qrOrderId}>
           <div className="-mx-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 rounded-[10px] bg-[#F1F5F9] px-2.5 py-1.5">
-            <h2 className="shrink-0 whitespace-nowrap text-sm font-bold">주문요청(<time className="font-normal text-slate-500" dateTime={request.orderedAt}>{orderTime(request.orderedAt)}</time>)</h2>
+            <h2 className="shrink-0 whitespace-nowrap text-sm font-bold">{qrText(locale, "orderRequest")} (<time className="font-normal text-slate-500" dateTime={request.orderedAt}>{orderTime(request.orderedAt)}</time>)</h2>
             <span className={`min-w-[3.5rem] flex-1 text-center text-xs font-semibold ${request.status === "PENDING" ? "text-amber-700" : "text-red-600"}`}>
-              {request.status === "PENDING" ? qrOrderApprovalStatusLabel("PENDING") : request.status === "REJECTED" ? qrOrderApprovalStatusLabel("REJECTED") : "요청 취소"}
+              {qrText(locale, request.status === "PENDING" ? "pending" : request.status === "REJECTED" ? "rejected" : "requestCancelled")}
             </span>
             <strong className="ml-auto shrink-0 whitespace-nowrap text-right text-sm tabular-nums">{amountNumber(estimatedTotal)}{peopleLabel && <small className="ml-0.5 text-xs font-medium">{peopleLabel}</small>}</strong>
           </div>
           {request.note && request.status === "REJECTED" && <p className="mt-1 text-xs text-red-600">{request.note}</p>}
           <ul className="mt-1 divide-y divide-slate-100">{requestItems.map((item, index) =>
             <li className="grid grid-cols-[minmax(0,1fr)_3rem_5.5rem] items-center gap-x-2 py-1 text-sm" key={item.qrOrderItemId}>
-              <span className="min-w-0 break-words">{item.itemName}{item.options.length > 0 && <small className="block break-words text-slate-500">{item.options.map(option => option.optionName).join(" · ")}</small>}{mapped.byLine.get(index)?.map(discount => <small className="block text-red-700" key={discount.promotionId}>{discount.name}</small>)}</span>
+              <span className="min-w-0 break-words">{displayOrderName(item.menuId, item.itemName)}{item.options.length > 0 && <small className="block break-words text-slate-500">{item.options.map(option => option.optionName).join(" · ")}</small>}{mapped.byLine.get(index)?.map(discount => <small className="block text-red-700" key={discount.promotionId}>{discount.name}</small>)}</span>
               <span className="whitespace-nowrap text-center font-semibold tabular-nums">× {item.qty}</span>
               <span className="whitespace-nowrap text-right tabular-nums">{won(item.totalAmount)}{mapped.byLine.get(index)?.map(discount => <small className="block text-red-700" key={discount.promotionId}>− {won(discount.amount)}</small>)}</span>
             </li>)}</ul>
           {mapped.unassigned.map(discount => <p className="flex justify-between text-xs text-red-700" key={discount.promotionId}><span>{discount.name}</span><span>− {won(discount.amount)}</span></p>)}
         </article>; })}
       </section>}
-      {payload?.canViewCurrentVisitOrders && accessState !== "PAYMENT_COMPLETED" && <section aria-label="주문 내역" className="mt-3">
+      {payload?.canViewCurrentVisitOrders && accessState !== "PAYMENT_COMPLETED" && <section aria-label={qrText(locale, "orderHistory")} className="mt-3">
         {unifiedRounds.length > 0 ? unifiedRounds.map((round, index) => {
           const acceptedPosOrder = round.source === "QR" ? round.acceptedPosOrder : null;
           const acceptedAt = acceptedPosOrder?.orderedAt ?? round.order.orderedAt;
@@ -705,12 +754,12 @@ export default function QrOrderHistory({ titleData, notices = [] }: { titleData:
             return <li className="py-2" key={item.orderItemId}>
               <div className="grid grid-cols-[minmax(0,1fr)_3rem_5.5rem] items-center gap-x-2">
                 <div className="flex min-w-0 flex-col">
-                  <span className={`min-w-0 break-words font-medium ${item.effectiveQty <= 0 ? "text-slate-400 line-through" : ""}`}>{item.itemName}</span>
-                  {item.options.length > 0 && <span className="min-w-0 break-words text-xs text-slate-500">{item.options.map(option => qrOrderOptionDisplayLabel(option.optionName, option.qty, item.effectiveQty)).join(" · ")}</span>}
+                  <span className={`min-w-0 break-words font-medium ${item.effectiveQty <= 0 ? "text-slate-400 line-through" : ""}`}>{displayOrderName(item.menuId, item.itemName)}</span>
+                  {item.options.length > 0 && <span className="min-w-0 break-words text-xs text-slate-500">{item.options.map(option => qrOrderOptionDisplayLabel(displayOrderOption(option), option.qty, item.effectiveQty)).join(" · ")}</span>}
                   {discounts.map((discount, index) => <span className="text-xs text-red-700" key={index}>{discount.name}</span>)}
                 </div>
                 {item.effectiveQty > 0 ? <span className="whitespace-nowrap text-center font-semibold tabular-nums">× {item.effectiveQty}</span>
-                  : <span className="text-center text-xs text-slate-400">취소</span>}
+                  : <span className="text-center text-xs text-slate-400">{qrText(locale, "cancel")}</span>}
                 <span className={`whitespace-nowrap text-right tabular-nums ${item.effectiveQty <= 0 ? "text-slate-400" : ""}`}><strong>{won(item.effectiveTotalAmount)}</strong>{discounts.map((discount, index) => <small className="block text-red-700" key={index}>− {won(discount.amount)}</small>)}</span>
               </div>
               {(round.source === "POS" || acceptedPosOrder) && item.showCookingProgress && item.effectiveQty > 0 && progress && <QrCookingProgressLine kdsKind={item.kdsKind} progress={progress} />}
@@ -719,17 +768,17 @@ export default function QrOrderHistory({ titleData, notices = [] }: { titleData:
           return <div key={`${round.source}-${round.source === "QR" ? round.order.qrOrderId : round.order.orderId}`}>
             <article className="py-2">
               <div className="-mx-1 flex items-center gap-2 rounded-[10px] bg-[#F1F5F9] px-3 py-1.5">
-                <h2 className="shrink-0 whitespace-nowrap font-bold">주문 (<time className="font-normal text-slate-500" dateTime={acceptedAt}>{orderTime(acceptedAt)}</time>)</h2>
+                <h2 className="shrink-0 font-bold">{qrText(locale, "orderRecord")} (<time className="font-normal text-slate-500" dateTime={acceptedAt}>{orderTime(acceptedAt)}</time>)</h2>
                 {round.source === "QR" ? <>
-                  <span className={`min-w-0 flex-1 truncate whitespace-nowrap text-center text-xs font-semibold ${round.order.status === "PENDING" ? "text-amber-700" : round.order.status === "ACCEPTED" ? "text-blue-700" : round.order.status === "REJECTED" ? "text-red-600" : "text-slate-500"}`}>
-                    {orderStatus === "CANCELLED" ? "주문 취소" : orderStatus === "COMPLETED" ? "결제 완료" : round.order.status === "PENDING" ? qrOrderApprovalStatusLabel("PENDING") : round.order.status === "REJECTED" ? qrOrderApprovalStatusLabel("REJECTED") : qrOrderApprovalStatusLabel("ACCEPTED")}
+                  <span className={`min-w-0 flex-1 break-words text-center text-xs font-semibold leading-tight ${round.order.status === "PENDING" ? "text-amber-700" : round.order.status === "ACCEPTED" ? "text-blue-700" : round.order.status === "REJECTED" ? "text-red-600" : "text-slate-500"}`}>
+                    {qrText(locale, orderStatus === "CANCELLED" ? "orderCancelled" : orderStatus === "COMPLETED" ? "paymentDone" : round.order.status === "PENDING" ? "pending" : round.order.status === "REJECTED" ? "rejected" : "accepted")}
                   </span>
                   <strong className="shrink-0 whitespace-nowrap text-sm tabular-nums">{won(Math.max(0, Number(roundAmount) - roundDiscount))}</strong>
                 </> : <>
-                  <span className="min-w-0 flex-1 truncate whitespace-nowrap text-center text-xs font-semibold">
+                  <span className="min-w-0 flex-1 break-words text-center text-xs font-semibold leading-tight">
                     <span className="text-blue-700">POS</span>
-                    {round.order.status === "CANCELLED" && <span className="text-slate-500"> · 주문 취소</span>}
-                    {round.order.status === "COMPLETED" && <span className="text-slate-500"> · 결제 완료</span>}
+                    {round.order.status === "CANCELLED" && <span className="text-slate-500"> · {qrText(locale, "orderCancelled")}</span>}
+                    {round.order.status === "COMPLETED" && <span className="text-slate-500"> · {qrText(locale, "paymentDone")}</span>}
                   </span>
                   <strong className="shrink-0 whitespace-nowrap text-sm tabular-nums">{won(Math.max(0, Number(roundAmount) - roundDiscount))}</strong>
                 </>}
@@ -739,7 +788,7 @@ export default function QrOrderHistory({ titleData, notices = [] }: { titleData:
             </article>
             {index === unifiedRounds.length - 1 ? <QrSummaryDivider /> : <QrReceiptDivider />}
           </div>;
-        }) : <p className="py-4 text-center text-sm text-slate-500">표시할 주문 회차가 없습니다.</p>}
+        }) : null}
       </section>}
             </div>
           </div>
@@ -748,53 +797,54 @@ export default function QrOrderHistory({ titleData, notices = [] }: { titleData:
 
     {showSummaryPanel && <QrOrderSummaryPanel amount={summaryAmount} peopleLabel={summaryPeopleLabel} footer={<footer className="shrink-0 border-t border-[#E1E5E3] bg-[#F7F8F7] px-4 py-2">
       {confirmedSummary && <div className="flex items-center justify-between gap-3 py-1 text-base leading-5 font-bold text-[#414D4A]">
-        <span>주문금액</span><span className="flex items-baseline gap-2 whitespace-nowrap tabular-nums">{confirmedSummary.discountAmount > 0 && <span className="text-sm font-normal text-slate-500 line-through">{won(confirmedSummary.grossAmount)}</span>}<strong>{won(confirmedSummary.totalAmount)}</strong></span>
+        <span>{qrText(locale, "total")}</span><span className="flex items-baseline gap-2 whitespace-nowrap tabular-nums">{confirmedSummary.discountAmount > 0 && <span className="text-sm font-normal text-slate-500 line-through">{won(confirmedSummary.grossAmount)}</span>}<strong>{won(confirmedSummary.totalAmount)}</strong></span>
       </div>}
       {manualDiscount > 0 && <div className="flex items-center justify-between gap-3 py-1 text-sm text-red-600">
-        <span>할인금액</span><strong className="shrink-0 tabular-nums">− {won(manualDiscount)}</strong>
+        <span>{qrText(locale, "discount")}</span><strong className="shrink-0 tabular-nums">− {won(manualDiscount)}</strong>
       </div>}
       {confirmedSummary && confirmedSummary.prepaidAmount > 0 && <div className="flex items-center justify-between gap-3 py-1 text-sm text-[#414D4A]">
-        <span>선결제금액</span><strong className="shrink-0 tabular-nums">− {won(confirmedSummary.prepaidAmount)}</strong>
+        <span>{qrText(locale, "prepaid")}</span><strong className="shrink-0 tabular-nums">− {won(confirmedSummary.prepaidAmount)}</strong>
       </div>}
     </footer>}>
       {visibleAggregateItems.length > 0 ? <ul className="divide-y divide-[#E1E5E3]">{visibleAggregateItems.map((item, index) => <li className="py-2" key={item.menuId}>
         <div className="grid grid-cols-[minmax(0,1fr)_3rem_5.5rem] items-center gap-x-2">
           <div className="flex min-w-0 flex-col">
-            <span className="min-w-0 break-words font-medium">{item.itemName}</span>
+            <span className="min-w-0 break-words font-medium">{displaySummaryName(item)}</span>
             {item.optionLabel && <span className="min-w-0 break-words text-xs text-slate-500">{item.optionLabel}</span>}
             {aggregatePromotions.byRow.get(index)?.map((discount, position) => <span className="text-xs text-red-700" key={position}>{discount.name}</span>)}
           </div>
           <span className="whitespace-nowrap text-center font-semibold tabular-nums">× {item.qty}</span>
           <span className="whitespace-nowrap text-right tabular-nums"><strong>{won(item.totalAmount)}</strong>{aggregatePromotions.byRow.get(index)?.map((discount, position) => <small className="block text-red-700" key={position}>− {won(discount.amount)}</small>)}</span>
         </div>
-      </li>)}</ul> : <p className="py-3 text-center text-sm text-slate-500">표시할 확정 주문 메뉴가 없습니다.</p>}
+      </li>)}</ul> : <p className="py-3 text-center text-sm text-slate-500">{qrText(locale, "noConfirmed")}</p>}
       {aggregatePromotions.unassigned.map((discount, index) => <div className="flex justify-between border-t border-[#E1E5E3] py-2 text-xs text-red-700" key={index}><span>{discount.name}</span><span>− {won(discount.amount)}</span></div>)}
     </QrOrderSummaryPanel>}
 
+    <QrWebtoonSection storeName={titleData.storeName} />
     <QrBottomNavigation fanDisabled={!canUseOrderAction} orderDisabled={!canUseOrderAction} />
 
     {shareOpen && <div className="fixed inset-0 z-[90] flex items-end justify-center bg-slate-950/50 p-0 sm:items-center sm:p-4" onClick={() => setShareOpen(false)}>
       <section aria-labelledby="qr-share-title" aria-modal="true" className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl sm:rounded-3xl" onClick={event => event.stopPropagation()} role="dialog">
         <div className="flex items-center justify-between gap-3">
-          <h2 className="text-lg font-extrabold" id="qr-share-title">함께 주문하기</h2>
-          <button aria-label="닫기" className="grid size-10 shrink-0 place-items-center rounded-full bg-slate-100 text-xl" onClick={() => setShareOpen(false)} type="button">×</button>
+          <h2 className="text-lg font-extrabold" id="qr-share-title">{qrText(locale, "shareOrder")}</h2>
+          <button aria-label={qrText(locale, "close")} className="grid size-10 shrink-0 place-items-center rounded-full bg-slate-100 text-xl" onClick={() => setShareOpen(false)} type="button">×</button>
         </div>
-        <p className="mt-1 text-sm text-slate-600">함께 주문할 사람에게 QR을 공유하세요.</p>
-        <p className="mt-3 text-center text-sm font-bold text-slate-700">{payload?.tableNo ? `${payload.tableNo} 테이블` : "테이블 확인 중"}</p>
-        {shareBusy && <p className="py-8 text-center text-sm text-slate-500">주문용 QR을 준비하고 있습니다.</p>}
-        {shareError && <p className="mt-3 rounded-xl bg-red-50 p-3 text-sm text-red-700" role="alert">{shareError}</p>}
-        {invite && !inviteIsValid && <p className="mt-4 rounded-xl bg-amber-50 p-3 text-center text-sm text-amber-800">공유 QR이 만료되었습니다. QR 공유를 다시 눌러 새 링크를 준비해 주세요.</p>}
+        <p className="mt-1 text-sm text-slate-600">{qrText(locale, "shareQrHelp")}</p>
+        <p className="mt-3 text-center text-sm font-bold text-slate-700">{payload?.tableNo ? qrText(locale, "tableLabel", { number:payload.tableNo }) : qrText(locale, "tableChecking")}</p>
+        {shareBusy && <p className="py-8 text-center text-sm text-slate-500">{qrText(locale, "qrPreparing")}</p>}
+        {shareError && <p className="mt-3 rounded-xl bg-red-50 p-3 text-sm text-red-700" role="alert">{qrText(locale, shareError)}</p>}
+        {invite && !inviteIsValid && <p className="mt-4 rounded-xl bg-amber-50 p-3 text-center text-sm text-amber-800">{qrText(locale, "shareExpired")}</p>}
         {invite && inviteIsValid && <>
-          <Image alt="함께 주문할 수 있는 QR 코드" className="mx-auto mt-3 size-64 max-w-full object-contain" height={280} src={invite.qrData} unoptimized width={280} />
+          <Image alt={qrText(locale, "shareQrImage")} className="mx-auto mt-3 size-64 max-w-full object-contain" height={280} src={invite.qrData} unoptimized width={280} />
           <p className="break-all rounded-lg bg-slate-50 p-3 text-xs text-slate-600">{invite.url}</p>
-          <p className="mt-1 text-center text-xs text-slate-500">최초 QR 주문 세션 종료까지 유효 · 만료 {dateTime(invite.expiresAt)}</p>
-          {shareMessage && <p aria-live="polite" className="mt-2 text-center text-sm font-semibold text-emerald-700">{shareMessage}</p>}
+          <p className="mt-1 text-center text-xs text-slate-500">{qrText(locale, "shareExpiry", { time:dateTime(invite.expiresAt) })}</p>
+          {shareMessage && <p aria-live="polite" className="mt-2 text-center text-sm font-semibold text-emerald-700">{qrText(locale, shareMessage)}</p>}
           <div className="mt-4 grid grid-cols-2 gap-2">
-            <button className="min-h-12 rounded-xl bg-blue-700 px-3 text-sm font-bold text-white" onClick={() => void shareInvite()} type="button">공유</button>
-            <button className="min-h-12 rounded-xl border border-blue-200 bg-white px-3 text-sm font-bold text-blue-700" onClick={() => void copyInvite()} type="button">링크 복사</button>
+            <button className="min-h-12 rounded-xl bg-blue-700 px-3 text-sm font-bold text-white" onClick={() => void shareInvite()} type="button">{qrText(locale, "share")}</button>
+            <button className="min-h-12 rounded-xl border border-blue-200 bg-white px-3 text-sm font-bold text-blue-700" onClick={() => void copyInvite()} type="button">{qrText(locale, "copyLink")}</button>
           </div>
         </>}
-        <button className="mt-2 min-h-11 w-full rounded-xl bg-slate-100 font-bold text-slate-700" onClick={() => setShareOpen(false)} type="button">닫기</button>
+        <button className="mt-2 min-h-11 w-full rounded-xl bg-slate-100 font-bold text-slate-700" onClick={() => setShareOpen(false)} type="button">{qrText(locale, "close")}</button>
       </section>
     </div>}
   </main>;

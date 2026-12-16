@@ -17,6 +17,8 @@ export default async function BusinessHoursPage() {
   const ownerSecurityState = await getOwnerSecurityState();
 
   let weekly: Awaited<ReturnType<typeof getQrBusinessHoursSettings>>["weekly"] = [];
+  let holidayHours: Awaited<ReturnType<typeof getQrBusinessHoursSettings>>["holidayHours"] | null = null;
+  let kasiHolidays: Awaited<ReturnType<typeof getQrBusinessHoursSettings>>["kasiHolidays"] = [];
   let specialHours: Awaited<ReturnType<typeof getQrBusinessHoursSettings>>["specialHours"] = [];
   let businessHoursMode: Awaited<ReturnType<typeof getQrBusinessHoursSettings>>["businessHoursMode"] = "WEEKLY";
   let closedDates: Awaited<ReturnType<typeof getQrBusinessHoursSettings>>["closedDates"] = [];
@@ -26,6 +28,8 @@ export default async function BusinessHoursPage() {
   try {
     const hours = await getQrBusinessHoursSettings();
     weekly = hours.weekly;
+    holidayHours = hours.holidayHours;
+    kasiHolidays = hours.kasiHolidays;
     specialHours = hours.specialHours;
     businessHoursMode = hours.businessHoursMode;
     closedDates = hours.closedDates;
@@ -38,7 +42,7 @@ export default async function BusinessHoursPage() {
   return <AdminWorkspaceShell {...sidebarPermissions} userName={staff.name}>
     <div className={styles.content}>
       <div className={styles.pageHeading}><h1>영업시간설정</h1><p className={styles.pageDescription}>저장한 영업시간은 매장 운영과 /qr 및 /qr/wait 고객 화면에 공통 적용됩니다.</p></div>
-      <QrBusinessHoursSettings initialWeekly={weekly} initialSpecialHours={specialHours} initialBusinessHoursMode={businessHoursMode} initialClosedDates={closedDates} initialHolidayRules={holidayRules} initialTodayOverride={todayOverride} ownerSecurityState={ownerSecurityState} initialError={error} />
+      <QrBusinessHoursSettings initialWeekly={weekly} initialHolidayHours={holidayHours} initialKasiHolidays={kasiHolidays} initialSpecialHours={specialHours} initialBusinessHoursMode={businessHoursMode} initialClosedDates={closedDates} initialHolidayRules={holidayRules} initialTodayOverride={todayOverride} ownerSecurityState={ownerSecurityState} initialError={error} />
     </div>
   </AdminWorkspaceShell>;
 }

@@ -9,10 +9,12 @@ import { parseMenuComponentInputs, type MenuComponentInput } from "@/lib/menu-co
 import { parseMenuChoiceConfig, saveMenuChoiceConfig, type MenuChoiceConfig } from "@/lib/menu-choice-options";
 import { parseKdsMenuConfig, type KdsMenuConfig } from "@/lib/kds-menu-config";
 import { parseQrMenuTitleLabelPatch, QR_MENU_TITLE_COLORS, QR_MENU_TITLE_DEFAULT_COLOR, type QrMenuTitleLabel } from "@/lib/qr-menu-title-label";
+import { getMenuLocalizationSource, MenuLocalizationConflict, saveMenuLocalizationSourceInTransaction } from "@/lib/menu-localization";
+import { parseForeignKoreanPatch } from "@/lib/menu-localization-model";
 
 export const runtime = "nodejs";
 
-type UpdateValues = { qrTitleLabel?: Partial<QrMenuTitleLabel>; name: string; price: number; categoryId: number; isActive: boolean; isQrVisible?: boolean; image: File | null; removeImage: boolean; components: MenuComponentInput[]; optionConfig?: MenuChoiceConfig; kdsConfig?: KdsMenuConfig; kdsGroupKeyProvided: boolean };
+type UpdateValues = { foreignKoreanDescription?: string | null; localizationRevision?: number; qrTitleLabel?: Partial<QrMenuTitleLabel>; name: string; price: number; categoryId: number; isActive: boolean; isQrVisible?: boolean; image: File | null; removeImage: boolean; components: MenuComponentInput[]; optionConfig?: MenuChoiceConfig; kdsConfig?: KdsMenuConfig; kdsGroupKeyProvided: boolean };
 
 async function requireOwner() {
   const actor = await getMenuManager();
@@ -22,13 +24,18 @@ async function requireOwner() {
   return { staff };
 }
 
-export async function GET(_request: Request, { params }: { params: Promise<{ menuId: string }> }) {
+export async function GET(request: Request, { params }: { params: Promise<{ menuId: string }> }) {
   const auth = await requireOwner(); if (auth.error) return auth.error;
   const menuId = Number((await params).menuId);
   if (!Number.isSafeInteger(menuId) || menuId <= 0) return Response.json({ success: false }, { status: 400 });
   const [row] = await db.select({ enabled: menus.qrTitleLabelEnabled, text: menus.qrTitleLabel, color: menus.qrTitleLabelColor }).from(menus).where(eq(menus.menuId, menuId)).limit(1);
   if (!row) return Response.json({ success: false }, { status: 404 });
-  return Response.json({ success: true, qrTitleLabel: { enabled: Boolean(row.enabled), text: row.text,
+  let localization;
+  if (new URL(request.url).searchParams.get("localization") === "1") {
+    try { localization = await getMenuLocalizationSource(menuId); }
+    catch { return Response.json({ success: false, message: "번역용 설명을 불러오지 못했습니다. DB 마이그레이션 상태를 확인해 주세요." }, { status: 503 }); }
+  }
+  return Response.json({ success: true, ...(localization ? { localization } : {}), qrTitleLabel: { enabled: Boolean(row.enabled), text: row.text,
     color: QR_MENU_TITLE_COLORS.some(color => color.value === row.color) ? row.color : QR_MENU_TITLE_DEFAULT_COLOR } }, { headers: { "Cache-Control": "no-store" } });
 }
 
@@ -42,6 +49,15 @@ function parseBoolean(value: unknown) {
 async function parseUpdateValues(request: Request): Promise<UpdateValues | null> {
   if (request.headers.get("content-type")?.includes("multipart/form-data")) {
     const form = await request.formData();
+    let foreignKoreanDescription: string | null | undefined;
+    let localizationRevision: number | undefined;
+    if (form.has("foreignKoreanDescription")) {
+      try { foreignKoreanDescription = parseForeignKoreanPatch(form.get("foreignKoreanDescription")); } catch { return null; }
+      const rawRevision = form.get("localizationRevision");
+      if (typeof rawRevision !== "string" || !/^\d+$/.test(rawRevision)) return null;
+      localizationRevision = Number(rawRevision);
+      if (!Number.isSafeInteger(localizationRevision)) return null;
+    }
     let qrTitleLabel: Partial<QrMenuTitleLabel> | undefined;
     if (form.has("qrTitleLabel")) {
       try { const parsed = parseQrMenuTitleLabelPatch(JSON.parse(String(form.get("qrTitleLabel")))); if (!parsed) return null; qrTitleLabel = parsed; } catch { return null; }
@@ -64,9 +80,12 @@ async function parseUpdateValues(request: Request): Promise<UpdateValues | null>
     const price = Number(form.get("price"));
     const categoryId = Number(form.get("categoryId"));
     if (!name || name.length > 150 || !Number.isFinite(price) || Math.abs(price) > 999999999999.99 || !Number.isInteger(categoryId) || isActive === null || (form.has("isQrVisible") && isQrVisible === null) || removeImage === null || !components || (rawImage !== null && !(rawImage instanceof File))) return null;
-    return { qrTitleLabel, name, price, categoryId, isActive, isQrVisible: isQrVisible ?? undefined, image: rawImage instanceof File && rawImage.size > 0 ? rawImage : null, removeImage, components, optionConfig, kdsConfig: kdsConfig ?? undefined, kdsGroupKeyProvided: form.has("kdsGroupKey") };
+    return { foreignKoreanDescription, localizationRevision, qrTitleLabel, name, price, categoryId, isActive, isQrVisible: isQrVisible ?? undefined, image: rawImage instanceof File && rawImage.size > 0 ? rawImage : null, removeImage, components, optionConfig, kdsConfig: kdsConfig ?? undefined, kdsGroupKeyProvided: form.has("kdsGroupKey") };
   }
-  const body = await request.json() as { qrTitleLabel?: unknown; name?: unknown; price?: unknown; categoryId?: unknown; isActive?: unknown; isQrVisible?: unknown; components?: unknown; optionConfig?: unknown; kdsKind?: unknown; kdsGroupKey?: unknown; kdsCompletionTimer?: unknown; kdsPostCookTimer?: unknown; kdsSimpleCook?: unknown; kdsVisible?: unknown };
+  const body = await request.json() as { foreignKoreanDescription?: unknown; localizationRevision?: unknown; qrTitleLabel?: unknown; name?: unknown; price?: unknown; categoryId?: unknown; isActive?: unknown; isQrVisible?: unknown; components?: unknown; optionConfig?: unknown; kdsKind?: unknown; kdsGroupKey?: unknown; kdsCompletionTimer?: unknown; kdsPostCookTimer?: unknown; kdsSimpleCook?: unknown; kdsVisible?: unknown };
+  let foreignKoreanDescription: string | null | undefined;
+  try { foreignKoreanDescription = parseForeignKoreanPatch(body.foreignKoreanDescription); } catch { return null; }
+  if (foreignKoreanDescription !== undefined && (typeof body.localizationRevision !== "number" || !Number.isSafeInteger(body.localizationRevision) || body.localizationRevision < 0)) return null;
   const qrTitleLabel = parseQrMenuTitleLabelPatch(body.qrTitleLabel);
   if (qrTitleLabel === null) return null;
   const optionConfig = body.optionConfig === undefined ? undefined : parseMenuChoiceConfig(body.optionConfig);
@@ -80,7 +99,7 @@ async function parseUpdateValues(request: Request): Promise<UpdateValues | null>
   const categoryId = Number(body.categoryId);
   const components = parseMenuComponentInputs(body.components);
   if (!name || name.length > 150 || !Number.isFinite(price) || Math.abs(price) > 999999999999.99 || !Number.isInteger(categoryId) || isActive === null || (body.isQrVisible !== undefined && isQrVisible === null) || !components) return null;
-  return { qrTitleLabel, name, price, categoryId, isActive, isQrVisible: isQrVisible ?? undefined, image: null, removeImage: false, components, optionConfig: optionConfig ?? undefined, kdsConfig: kdsConfig ?? undefined, kdsGroupKeyProvided: Object.hasOwn(body, "kdsGroupKey") };
+  return { foreignKoreanDescription, localizationRevision: body.localizationRevision as number | undefined, qrTitleLabel, name, price, categoryId, isActive, isQrVisible: isQrVisible ?? undefined, image: null, removeImage: false, components, optionConfig: optionConfig ?? undefined, kdsConfig: kdsConfig ?? undefined, kdsGroupKeyProvided: Object.hasOwn(body, "kdsGroupKey") };
 }
 
 export async function PATCH(request: Request, { params }: { params: Promise<{ menuId: string }> }) {
@@ -124,6 +143,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ me
       const componentIds = [...new Set(values.components.map(component => component.componentMenuId))];
       const validComponents = componentIds.length ? await tx.select({ menuId: menus.menuId }).from(menus).where(and(inArray(menus.menuId, componentIds), eq(menus.isActive, 1))) : [];
       if (validComponents.length !== componentIds.length) return { status: "invalidItem" as const };
+      if (values.foreignKoreanDescription !== undefined) await saveMenuLocalizationSourceInTransaction(tx, menuId, values.foreignKoreanDescription, values.localizationRevision!, auth.staff.staffId);
       const savedKdsGroupKey = values.kdsConfig && values.kdsGroupKeyProvided && values.kdsConfig.kdsKind !== "NONE" ? values.kdsConfig.kdsGroupKey : existing.kdsGroupKey;
       await tx.update(menus).set({ posName: values.name, price: values.price.toFixed(2), categoryId: values.categoryId, isActive, ...(values.qrTitleLabel?.enabled !== undefined ? { qrTitleLabelEnabled: Number(values.qrTitleLabel.enabled) } : {}), ...(values.qrTitleLabel?.text !== undefined ? { qrTitleLabel: values.qrTitleLabel.text } : {}), ...(values.qrTitleLabel?.color !== undefined ? { qrTitleLabelColor: values.qrTitleLabel.color } : {}), ...(values.isQrVisible !== undefined ? { isQrVisible: values.isQrVisible ? 1 : 0 } : {}), sortOrder, updatedAt: new Date(), ...(values.kdsConfig ? { kdsKind: values.kdsConfig.kdsKind, kdsGroupKey: savedKdsGroupKey, kdsCompletionTimer: values.kdsConfig.kdsCompletionTimer ? 1 : 0, kdsPostCookTimer: values.kdsConfig.kdsPostCookTimer ? 1 : 0, kdsSimpleCook: values.kdsConfig.kdsSimpleCook ? 1 : 0, kdsVisible: values.kdsConfig.kdsVisible ? 1 : 0 } : {}) }).where(eq(menus.menuId, menuId));
       const existingComponents = await tx.select({ menuComponentId: menuComponents.menuComponentId, componentMenuId: menuComponents.componentMenuId })
@@ -168,6 +188,10 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ me
     return Response.json({ success: true, menu: { ...result.menu, qrTitleLabel: { enabled: Boolean(label.enabled), text: label.text,
       color: QR_MENU_TITLE_COLORS.some(color => color.value === label.color) ? label.color : QR_MENU_TITLE_DEFAULT_COLOR } } });
   } catch (error) {
+    if (error instanceof MenuLocalizationConflict) {
+      if (generatedImages && menuId) await removeStoredMenuImages(menuId, generatedImages.map(image => image.imageUrl));
+      return Response.json({ success: false, message: "번역용 설명이 다른 관리자에 의해 변경되었습니다. 입력 내용을 복사한 뒤 다시 열어 최신 내용을 확인해 주세요." }, { status: 409 });
+    }
     console.error("menu component update failed", error);
     if (generatedImages && menuId) await removeStoredMenuImages(menuId, generatedImages.map(image => image.imageUrl));
     return Response.json({ success: false, message: error instanceof Error && error.message ? error.message : "메뉴를 수정할 수 없습니다." }, { status: 400 });

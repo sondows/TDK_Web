@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import type { AnyMySqlColumn } from "drizzle-orm/mysql-core";
+import type { AnyMySqlColumn, MySqlTableExtraConfigValue } from "drizzle-orm/mysql-core";
 
 import {
   mysqlTable,
@@ -17,7 +17,294 @@ import {
   primaryKey,
   uniqueIndex,
   mysqlEnum,
+  check,
+  foreignKey,
+  customType,
 } from "drizzle-orm/mysql-core";
+
+// AI-2A-2 schema preparation. These tables require an explicit migration.
+const aiModelId = customType<{ data: string; driverData: string }>({
+  dataType: () => "varchar(160) CHARACTER SET ascii COLLATE ascii_bin",
+});
+const aiRequestId = customType<{ data: string; driverData: string }>({
+  dataType: () => "varchar(80) CHARACTER SET ascii COLLATE ascii_bin",
+});
+
+// AI-2B-1: customer-facing guidance only; no menu price or store details are duplicated.
+export const aiKnowledgeCategories = mysqlTable("ai_knowledge_categories", {
+  categoryId: bigint("category_id", { mode: "number", unsigned: true }).autoincrement().primaryKey(),
+  name: varchar("name", { length: 60 }).notNull(),
+  sortOrder: int("sort_order").notNull().default(0),
+  revision: bigint("revision", { mode: "number", unsigned: true }).notNull().default(0),
+}, table => [uniqueIndex("ai_knowledge_category_name").on(table.name)]);
+
+export const aiKnowledgeEntries = mysqlTable("ai_knowledge_entries", {
+  entryId: bigint("entry_id", { mode: "number", unsigned: true }).autoincrement().primaryKey(),
+  kind: mysqlEnum("kind", ["STORE", "FOOD", "GUIDE", "FAQ"]).notNull(),
+  category: varchar("category", { length: 60 }).notNull(),
+  menuId: bigint("menu_id", { mode: "number", unsigned: true }).references(() => menus.menuId),
+  title: varchar("title", { length: 200 }).notNull(),
+  content: text("content").notNull(),
+  foodDetails: text("food_details"),
+  enabled: tinyint("enabled").notNull().default(0),
+  sortOrder: int("sort_order").notNull().default(0),
+  revision: bigint("revision", { mode: "number", unsigned: true }).notNull().default(0),
+  createdByStaffId: bigint("created_by_staff_id", { mode: "number", unsigned: true }).notNull().references(() => staff.staffId),
+  updatedByStaffId: bigint("updated_by_staff_id", { mode: "number", unsigned: true }).notNull().references(() => staff.staffId),
+  createdAt: datetime("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  updatedAt: datetime("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+}, (table): MySqlTableExtraConfigValue[] => [
+  index("ai_knowledge_kind_enabled_sort").on(table.kind, table.enabled, table.sortOrder),
+  index("ai_knowledge_menu").on(table.menuId),
+  check("ai_knowledge_enabled_flag", sql`${table.enabled} IN (0,1)`),
+  check("ai_knowledge_food_menu", sql`${table.kind} <> 'FOOD' OR ${table.menuId} IS NOT NULL`),
+]);
+export const aiKnowledgeLocalizationSources = mysqlTable("ai_knowledge_localization_sources", {
+  entryId: bigint("entry_id", { mode: "number", unsigned: true }).notNull().references(() => aiKnowledgeEntries.entryId, { onDelete: "cascade" }),
+  fieldCode: varchar("field_code", { length: 40 }).notNull(),
+  foreignKoreanText: text("foreign_korean_text"),
+  revision: bigint("revision", { mode: "number", unsigned: true }).notNull().default(0),
+  updatedByStaffId: bigint("updated_by_staff_id", { mode: "number", unsigned: true }).references(() => staff.staffId, { onDelete: "set null" }),
+  createdAt: datetime("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  updatedAt: datetime("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+}, table => [primaryKey({ columns: [table.entryId, table.fieldCode] })]);
+
+export const aiKnowledgeLocalizationEntries = mysqlTable("ai_knowledge_localization_entries", {
+  entryId: bigint("entry_id", { mode: "number", unsigned: true }).notNull().references(() => aiKnowledgeEntries.entryId, { onDelete: "cascade" }),
+  fieldCode: varchar("field_code", { length: 40 }).notNull(),
+  localeCode: varchar("locale_code", { length: 5 }).notNull(),
+  translatedText: text("translated_text").notNull(),
+  sourceHash: char("source_hash", { length: 64 }),
+  sourceKind: varchar("source_kind", { length: 16 }),
+  translationMethod: varchar("translation_method", { length: 16 }).notNull(),
+  manuallyEdited: tinyint("manually_edited").notNull().default(0),
+  revision: bigint("revision", { mode: "number", unsigned: true }).notNull().default(0),
+  updatedByStaffId: bigint("updated_by_staff_id", { mode: "number", unsigned: true }).references(() => staff.staffId, { onDelete: "set null" }),
+  createdAt: datetime("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  updatedAt: datetime("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+}, table => [primaryKey({ columns: [table.entryId, table.fieldCode, table.localeCode] }),
+  check("ck_akle_locale", sql`${table.localeCode} IN ('en', 'ja', 'zh-CN', 'zh-TW')`),
+  check("ck_akle_manual", sql`${table.manuallyEdited} IN (0, 1)`)]);
+// An absent row always denies paid administrative AI. This table does not enable AI.
+export const aiAdminPaidPermissions = mysqlTable("ai_admin_paid_permissions", {
+  staffId: bigint("staff_id", { mode: "number", unsigned: true }).primaryKey().references(() => staff.staffId),
+  enabled: tinyint("enabled").notNull().default(0),
+  revision: bigint("revision", { mode: "number", unsigned: true }).notNull().default(0),
+  grantedByStaffId: bigint("granted_by_staff_id", { mode: "number", unsigned: true }).references(() => staff.staffId),
+  updatedAt: datetime("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+}, table => [
+  check("ck_aapp_enabled", sql`${table.enabled} IN (0,1)`),
+  check("ck_aapp_grant", sql`${table.enabled} = 0 OR ${table.grantedByStaffId} IS NOT NULL`),
+]);
+
+export const aiModels = mysqlTable("ai_models", {
+  modelId: aiModelId("model_id").primaryKey(),
+  displayName: varchar("display_name", { length: 160 }).notNull(),
+  notes: text("notes"),
+  textVerified: tinyint("text_verified").notNull().default(0),
+  textSource: varchar("text_source", { length: 500 }),
+  textVerifiedAt: datetime("text_verified_at"),
+  shutdownAt: datetime("shutdown_at"),
+  enabled: tinyint("enabled").notNull().default(0),
+  orderEnabled: tinyint("order_enabled").notNull().default(0),
+  translationEnabled: tinyint("translation_enabled").notNull().default(0),
+  currentPriceVersion: bigint("current_price_version", { mode: "number", unsigned: true }),
+  priceReviewRequired: tinyint("price_review_required").notNull().default(0),
+  revision: bigint("revision", { mode: "number", unsigned: true }).notNull().default(0),
+  createdByStaffId: bigint("created_by_staff_id", { mode: "number", unsigned: true }).notNull(),
+  updatedByStaffId: bigint("updated_by_staff_id", { mode: "number", unsigned: true }).notNull(),
+  createdAt: datetime("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  updatedAt: datetime("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+}, (table): MySqlTableExtraConfigValue[] => [
+  index("ai_models_enabled_purpose").on(table.enabled, table.orderEnabled, table.translationEnabled),
+  check("ai_models_flags", sql`${table.enabled} IN (0,1) AND ${table.orderEnabled} IN (0,1) AND ${table.translationEnabled} IN (0,1) AND ${table.textVerified} IN (0,1) AND ${table.priceReviewRequired} IN (0,1)`),
+  foreignKey({ name: "ai_models_current_price_fk", columns: [table.modelId, table.currentPriceVersion], foreignColumns: [aiModelPrices.modelId, aiModelPrices.priceVersion] }),
+]);
+
+export const aiModelPrices = mysqlTable("ai_model_prices", {
+  priceVersion: bigint("price_version", { mode: "number", unsigned: true }).autoincrement().primaryKey(),
+  modelId: aiModelId("model_id").notNull(),
+  inputUsd: decimal("input_usd", { precision: 20, scale: 9 }),
+  cachedInputUsd: decimal("cached_input_usd", { precision: 20, scale: 9 }),
+  cacheWrite30mUsd: decimal("cache_write_30m_usd", { precision: 22, scale: 11 }),
+  cacheWriteCondition: varchar("cache_write_condition", { length: 32 }),
+  cacheStatus: mysqlEnum("cache_status", ["PRICED", "UNSUPPORTED", "UNKNOWN"]).notNull(),
+  outputUsd: decimal("output_usd", { precision: 20, scale: 9 }),
+  currency: char("currency", { length: 3 }).notNull().default("USD"),
+  unitTokens: int("unit_tokens", { unsigned: true }).notNull().default(1000000),
+  serviceTier: varchar("service_tier", { length: 32 }).notNull(),
+  conditionsText: text("conditions_text").notNull(),
+  boundedRatesVerified: tinyint("bounded_rates_verified").notNull().default(0),
+  sourceUrl: varchar("source_url", { length: 500 }).notNull(),
+  verifiedAt: datetime("verified_at"),
+  effectiveFrom: datetime("effective_from").notNull(),
+  effectiveUntil: datetime("effective_until"),
+  approvalStatus: mysqlEnum("approval_status", ["DRAFT", "APPROVED", "RETIRED"]).notNull().default("DRAFT"),
+  approvedByStaffId: bigint("approved_by_staff_id", { mode: "number", unsigned: true }),
+  approvedAt: datetime("approved_at"),
+  createdAt: datetime("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+}, (table): MySqlTableExtraConfigValue[] => [
+  index("ai_model_prices_model").on(table.modelId, table.effectiveFrom),
+  uniqueIndex("ai_model_prices_model_version").on(table.modelId, table.priceVersion),
+  foreignKey({ name: "ai_model_prices_model_fk", columns: [table.modelId], foreignColumns: [aiModels.modelId] }),
+  check("ai_price_nonnegative", sql`(${table.inputUsd} IS NULL OR ${table.inputUsd} >= 0) AND (${table.cachedInputUsd} IS NULL OR ${table.cachedInputUsd} >= 0) AND (${table.outputUsd} IS NULL OR ${table.outputUsd} >= 0)`),
+  check("ai_price_unit", sql`${table.currency} = 'USD' AND ${table.unitTokens} = 1000000`),
+  check("ai_price_cache", sql`(${table.cacheStatus} = 'PRICED' AND ${table.cachedInputUsd} IS NOT NULL) OR (${table.cacheStatus} IN ('UNKNOWN', 'UNSUPPORTED') AND ${table.cachedInputUsd} IS NULL)`),
+  check("ai_price_period", sql`${table.effectiveUntil} IS NULL OR ${table.effectiveUntil} > ${table.effectiveFrom}`),
+  check("ai_price_approval", sql`${table.approvalStatus} = 'DRAFT' OR (${table.approvedByStaffId} IS NOT NULL AND ${table.approvedAt} IS NOT NULL AND ${table.verifiedAt} IS NOT NULL AND ${table.inputUsd} IS NOT NULL AND ${table.outputUsd} IS NOT NULL AND ${table.cacheStatus} <> 'UNKNOWN')`),
+]);
+
+// Batch prices are separate from legacy Standard price versions and never enable execution.
+export const aiBatchPrices = mysqlTable("ai_batch_prices", {
+  priceVersion: bigint("price_version", { mode: "number", unsigned: true }).autoincrement().primaryKey(),
+  modelId: aiModelId("model_id").notNull(),
+  inputUsd: decimal("input_usd", { precision: 20, scale: 9 }).notNull(),
+  cachedInputUsd: decimal("cached_input_usd", { precision: 20, scale: 9 }).notNull(),
+  outputUsd: decimal("output_usd", { precision: 20, scale: 9 }).notNull(),
+  conditions: varchar("conditions", { length: 500 }).notNull(),
+  sourceUrl: varchar("source_url", { length: 500 }).notNull(),
+  supportSourceUrl: varchar("support_source_url", { length: 500 }).notNull(),
+  verifiedAt: datetime("verified_at").notNull(),
+  effectiveFrom: datetime("effective_from").notNull(),
+  approvalStatus: mysqlEnum("approval_status", ["DRAFT", "APPROVED"]).notNull().default("DRAFT"),
+  approvedByStaffId: bigint("approved_by_staff_id", { mode: "number", unsigned: true }).references(() => staff.staffId),
+  approvedAt: datetime("approved_at"),
+  createdAt: datetime("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+}, table => [
+  uniqueIndex("uq_abpr_model_version").on(table.modelId, table.priceVersion),
+  foreignKey({ name: "fk_abpr_model", columns: [table.modelId], foreignColumns: [aiModels.modelId] }),
+  check("ck_abpr_prices", sql`${table.inputUsd} >= 0 AND ${table.cachedInputUsd} >= 0 AND ${table.outputUsd} >= 0`),
+  check("ck_abpr_approval", sql`(${table.approvalStatus} = 'DRAFT' AND ${table.approvedByStaffId} IS NULL AND ${table.approvedAt} IS NULL) OR (${table.approvalStatus} = 'APPROVED' AND ${table.approvedByStaffId} IS NOT NULL AND ${table.approvedAt} IS NOT NULL)`),
+]);
+
+export const aiBatchCurrentPrices = mysqlTable("ai_batch_current_prices", {
+  modelId: aiModelId("model_id").primaryKey(),
+  priceVersion: bigint("price_version", { mode: "number", unsigned: true }).notNull(),
+  revision: bigint("revision", { mode: "number", unsigned: true }).notNull().default(0),
+  updatedAt: datetime("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+}, table => [foreignKey({ name: "fk_abcp_price", columns: [table.modelId, table.priceVersion], foreignColumns: [aiBatchPrices.modelId, aiBatchPrices.priceVersion] })]);
+
+// LANG-5A-1B: USD nanodollars; no budgets or provider permission are created by migration.
+export const aiBudgetPeriods = mysqlTable("ai_budget_periods", {
+  periodKey: char("period_key", { length: 7 }).notNull(),
+  area: varchar("area", { length: 8 }).notNull(),
+  budgetNanoUsd: decimal("budget_nano_usd", { precision: 30, scale: 0 }),
+  requestCapNanoUsd: decimal("request_cap_nano_usd", { precision: 30, scale: 0 }),
+  spentNanoUsd: decimal("spent_nano_usd", { precision: 30, scale: 0 }).notNull().default("0"),
+  reservedNanoUsd: decimal("reserved_nano_usd", { precision: 30, scale: 0 }).notNull().default("0"),
+  revision: bigint("revision", { mode: "number", unsigned: true }).notNull().default(0),
+  updatedByStaffId: bigint("updated_by_staff_id", { mode: "number", unsigned: true }).references(() => staff.staffId, { onDelete: "set null" }),
+  createdAt: datetime("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  updatedAt: datetime("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+}, table => [primaryKey({ columns: [table.periodKey, table.area] }),
+  check("ck_abp_nonnegative", sql`(${table.budgetNanoUsd} IS NULL OR ${table.budgetNanoUsd} >= 0) AND (${table.requestCapNanoUsd} IS NULL OR ${table.requestCapNanoUsd} >= 0) AND ${table.spentNanoUsd} >= 0 AND ${table.reservedNanoUsd} >= 0`),
+  check("ck_abp_area", sql`${table.area} IN ('GLOBAL','ADMIN','CUSTOMER')`),
+  check("ck_abp_period", sql`${table.periodKey} REGEXP '^[0-9]{4}-(0[1-9]|1[0-2])$'`)]);
+
+export const aiCostReservations = mysqlTable("ai_cost_reservations", {
+  requestId: aiRequestId("request_id").primaryKey(),
+  purpose: mysqlEnum("purpose", ["ORDER", "TRANSLATION", "ADMIN_DESCRIPTION_GENERATION", "ADMIN_TRANSLATION"]).notNull(),
+  area: varchar("area", { length: 8 }).notNull(),
+  periodKey: char("period_key", { length: 7 }).notNull(),
+  globalArea: varchar("global_area", { length: 8 }).notNull().default("GLOBAL"),
+  modelId: aiModelId("model_id").notNull(),
+  priceVersion: bigint("price_version", { mode: "number", unsigned: true }).notNull(),
+  modelRevision: bigint("model_revision", { mode: "number", unsigned: true }).notNull(),
+  keyGeneration: bigint("key_generation", { mode: "number", unsigned: true }).notNull(),
+  inputUsd: decimal("input_usd", { precision: 20, scale: 9 }).notNull(),
+  outputUsd: decimal("output_usd", { precision: 20, scale: 9 }).notNull(),
+  cacheWrite30mUsd: decimal("cache_write_30m_usd", { precision: 22, scale: 11 }),
+  cacheWriteCondition: varchar("cache_write_condition", { length: 32 }),
+  inputTokenBound: int("input_token_bound", { unsigned: true }).notNull(),
+  outputTokenBound: int("output_token_bound", { unsigned: true }).notNull(),
+  maxNanoUsd: decimal("max_nano_usd", { precision: 30, scale: 0 }).notNull(),
+  status: mysqlEnum("status", ["RESERVED", "RELEASED", "SETTLED"]).notNull().default("RESERVED"),
+  transportState: mysqlEnum("transport_state", ["NOT_SENT", "UNKNOWN", "SENT"]).notNull().default("NOT_SENT"),
+  actorStaffId: bigint("actor_staff_id", { mode: "number", unsigned: true }).references(() => staff.staffId),
+  createdAt: datetime("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  updatedAt: datetime("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+}, table => [
+  foreignKey({ name: "fk_acr_global", columns: [table.periodKey, table.globalArea], foreignColumns: [aiBudgetPeriods.periodKey, aiBudgetPeriods.area] }),
+  foreignKey({ name: "fk_acr_area", columns: [table.periodKey, table.area], foreignColumns: [aiBudgetPeriods.periodKey, aiBudgetPeriods.area] }),
+  foreignKey({ name: "fk_acr_price", columns: [table.modelId, table.priceVersion], foreignColumns: [aiModelPrices.modelId, aiModelPrices.priceVersion] }),
+  index("idx_acr_period_area").on(table.periodKey, table.area, table.status),
+  check("ck_acr_positive", sql`${table.maxNanoUsd} >= 0 AND ${table.inputUsd} >= 0 AND ${table.outputUsd} >= 0 AND ${table.inputTokenBound} > 0 AND ${table.outputTokenBound} > 0`),
+  check("ck_acr_purpose_area", sql`(${table.area} = 'CUSTOMER' AND ${table.purpose} IN ('ORDER','TRANSLATION')) OR (${table.area} = 'ADMIN' AND ${table.purpose} IN ('ADMIN_DESCRIPTION_GENERATION','ADMIN_TRANSLATION'))`),
+  check("ck_acr_global", sql`${table.globalArea} = 'GLOBAL'`),
+]);
+
+// Isolated request state: legacy reservations have no row and cannot acquire a claim.
+export const aiDispatchRequests = mysqlTable("ai_dispatch_requests", {
+  requestId: aiRequestId("request_id").primaryKey().references(() => aiCostReservations.requestId),
+  idempotencyHash: char("idempotency_hash", { length: 64 }).notNull(),
+  fingerprint: char("fingerprint", { length: 64 }).notNull(),
+  subjectHash: char("subject_hash", { length: 64 }).notNull(),
+  state: mysqlEnum("state", ["RESERVED", "DISPATCHING", "RESPONSE_RECEIVED", "SETTLED", "UNKNOWN", "RELEASED"]).notNull().default("RESERVED"),
+  cachedInputUsd: decimal("cached_input_usd", { precision: 20, scale: 9 }),
+  cacheStatus: mysqlEnum("cache_status", ["PRICED", "UNSUPPORTED", "UNKNOWN"]),
+  chargesVerified: tinyint("charges_verified"),
+  inputTokens: int("input_tokens", { unsigned: true }),
+  cachedInputTokens: int("cached_input_tokens", { unsigned: true }),
+  cacheWrite30mTokens: int("cache_write_30m_tokens", { unsigned: true }),
+  cacheWrite12hTokens: int("cache_write_12h_tokens", { unsigned: true }),
+  outputTokens: int("output_tokens", { unsigned: true }),
+  reasoningTokens: int("reasoning_tokens", { unsigned: true }),
+  totalTokens: bigint("total_tokens", { mode: "number", unsigned: true }),
+  responseId: aiRequestId("response_id"),
+  responseModel: aiModelId("response_model"),
+  receivedAt: datetime("received_at"),
+  actualNanoUsd: decimal("actual_nano_usd", { precision: 30, scale: 0 }),
+  settlementFingerprint: char("settlement_fingerprint", { length: 64 }),
+  reservationOverrun: tinyint("reservation_overrun"),
+  settledAt: datetime("settled_at"),
+  uncertaintyCode: varchar("uncertainty_code", { length: 64 }),
+  createdAt: datetime("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  updatedAt: datetime("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+}, table => [
+  uniqueIndex("uq_adr_idempotency").on(table.idempotencyHash),
+  uniqueIndex("uq_adr_response").on(table.responseId),
+  check("ck_adr_nonnegative", sql`(${table.cachedInputUsd} IS NULL OR ${table.cachedInputUsd} >= 0) AND (${table.actualNanoUsd} IS NULL OR ${table.actualNanoUsd} >= 0)`),
+]);
+
+export const aiModelPriceReviews = mysqlTable("ai_model_price_reviews", {
+  reviewId: bigint("review_id", { mode: "number", unsigned: true }).autoincrement().primaryKey(),
+  modelId: aiModelId("model_id").notNull(),
+  basePriceVersion: bigint("base_price_version", { mode: "number", unsigned: true }),
+  status: mysqlEnum("status", ["PENDING", "APPROVED", "SUPERSEDED"]).notNull().default("PENDING"),
+  reasonCode: mysqlEnum("reason_code", ["PRICE_CHANGED", "CURRENCY_UNCONFIRMED", "UNIT_UNCONFIRMED", "UNIT_CHANGED", "CONDITIONS_CHANGED", "CHARGES_UNCONFIRMED", "FORMAT_UNSUPPORTED"]).notNull(),
+  reasonDetail: text("reason_detail").notNull(), sourceUrl: varchar("source_url", { length: 500 }).notNull(),
+  documentFingerprint: char("document_fingerprint", { length: 64 }), documentScope: text("document_scope"),
+  checkedAt: datetime("checked_at").notNull(), automaticConditions: text("automatic_conditions"),
+  manualConditionsRequired: text("manual_conditions_required").notNull(), administratorEvidence: text("administrator_evidence"),
+  confirmedByStaffId: bigint("confirmed_by_staff_id", { mode: "number", unsigned: true }), confirmedAt: datetime("confirmed_at"),
+  approvedPriceVersion: bigint("approved_price_version", { mode: "number", unsigned: true }),
+  revision: bigint("revision", { mode: "number", unsigned: true }).notNull().default(0),
+  createdAt: datetime("created_at").notNull().default(sql`CURRENT_TIMESTAMP`), updatedAt: datetime("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+});
+
+export const aiModelDiscoverySnapshots = mysqlTable("ai_model_discovery_snapshots", {
+  keyGeneration: bigint("key_generation", { mode: "number", unsigned: true }).primaryKey(),
+  checkedAt: datetime("checked_at").notNull(),
+  status: mysqlEnum("status", ["OK", "FAILED"]).notNull(),
+});
+
+export const aiModelDiscoveries = mysqlTable("ai_model_discoveries", {
+  keyGeneration: bigint("key_generation", { mode: "number", unsigned: true }).notNull(),
+  modelId: aiModelId("model_id").notNull(),
+  createdEpoch: bigint("created_epoch", { mode: "number", unsigned: true }),
+  ownedBy: varchar("owned_by", { length: 160 }),
+  checkedAt: datetime("checked_at").notNull(),
+}, table => [primaryKey({ columns: [table.keyGeneration, table.modelId] }),
+  foreignKey({ name: "ai_model_discoveries_snapshot_fk", columns: [table.keyGeneration], foreignColumns: [aiModelDiscoverySnapshots.keyGeneration] })]);
+
+export const aiModelSafetyPolicy = mysqlTable("ai_model_safety_policy", {
+  policyId: tinyint("policy_id", { unsigned: true }).primaryKey(),
+  maxInputUsd: decimal("max_input_usd", { precision: 20, scale: 9 }),
+  maxOutputUsd: decimal("max_output_usd", { precision: 20, scale: 9 }),
+  revision: bigint("revision", { mode: "number", unsigned: true }).notNull().default(0),
+  updatedByStaffId: bigint("updated_by_staff_id", { mode: "number", unsigned: true }),
+  updatedAt: datetime("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+}, table => [check("ai_policy_caps", sql`(${table.maxInputUsd} IS NULL OR ${table.maxInputUsd} >= 0) AND (${table.maxOutputUsd} IS NULL OR ${table.maxOutputUsd} >= 0)`)]);
 
 export const tvScreens = mysqlTable("tv_screens", {
   screenId: bigint("screen_id", { mode: "number", unsigned: true }).autoincrement().primaryKey(),
@@ -814,6 +1101,7 @@ export const qrOrderItems = mysqlTable("qr_order_items", {
   qrOrderId: bigint("qr_order_id", { mode: "number", unsigned: true }).notNull().references(() => qrOrders.qrOrderId),
   menuId: bigint("menu_id", { mode: "number", unsigned: true }).notNull().references(() => menus.menuId),
   itemName: varchar("item_name", { length: 200 }).notNull(),
+  optionSnapshotVersion: tinyint("option_snapshot_version"),
   qty: int("qty").notNull(),
   unitPrice: decimal("unit_price", { precision: 14, scale: 2 }).notNull().default("0.00"),
   totalAmount: decimal("total_amount", { precision: 14, scale: 2 }).notNull().default("0.00"),
@@ -825,6 +1113,7 @@ export const qrOrderItemOptions = mysqlTable("qr_order_item_options", {
   qrOrderItemId: bigint("qr_order_item_id", { mode: "number", unsigned: true }).notNull().references(() => qrOrderItems.qrOrderItemId),
   modifierOptionId: bigint("modifier_option_id", { mode: "number", unsigned: true }).references(() => modifierOptions.modifierOptionId),
   optionName: varchar("option_name", { length: 200 }).notNull(),
+  optionSnapshotJson: text("option_snapshot_json"),
   qty: int("qty").notNull().default(1),
   unitPrice: decimal("unit_price", { precision: 14, scale: 2 }).notNull().default("0.00"),
   totalAmount: decimal("total_amount", { precision: 14, scale: 2 }).notNull().default("0.00"),
@@ -868,6 +1157,7 @@ export const qrWaitOrderItems = mysqlTable("qr_wait_order_items", {
   itemName: varchar("item_name", { length: 200 }).notNull(),
   quantity: int("quantity", { unsigned: true }).notNull(),
   optionIdsJson: text("option_ids_json").notNull(),
+  optionSnapshotVersion: tinyint("option_snapshot_version"),
   estimatedUnitPrice: decimal("estimated_unit_price", { precision: 14, scale: 2 }).notNull(),
   estimatedLineTotal: decimal("estimated_line_total", { precision: 14, scale: 2 }).notNull(),
   sortOrder: int("sort_order").notNull().default(0),
@@ -909,6 +1199,9 @@ export const qrVisitEvents = mysqlTable("qr_visit_events", {
 export const modifierGroups = mysqlTable("modifier_groups", {
   modifierGroupId: bigint("modifier_group_id", { mode: "number", unsigned: true }).autoincrement().primaryKey(),
   posName: varchar("pos_name", { length: 150 }).notNull(),
+  managementName: varchar("management_name", { length: 150 }),
+  defaultOptionId: bigint("default_option_id", { mode: "number", unsigned: true }),
+  deletedAt: datetime("deleted_at"),
   minSelect: int("min_select").notNull().default(0),
   maxSelect: int("max_select").notNull().default(1),
   isRequired: tinyint("is_required").notNull().default(0),
@@ -921,6 +1214,7 @@ export const modifierOptions = mysqlTable("modifier_options", {
   modifierGroupId: bigint("modifier_group_id", { mode: "number", unsigned: true }).notNull().references(() => modifierGroups.modifierGroupId, { onDelete: "cascade" }),
   posName: varchar("pos_name", { length: 150 }).notNull(),
   qrDescription: varchar("qr_description", { length: 300 }).notNull().default(""),
+  kitchenDescription: varchar("kitchen_description", { length: 300 }),
   priceDelta: decimal("price_delta", { precision: 14, scale: 2 }).notNull().default("0.00"),
   linkedMenuId: bigint("linked_menu_id", { mode: "number", unsigned: true }).references(() => menus.menuId),
   sortOrder: int("sort_order").notNull().default(0),
@@ -1320,6 +1614,7 @@ export const orderItemOptions = mysqlTable("order_item_options", {
   orderItemId: bigint("order_item_id", { mode: "number", unsigned: true }).notNull().references(() => orderItems.orderItemId),
   modifierOptionId: bigint("modifier_option_id", { mode: "number", unsigned: true }).references(() => modifierOptions.modifierOptionId),
   optionName: varchar("option_name", { length: 200 }).notNull(),
+  optionSnapshotJson: text("option_snapshot_json"),
   qty: int("qty").notNull().default(1),
   unitPrice: decimal("unit_price", { precision: 14, scale: 2 }).notNull().default("0.00"),
   totalAmount: decimal("total_amount", { precision: 14, scale: 2 }).notNull().default("0.00"),
@@ -1365,3 +1660,91 @@ export const qrMenuOriginTranslations = mysqlTable("qr_menu_origin_translations"
   updatedByStaffId: bigint("updated_by_staff_id", { mode: "number", unsigned: true }).references(() => staff.staffId, { onDelete: "set null" }),
   updatedAt: datetime("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
 }, table => [primaryKey({ columns: [table.originId, table.localeCode] })]);
+
+/** Internal Korean source for future localization; never included in the public QR catalog. */
+export const menuLocalizationSources = mysqlTable("menu_localization_sources", {
+  menuId: bigint("menu_id", { mode: "number", unsigned: true }).notNull().primaryKey().references(() => menus.menuId, { onDelete: "cascade" }),
+  foreignKoreanDescription: text("foreign_korean_description"),
+  revision: bigint("revision", { mode: "number", unsigned: true }).notNull().default(0),
+  updatedByStaffId: bigint("updated_by_staff_id", { mode: "number", unsigned: true }).references(() => staff.staffId, { onDelete: "set null" }),
+  updatedAt: datetime("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+});
+
+/** New localized fields and source snapshots. Existing translation tables remain untouched. */
+export const menuLocalizationEntries = mysqlTable("menu_localization_entries", {
+  entryId: bigint("entry_id", { mode: "number", unsigned: true }).autoincrement().primaryKey(),
+  menuId: bigint("menu_id", { mode: "number", unsigned: true }).references(() => menus.menuId, { onDelete: "cascade" }),
+  categoryId: bigint("category_id", { mode: "number", unsigned: true }).references(() => menuCategories.categoryId, { onDelete: "cascade" }),
+  modifierGroupId: bigint("modifier_group_id", { mode: "number", unsigned: true }).references(() => modifierGroups.modifierGroupId, { onDelete: "cascade" }),
+  modifierOptionId: bigint("modifier_option_id", { mode: "number", unsigned: true }).references(() => modifierOptions.modifierOptionId, { onDelete: "cascade" }),
+  originId: bigint("origin_id", { mode: "number", unsigned: true }).references(() => qrMenuOriginItems.originId, { onDelete: "cascade" }),
+  fieldCode: varchar("field_code", { length: 32 }).notNull(),
+  localeCode: varchar("locale_code", { length: 5 }).notNull(),
+  translatedText: text("translated_text").notNull(),
+  sourceHash: char("source_hash", { length: 64 }),
+  sourceKind: varchar("source_kind", { length: 16 }),
+  manuallyEdited: tinyint("manually_edited").notNull().default(0),
+  updatedByStaffId: bigint("updated_by_staff_id", { mode: "number", unsigned: true }).references(() => staff.staffId, { onDelete: "set null" }),
+  createdAt: datetime("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  updatedAt: datetime("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+}, table => [
+  uniqueIndex("uq_mle_menu").on(table.menuId, table.fieldCode, table.localeCode),
+  uniqueIndex("uq_mle_category").on(table.categoryId, table.fieldCode, table.localeCode),
+  uniqueIndex("uq_mle_group").on(table.modifierGroupId, table.fieldCode, table.localeCode),
+  uniqueIndex("uq_mle_option").on(table.modifierOptionId, table.fieldCode, table.localeCode),
+  uniqueIndex("uq_mle_origin").on(table.originId, table.fieldCode, table.localeCode),
+  check("ck_mle_owner", sql`(${table.menuId} IS NOT NULL) + (${table.categoryId} IS NOT NULL) + (${table.modifierGroupId} IS NOT NULL) + (${table.modifierOptionId} IS NOT NULL) + (${table.originId} IS NOT NULL) = 1`),
+  check("ck_mle_locale", sql`${table.localeCode} IN ('en', 'ja', 'zh-CN', 'zh-TW')`),
+  check("ck_mle_manual", sql`${table.manuallyEdited} IN (0, 1)`),
+]);
+
+export const webtoonDisplaySettings = mysqlTable("webtoon_display_settings", {
+  settingId: tinyint("setting_id", { unsigned: true }).notNull().primaryKey(),
+  listTitleKo: varchar("list_title_ko", { length: 120 }).notNull(),
+  translationsJson: longtext("translations_json").notNull().default("{}"),
+  columns: tinyint("columns", { unsigned: true }).notNull().default(1),
+  revision: bigint("revision", { mode: "number", unsigned: true }).notNull().default(0),
+  updatedByStaffId: bigint("updated_by_staff_id", { mode: "number", unsigned: true }).references(() => staff.staffId, { onDelete: "set null" }),
+  updatedAt: datetime("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+}, table => [
+  check("ck_webtoon_display_setting_id", sql`${table.settingId} = 1`),
+  check("ck_webtoon_display_columns", sql`${table.columns} IN (1, 2)`),
+  check("ck_webtoon_display_translations_json", sql`JSON_VALID(${table.translationsJson})`),
+]);
+
+export const webtoons = mysqlTable("webtoons", {
+  webtoonId: bigint("webtoon_id", { mode: "number", unsigned: true }).autoincrement().primaryKey(),
+  slug: varchar("slug", { length: 80 }).notNull(),
+  titleKo: varchar("title_ko", { length: 160 }).notNull(),
+  thumbnailAssetId: char("thumbnail_asset_id", { length: 36 }),
+  contentJson: longtext("content_json").notNull().default("[]"),
+  sceneGapPx: int("scene_gap_px", { unsigned: true }).notNull().default(0),
+  translationsJson: longtext("translations_json").notNull().default("{}"),
+  qrEnabled: tinyint("qr_enabled").notNull().default(0),
+  publicEnabled: tinyint("public_enabled").notNull().default(0),
+  sortOrder: int("sort_order", { unsigned: true }).notNull().default(0),
+  revision: bigint("revision", { mode: "number", unsigned: true }).notNull().default(0),
+  updatedByStaffId: bigint("updated_by_staff_id", { mode: "number", unsigned: true }).references(() => staff.staffId, { onDelete: "set null" }),
+  createdAt: datetime("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  updatedAt: datetime("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+}, table => [
+  uniqueIndex("uq_webtoons_slug").on(table.slug),
+  index("idx_webtoons_qr_order").on(table.qrEnabled, table.sortOrder, table.webtoonId),
+  index("idx_webtoons_public_order").on(table.publicEnabled, table.sortOrder, table.webtoonId),
+  check("ck_webtoons_visibility", sql`${table.qrEnabled} IN (0, 1) AND ${table.publicEnabled} IN (0, 1)`),
+  check("ck_webtoons_content_json", sql`JSON_VALID(${table.contentJson})`),
+  check("ck_webtoons_translations_json", sql`JSON_VALID(${table.translationsJson})`),
+]);
+
+export const webtoonAssets = mysqlTable("webtoon_assets", {
+  assetId: char("asset_id", { length: 36 }).notNull().primaryKey(),
+  webtoonId: bigint("webtoon_id", { mode: "number", unsigned: true }).notNull().references(() => webtoons.webtoonId, { onDelete: "cascade" }),
+  width: int("width", { unsigned: true }).notNull(),
+  height: int("height", { unsigned: true }).notNull(),
+  byteSize: int("byte_size", { unsigned: true }).notNull(),
+  createdByStaffId: bigint("created_by_staff_id", { mode: "number", unsigned: true }).references(() => staff.staffId, { onDelete: "set null" }),
+  createdAt: datetime("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+}, table => [
+  index("idx_webtoon_assets_webtoon").on(table.webtoonId, table.createdAt),
+  check("ck_webtoon_assets_dimensions", sql`${table.width} > 0 AND ${table.height} > 0 AND ${table.byteSize} > 0`),
+]);

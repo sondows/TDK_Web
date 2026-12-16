@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  decodeQrOriginDocument, encodeQrOriginDocument, parseQrMenuDescriptionInput, qrMenuDescriptionStatus, qrOriginHasDisplayText, qrOriginTextRuns,
+  decodeQrOriginDocument, encodeQrOriginDocument, parseQrOriginMarkdown, parseQrMenuDescriptionInput, qrMenuDescriptionStatus, qrOriginHasDisplayText, qrOriginTextRuns,
 } from "./qr-menu-description-model.ts";
 
 test("description input preserves multiline origin text exactly", () => {
@@ -40,6 +40,10 @@ test("rich origin descriptions roundtrip bold ranges without changing text or bl
   assert.deepEqual(qrOriginTextRuns(stored), [
     { text: "찌개김치:", bold: true }, { text: "\n\n배추(국내산)\n", bold: false }, { text: "일반", bold: true }, { text: " 글씨", bold: false },
   ]);
+});
+
+test("pasted Markdown bold is converted while line breaks and unmatched markers remain", () => {
+  assert.deepEqual(parseQrOriginMarkdown("**돼지**: 국내산\n김치 **국내산**\n미완성 **"),{text:"돼지: 국내산\n김치 국내산\n미완성 **",boldRanges:[[0,2],[11,14]]});
 });
 
 test("legacy plain origin values remain plain and hostile markup stays text", () => {

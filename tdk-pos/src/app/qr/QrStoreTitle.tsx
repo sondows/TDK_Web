@@ -4,11 +4,13 @@ import { readJsonResponse } from "@/lib/api-response";
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import Image from "next/image";
 import QrTitleCarousel from "./QrTitleCarousel";
-import { getBusinessHoursStatus, getBusinessOperatingDate, getBusinessScheduleForDate, QR_STORE_TIME_ZONE, QR_WEEKDAY_LABELS, type BusinessHours } from "@/lib/qr-business-hours";
+import { EMPTY_BUSINESS_HOURS, getBusinessHoursStatus, getBusinessOperatingDate, getBusinessScheduleForDate, QR_STORE_TIME_ZONE, QR_WEEKDAY_LABELS, type BusinessHours } from "@/lib/qr-business-hours";
 import { buildBusinessHoursWeek, buildUpcomingBusinessHourExceptions, businessDateInSeoul } from "@/lib/qr-business-hours-display";
-import type { QrPublicNotice } from "@/lib/qr-notice-model";
+import { displayableQrNotices, type QrPublicNotice } from "@/lib/qr-notice-model";
 import type { QrPublicTitleSettings, QrTitleScreenSettings } from "@/lib/qr-title-model";
 import { qrTitleHeroOverlap } from "@/lib/qr-title-model";
+import { qrText } from "@/lib/qr-copy";
+import type { QrLocale } from "@/lib/qr-customer-language";
 
 export type QrTitleNotice = QrPublicNotice;
 type QrTitleSnapPosition = "middle" | "bottom" | "top" | "menu";
@@ -34,15 +36,23 @@ function measureQrTitleSnapGeometry(titleBox: HTMLElement, upperTargetTop: numbe
   return { rect, currentOffset: Math.max(minOffset, Math.min(maxOffset, renderedOffset)), minOffset, maxOffset, upperTargetTop, lowerTargetTop: lowerTop };
 }
 
-function scheduleLines(hours: BusinessHours, closedLabel: string | null) {
-  if (closedLabel) return [closedLabel];
-  if (hours.closed) return ["정기 휴무"];
-  if (hours.allDay) return ["24시간 영업", ...(hours.breakStart && hours.breakEnd ? [`브레이크타임 ${hours.breakStart}–${hours.breakEnd}`] : [])];
-  if (!hours.openTime || !hours.closeTime) return ["영업시간 미등록"];
-  return [`${hours.openTime}–${hours.closeTime}`, ...(hours.breakStart && hours.breakEnd ? [`브레이크타임 ${hours.breakStart}–${hours.breakEnd}`] : [])];
+function scheduleLines(hours: BusinessHours, closedLabel: string | null, locale: QrLocale, closedKind: "earlyClosed" | "temporaryClosed" | "off" | "regularClosed" | null) {
+  if (closedLabel) return [locale === "ko" ? closedLabel : qrText(locale, closedKind ?? "off")];
+  if (hours.closed) return [locale === "ko" ? "정기 휴무" : qrText(locale, "off")];
+  const breakLine = hours.breakStart && hours.breakEnd ? [qrText(locale, "breakRange", { start:hours.breakStart, end:hours.breakEnd })] : [];
+  if (hours.allDay) return [qrText(locale, "allDay"), ...breakLine];
+  if (!hours.openTime || !hours.closeTime) return [qrText(locale, "hoursMissing")];
+  return [`${hours.openTime}–${hours.closeTime}`, ...breakLine];
 }
 
-export default function QrStoreTitle({ settings, screenSettings, previewMode = false, previewTableNo, photoHeightPx, photoViewportHeightPx, fixedHero = false, snapEnabled = false, notices = [], menuOrderHeader = false, tableOrderMode = false, orderHistoryHeader = false, onShareTableQr }: { settings: QrPublicTitleSettings; screenSettings?: QrTitleScreenSettings; previewMode?: boolean; previewTableNo?: string; photoHeightPx?: number; photoViewportHeightPx?: number; fixedHero?: boolean; snapEnabled?: boolean; notices?: readonly QrTitleNotice[]; menuOrderHeader?: boolean; tableOrderMode?: boolean; orderHistoryHeader?: boolean; onShareTableQr?: () => void }) {
+function TableNumber({ tableNo, locale }: { tableNo: string; locale: QrLocale }) {
+  return <span aria-label={qrText(locale, "tableNumber", { number:tableNo })} className="flex min-w-0 items-baseline justify-end gap-1 whitespace-nowrap text-[#1F2937]">
+    <span aria-hidden="true" className="shrink-0 text-[clamp(0.7rem,3vw,0.875rem)] leading-none">No.</span>
+    <span aria-hidden="true" className="min-w-0 truncate text-[clamp(1.25rem,7vw,2rem)] font-bold leading-none tabular-nums">{tableNo}</span>
+  </span>;
+}
+
+export default function QrStoreTitle({ settings, screenSettings, previewMode = false, previewTableNo, photoHeightPx, photoViewportHeightPx, fixedHero = false, snapEnabled = false, notices = [], menuOrderHeader = false, tableOrderMode = false, orderHistoryHeader = false, onShareTableQr, locale = "ko" }: { settings: QrPublicTitleSettings; screenSettings?: QrTitleScreenSettings; previewMode?: boolean; previewTableNo?: string; photoHeightPx?: number; photoViewportHeightPx?: number; fixedHero?: boolean; snapEnabled?: boolean; notices?: readonly QrTitleNotice[]; menuOrderHeader?: boolean; tableOrderMode?: boolean; orderHistoryHeader?: boolean; onShareTableQr?: () => void; locale?: QrLocale }) {
   const [nowMs, setNowMs] = useState(() => Date.parse(settings.serverNow));
   const [tableNo, setTableNo] = useState<string | null>(previewMode ? previewTableNo ?? null : null);
   const [open, setOpen] = useState(false);
@@ -267,7 +277,7 @@ export default function QrStoreTitle({ settings, screenSettings, previewMode = f
     const controller = new AbortController();
     void fetch("/api/qr/table-orders", { cache: "no-store", credentials: "same-origin", signal: controller.signal })
       .then(async response => response.ok ? await readJsonResponse(response, response.url, "API request") as { success?: boolean; tableNo?: string } : null)
-      .then(payload => { if (payload?.success && payload.tableNo) setTableNo(payload.tableNo); })
+      .then(payload => { if (payload?.success && typeof payload.tableNo === "string" && payload.tableNo.trim()) setTableNo(payload.tableNo.trim()); })
       .catch(() => undefined);
     return () => controller.abort();
   }, [previewMode, screenSettings?.rightMode, tableOrderMode]);
@@ -486,14 +496,18 @@ export default function QrStoreTitle({ settings, screenSettings, previewMode = f
   const operatingDate = getBusinessOperatingDate(settings.weekly, settings.specialHours, now, settings.closedDates, settings.holidayRules);
   const todayOverride = settings.todayOverride?.businessDate === operatingDate ? settings.todayOverride : null;
   const todayOverrideNotes = [
-    todayOverride?.earlyClose?.mode === "NOW" ? "오늘 영업을 즉시 마감하도록 설정했습니다." : todayOverride?.earlyClose?.mode === "AT" ? `오늘 조기 마감 · ${todayOverride.earlyClose.closeTime}` : "",
-    todayOverride?.earlyBreak ? `오늘 브레이크타임 · ${todayOverride.earlyBreak.startTime}–${todayOverride.earlyBreak.endTime}` : "",
+    todayOverride?.earlyClose?.mode === "NOW" ? qrText(locale, "closeImmediately") : todayOverride?.earlyClose?.mode === "AT" ? qrText(locale, "closeAt", { time:todayOverride.earlyClose.closeTime }) : "",
+    todayOverride?.earlyBreak ? qrText(locale, "todayBreak", { start:todayOverride.earlyBreak.startTime, end:todayOverride.earlyBreak.endTime }) : "",
   ].filter(Boolean);
   const weekRows = useMemo(() => buildBusinessHoursWeek(settings.weekly, settings.specialHours, now, settings.closedDates, settings.holidayRules, settings.kasiHolidays, settings.todayOverride, getBusinessScheduleForDate), [settings.weekly, settings.specialHours, settings.closedDates, settings.holidayRules, settings.kasiHolidays, settings.todayOverride, now]);
   const upcomingExceptions = useMemo(() => buildUpcomingBusinessHourExceptions(settings.weekly, settings.specialHours, now, settings.closedDates, settings.holidayRules, settings.kasiHolidays, settings.todayOverride, getBusinessScheduleForDate), [settings.weekly, settings.specialHours, settings.closedDates, settings.holidayRules, settings.kasiHolidays, settings.todayOverride, now]);
   const hasFutureSpecial = settings.specialHours.some(item => item.date >= todayDate);
   const hasBox = Boolean(screenSettings) || menuOrderHeader || Boolean(settings.storeName.trim()) || settings.weekly.some(item => item.closed || item.openTime || item.closeTime) || hasFutureSpecial;
   const compactScreenHeader = tableOrderMode || Boolean(screenSettings);
+  const visibleNotices = displayableQrNotices(notices);
+  const businessStateKey = status.state === "OPEN" ? "openNow" : status.state === "BREAK" ? "breakNow" : status.state === "BEFORE" ? "beforeOpen" : status.state === "NO_HOURS" ? "hoursUnknown" : "closedNow";
+  const nextChangeDate = status.nextChangeAt ? new Date(status.nextChangeAt) : null;
+  const localizedBusinessStatus = locale === "ko" ? status.message : `${qrText(locale, businessStateKey)}${nextChangeDate && Number.isFinite(nextChangeDate.getTime()) ? ` · ${qrText(locale, "nextChange", { time:new Intl.DateTimeFormat(locale, { timeZone:QR_STORE_TIME_ZONE, month:"short", day:"numeric", hour:"2-digit", minute:"2-digit" }).format(nextChangeDate) })}` : ""}`;
   const showAssistantPreparingToast = () => {
     setShowAssistantToast(true);
     if (assistantToastTimer.current !== null) window.clearTimeout(assistantToastTimer.current);
@@ -503,27 +517,29 @@ export default function QrStoreTitle({ settings, screenSettings, previewMode = f
     }, 2200);
   };
 
-  const weekDateLabel = (date: string) => `${QR_WEEKDAY_LABELS[new Date(`${date}T00:00:00.000Z`).getUTCDay()]} ${date.slice(5, 7)}/${date.slice(8, 10)}`;
+  const weekDateLabel = (date: string) => `${locale === "ko" ? QR_WEEKDAY_LABELS[new Date(`${date}T00:00:00.000Z`).getUTCDay()] : new Intl.DateTimeFormat(locale, { weekday:"short", timeZone:"UTC" }).format(new Date(`${date}T00:00:00.000Z`))} ${date.slice(5, 7)}/${date.slice(8, 10)}`;
   const exceptionDateLabel = (date: string) => new Intl.DateTimeFormat("sv-SE", { timeZone: QR_STORE_TIME_ZONE, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(`${date}T12:00:00+09:00`));
 
   return <>
     <div className={orderHistoryHeader ? "contents" : "w-full"} data-qr-title-stack>
-      {settings.photos.length > 0 && !fixedHero && <QrTitleCarousel key={settings.photos.map(photo => photo.id).join("|")} photos={settings.photos} photoHeightPx={photoHeightPx} viewportHeightPx={photoViewportHeightPx} />}
+      {settings.photos.length > 0 && !fixedHero && <QrTitleCarousel key={settings.photos.map(photo => photo.id).join("|")} locale={locale} photos={settings.photos} photoHeightPx={photoHeightPx} viewportHeightPx={photoViewportHeightPx} />}
       {hasBox && <section className={`relative z-10 mx-auto w-[92%] max-w-2xl rounded-2xl bg-white text-center shadow-[0_4px_16px_rgba(0,0,0,0.12)] ${fixedHero && settings.photos.length || photoViewportHeightPx !== undefined ? "mt-0" : settings.photos.length ? "-mt-9" : "mt-4"}`} data-qr-menu-background-anchor="title" data-qr-title-snap-offset={snapEnabled ? titleSnapOffset : undefined} data-qr-title-snap-position={snapEnabled ? titleSnapPosition : undefined} onPointerCancel={snapEnabled ? event => finishTitleSnapDrag(event, true) : undefined} onPointerDown={snapEnabled ? startTitleSnapDrag : undefined} onPointerMove={snapEnabled ? moveTitleSnapDrag : undefined} onPointerUp={snapEnabled ? event => finishTitleSnapDrag(event) : undefined} style={snapEnabled ? { transform: `translateY(${titleSnapOffset}px)`, marginBottom: titleSnapOffset, transition: titleSnapDragging ? "none" : "transform 300ms cubic-bezier(0.22, 1, 0.36, 1), margin-bottom 300ms cubic-bezier(0.22, 1, 0.36, 1)", touchAction: "pan-y pinch-zoom" } : orderHistoryHeader ? { touchAction: "none" } : undefined}>
         <div className={`px-3 ${compactScreenHeader ? "py-0.5" : "py-1"}`}>
           {screenSettings
             ? <div className={`grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1 ${compactScreenHeader ? "py-0.5" : "py-1"}`}>
                 {screenSettings.leftMode === "SHARE_QR"
-                  ? <button aria-label="함께 주문 QR 공유" className="flex min-h-8 min-w-0 items-center justify-start gap-1 rounded-lg text-left text-[clamp(0.55rem,2.7vw,0.7rem)] font-semibold leading-tight text-[#1769D2] disabled:cursor-default" disabled={previewMode || !onShareTableQr} onClick={event => { event.stopPropagation(); onShareTableQr?.(); }} onPointerDown={event => { if (snapEnabled) event.stopPropagation(); }} type="button">
+                  ? <button aria-label={qrText(locale, "shareQr")} className="flex min-h-8 min-w-0 items-center justify-start gap-1 rounded-lg text-left text-[clamp(0.55rem,2.7vw,0.7rem)] font-semibold leading-tight text-[#1769D2] disabled:cursor-default" disabled={previewMode || !onShareTableQr} onClick={event => { event.stopPropagation(); onShareTableQr?.(); }} onPointerDown={event => { if (snapEnabled) event.stopPropagation(); }} type="button">
                       <svg aria-hidden="true" className="h-4 w-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.8" viewBox="0 0 24 24"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h3v3h-3zM19 14v2m2 2v3h-3m-4 0h2" /></svg>
-                      <span className="min-w-0 truncate">함께 주문 QR</span>
+                      <span className="min-w-0 break-words">{qrText(locale, "shareQr")}</span>
                     </button>
                   : screenSettings.leftMode === "TEXT"
                     ? <span className="min-w-0 truncate text-left text-[clamp(0.55rem,2.7vw,0.7rem)] font-medium leading-tight text-slate-900">{screenSettings.leftText}</span>
                     : <span aria-hidden="true" />}
-                <h2 className="min-h-8 min-w-0 break-words px-1 text-center text-[clamp(1.375rem,6vw,1.75rem)] font-extrabold leading-tight text-slate-900">{screenSettings.title}</h2>
-                {screenSettings.rightMode === "TABLE_NO"
-                  ? tableNo ? <span aria-label={`테이블 No.${tableNo}`} className="min-w-0 truncate text-right text-[clamp(0.55rem,2.7vw,0.7rem)] font-normal leading-tight text-[#1F2937]">No.{tableNo}</span> : <span aria-hidden="true" />
+                <h2 className="min-h-8 min-w-0 break-words px-1 text-center text-[clamp(1.375rem,6vw,1.75rem)] font-extrabold leading-tight text-slate-900">{tableOrderMode && screenSettings.title === "주문하기" ? qrText(locale, "order") : orderHistoryHeader && screenSettings.title === "주문내역" ? qrText(locale, "orderHistory") : screenSettings.title}</h2>
+                {tableOrderMode && tableNo
+                  ? <TableNumber locale={locale} tableNo={tableNo} />
+                  : screenSettings.rightMode === "TABLE_NO"
+                  ? tableNo ? <span aria-label={qrText(locale, "tableNumber", { number: tableNo })} className="min-w-0 truncate text-right text-[clamp(0.55rem,2.7vw,0.7rem)] font-normal leading-tight text-[#1F2937]">No.{tableNo}</span> : <span aria-hidden="true" />
                   : screenSettings.rightMode === "TEXT"
                     ? <span className="min-w-0 truncate text-right text-[clamp(0.55rem,2.7vw,0.7rem)] font-normal leading-tight text-[#1F2937]">{screenSettings.rightText}</span>
                     : <span aria-hidden="true" />}
@@ -533,14 +549,14 @@ export default function QrStoreTitle({ settings, screenSettings, previewMode = f
             : menuOrderHeader
             ? <div className={`grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1 ${tableOrderMode ? "py-0.5" : "py-1"}`}>
                 {tableOrderMode && tableNo
-                  ? <button aria-label="함께 주문 QR 공유" className="flex min-h-8 min-w-0 items-center justify-start gap-1 rounded-lg text-left text-[clamp(0.55rem,2.7vw,0.7rem)] font-semibold leading-tight text-[#1769D2]" onClick={event => { event.stopPropagation(); onShareTableQr?.(); }} onPointerDown={event => event.stopPropagation()} type="button">
+                  ? <button aria-label={qrText(locale, "shareQr")} className="flex min-h-8 min-w-0 items-center justify-start gap-1 rounded-lg text-left text-[clamp(0.55rem,2.7vw,0.7rem)] font-semibold leading-tight text-[#1769D2]" onClick={event => { event.stopPropagation(); onShareTableQr?.(); }} onPointerDown={event => event.stopPropagation()} type="button">
                       <svg aria-hidden="true" className="h-4 w-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.8" viewBox="0 0 24 24"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h3v3h-3zM19 14v2m2 2v3h-3m-4 0h2" /></svg>
-                      <span className="min-w-0 truncate">함께 주문 QR</span>
+                      <span className="min-w-0 break-words">{qrText(locale, "shareQr")}</span>
                     </button>
                   : <span className="min-w-0 truncate text-left text-[10px] font-medium leading-tight text-slate-900">탑동김치찌개</span>}
-                <h2 className="whitespace-nowrap px-1 text-center text-[clamp(1.375rem,6vw,1.75rem)] font-extrabold leading-tight text-slate-900">주문하기</h2>
+                <h2 className="min-w-0 break-words px-1 text-center text-[clamp(1.375rem,6vw,1.75rem)] font-extrabold leading-tight text-slate-900">{qrText(locale, "order")}</h2>
                 {tableOrderMode && tableNo
-                  ? <span aria-label={`테이블 No.${tableNo}`} className="min-w-0 truncate text-right text-[clamp(0.55rem,2.7vw,0.7rem)] font-normal leading-tight text-[#1F2937]">No.{tableNo}</span>
+                  ? <TableNumber locale={locale} tableNo={tableNo} />
                   : <span aria-hidden="true" />}
               </div>
             : <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-start">
@@ -552,7 +568,7 @@ export default function QrStoreTitle({ settings, screenSettings, previewMode = f
             {!screenSettings || screenSettings.footerMode === "BUSINESS_HOURS"
             ? <button aria-haspopup="dialog" className={`flex min-h-7 max-w-full items-center justify-center gap-1.5 text-xs font-medium ${status.state === "OPEN" ? "text-emerald-700" : status.state === "BREAK" ? "text-amber-700" : "text-slate-600"}`} onClick={openBusinessHours} type="button">
                 <svg aria-hidden="true" className="h-3.5 w-3.5 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.8" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg>
-                <span className="min-w-0 truncate text-[clamp(0.5625rem,2.8vw,0.75rem)]">{status.message}</span><svg aria-hidden="true" className="h-3.5 w-3.5 shrink-0" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6" /></svg>
+                <span className="min-w-0 break-words text-[clamp(0.5625rem,2.8vw,0.75rem)]">{localizedBusinessStatus}</span><svg aria-hidden="true" className="h-3.5 w-3.5 shrink-0" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6" /></svg>
               </button>
             : screenSettings.footerMode === "TEXT"
               ? <p className="max-w-full truncate text-[clamp(0.5625rem,2.8vw,0.75rem)] font-medium leading-tight text-slate-700">{screenSettings.footerText}</p>
@@ -560,42 +576,43 @@ export default function QrStoreTitle({ settings, screenSettings, previewMode = f
           </div>
         </div>
       </section>}
-      {!orderHistoryHeader && notices.length > 0 && <section aria-label="매장 안내" className="relative z-10 mx-auto w-full max-w-2xl bg-transparent py-1">
-        {notices.map(notice => <button className="flex min-h-10 w-full items-center justify-center px-3 py-1 text-center text-[17px] font-semibold text-slate-700" key={notice.id} onClick={() => openNotice(notice)} type="button">
-          <span className="inline-flex min-w-0 max-w-full items-center justify-center gap-1.5"><span className="break-words">{notice.title}</span><svg aria-hidden="true" className="h-4 w-4 shrink-0 text-slate-400" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6" /></svg></span>
+      {!orderHistoryHeader && visibleNotices.length > 0 && <section aria-label={qrText(locale, "storeNotice")} className="relative z-10 mx-auto w-full max-w-2xl bg-transparent py-1">
+        {visibleNotices.map(notice => <button className="flex w-full items-center justify-center px-3 py-1 text-center text-[17px] font-semibold text-slate-700" key={notice.id} onClick={() => openNotice(notice)} type="button">
+          <span className="inline-flex min-w-0 max-w-full items-center justify-center gap-1.5"><span className="whitespace-pre-line break-words">{notice.title}</span><svg aria-hidden="true" className="h-4 w-4 shrink-0 text-slate-400" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6" /></svg></span>
         </button>)}
       </section>}
-      {!orderHistoryHeader && <section aria-label="AI 메뉴도우미" className="relative z-10 mx-auto w-full max-w-2xl border-b border-slate-200 bg-transparent py-1">
+      {!orderHistoryHeader && <section aria-label={qrText(locale, "aiAssistant")} className="relative z-10 mx-auto w-full max-w-2xl border-b border-slate-200 bg-transparent py-1">
         <button className="flex min-h-10 w-full items-center justify-center px-3 py-1 text-center text-[17px] font-semibold text-slate-700" onClick={showAssistantPreparingToast} type="button">
           <span className="inline-flex min-w-0 max-w-full items-center justify-center gap-1.5">
             <svg aria-hidden="true" className="h-4 w-4 shrink-0 text-blue-600" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 24 24"><path d="M12 3v2m-7 4h14v9H5zM9 12h.01M15 12h.01M9 16h6M5 9 3.5 7.5M19 9l1.5-1.5" /></svg>
-            <span>AI 메뉴도우미</span>
+            <span>{qrText(locale, "aiAssistant")}</span>
             <svg aria-hidden="true" className="h-4 w-4 shrink-0 text-slate-400" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6" /></svg>
           </span>
         </button>
       </section>}
-      {!orderHistoryHeader && showAssistantToast && <div aria-live="polite" className="pointer-events-none fixed bottom-[calc(5.5rem+env(safe-area-inset-bottom))] left-1/2 z-[80] -translate-x-1/2 whitespace-nowrap rounded-full bg-slate-900 px-4 py-2 text-sm font-medium text-white shadow-lg">AI 메뉴도우미 준비 중입니다.</div>}
+      {!orderHistoryHeader && showAssistantToast && <div aria-live="polite" className="pointer-events-none fixed bottom-[calc(5.5rem+env(safe-area-inset-bottom))] left-1/2 z-[80] max-w-[90vw] -translate-x-1/2 rounded-full bg-slate-900 px-4 py-2 text-center text-sm font-medium text-white shadow-lg">{qrText(locale, "aiPreparing")}</div>}
     </div>
 
     {open && <div className="fixed inset-0 z-[70] flex items-end justify-center bg-slate-950/45 p-0 sm:items-center sm:p-4" onClick={closeBusinessHours}>
-      <section aria-label="영업시간 안내" aria-modal="true" className="flex max-h-[min(84dvh,720px)] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl bg-white pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-2xl sm:rounded-3xl" onClick={event => event.stopPropagation()} ref={hoursSheetRef} role="dialog" style={{ transform: `translateY(${hoursDragOffset}px)`, transition: hoursDragging ? "none" : QR_SHEET_TRANSITION }}>
+      <section aria-label={qrText(locale, "hours")} aria-modal="true" className="flex max-h-[min(84dvh,720px)] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl bg-white pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-2xl sm:rounded-3xl" onClick={event => event.stopPropagation()} ref={hoursSheetRef} role="dialog" style={{ transform: `translateY(${hoursDragOffset}px)`, transition: hoursDragging ? "none" : QR_SHEET_TRANSITION }}>
         <header className="flex min-h-16 shrink-0 items-center justify-between border-b border-slate-100 px-5" onPointerCancel={event => finishHoursDrag(event, true)} onPointerDown={startHoursDrag} onPointerMove={moveHoursDrag} onPointerUp={event => finishHoursDrag(event)} style={{ touchAction: "none" }}>
-          <h2 className="text-lg font-extrabold text-slate-900">영업시간 안내</h2>
-          <button aria-label="영업시간 안내 닫기" className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-slate-100 text-slate-700" onClick={closeBusinessHoursWithAnimation} type="button"><svg aria-hidden="true" className="h-5 w-5" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
+          <h2 className="text-lg font-extrabold text-slate-900">{qrText(locale, "hours")}</h2>
+          <button aria-label={qrText(locale, "close")} className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-slate-100 text-slate-700" onClick={closeBusinessHoursWithAnimation} type="button"><svg aria-hidden="true" className="h-5 w-5" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
         </header>
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4">
-          <div className="space-y-1.5 rounded-xl bg-slate-50 px-4 py-3"><p className="text-sm font-bold text-slate-900">{status.message}</p>{status.state === "OPEN" && <p className="text-xs text-slate-500">※ 재료 소진 시 조기 마감될 수 있습니다.</p>}
+          <div className="space-y-1.5 rounded-xl bg-slate-50 px-4 py-3"><p className="text-sm font-bold text-slate-900">{localizedBusinessStatus}</p>{status.state === "OPEN" && <p className="text-xs text-slate-500">{qrText(locale, "earlyClose")}</p>}
           </div>
           {todayOverrideNotes.length > 0 && <div className="space-y-1 rounded-lg bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900">{todayOverrideNotes.map(note => <p key={note}>{note}</p>)}</div>}
-          <div className="mb-2 mt-5"><h3 className="font-bold text-slate-900">기본 영업시간</h3><p className="mt-1 text-xs text-slate-500">라스트오더는 영업 종료 30분 전입니다.</p></div>
+          <div className="mb-2 mt-5"><h3 className="font-bold text-slate-900">{qrText(locale, "basicHours")}</h3><p className="mt-1 text-xs text-slate-500">{qrText(locale, "lastOrder")}</p></div>
           <ul className="divide-y divide-slate-100 rounded-xl border border-slate-100">
             {weekRows.map(row => <li aria-current={row.isToday ? "date" : undefined} className={`grid grid-cols-[minmax(0,1fr)_42%] items-start gap-3 px-4 py-3 text-sm ${row.isToday ? "bg-blue-50 font-semibold text-blue-900" : "text-slate-700"}`} key={row.date}>
-              <div className="min-w-0"><p className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5"><span>{weekDateLabel(row.date)}</span>{row.isToday && <span className="text-xs text-blue-700">· 오늘</span>}</p>{row.notes.length > 0 && <p className="mt-0.5 break-keep text-xs font-medium text-slate-500">{row.notes.join(" · ")}</p>}</div>
-              <div className="min-w-0 space-y-0.5 break-keep text-right">{scheduleLines(row.hours, row.closedLabel).map((line, index) => <p className={index === 1 ? "text-xs font-medium" : ""} key={`${index}-${line}`}>{line}</p>)}</div>
+              <div className="min-w-0"><p className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5"><span>{weekDateLabel(row.date)}</span>{row.isToday && <span className="text-xs text-blue-700">· {qrText(locale, "today")}</span>}</p>{row.notes.length > 0 && <p className="mt-0.5 break-keep text-xs font-medium text-slate-500">{row.notes.map((note, index) => row.noteKeys[index] ? qrText(locale, row.noteKeys[index]!) : note).join(" · ")}</p>}</div>
+              <div className="min-w-0 space-y-0.5 break-keep text-right">{scheduleLines(row.hours, row.closedLabel, locale, row.closedKind).map((line, index) => <p className={index === 1 ? "text-xs font-medium" : ""} key={`${index}-${line}`}>{line}</p>)}</div>
             </li>)}
+            <li className="grid grid-cols-[minmax(0,1fr)_42%] items-start gap-3 px-4 py-3 text-sm text-slate-700"><p>{qrText(locale, "holiday")}</p><div className="min-w-0 space-y-0.5 break-keep text-right">{scheduleLines(settings.holidayHours ?? settings.weekly[0] ?? EMPTY_BUSINESS_HOURS, null, locale, null).map((line, index) => <p className={index === 1 ? "text-xs font-medium" : ""} key={`${index}-${line}`}>{line}</p>)}</div></li>
           </ul>
-          {upcomingExceptions.length > 0 && <><h3 className="mb-2 mt-5 font-bold text-slate-900">날짜별 운영 예외</h3><ul className="divide-y divide-slate-100 rounded-xl border border-slate-100">
-            {upcomingExceptions.map(row => <li className="grid grid-cols-[minmax(0,1fr)_42%] items-start gap-3 px-4 py-3 text-sm text-slate-700" key={row.date}><div className="min-w-0"><p>{exceptionDateLabel(row.date)}</p>{row.notes.length > 0 && <p className="mt-0.5 break-keep text-xs font-medium text-slate-500">{row.notes.join(" · ")}</p>}</div><div className="min-w-0 space-y-0.5 break-keep text-right">{scheduleLines(row.hours, row.closedLabel).map((line, index) => <p className={index === 1 ? "text-xs font-medium" : ""} key={`${index}-${line}`}>{line}</p>)}</div></li>)}
+          {upcomingExceptions.length > 0 && <><h3 className="mb-2 mt-5 font-bold text-slate-900">{qrText(locale, "dateExceptions")}</h3><ul className="divide-y divide-slate-100 rounded-xl border border-slate-100">
+            {upcomingExceptions.map(row => <li className="grid grid-cols-[minmax(0,1fr)_42%] items-start gap-3 px-4 py-3 text-sm text-slate-700" key={row.date}><div className="min-w-0"><p>{exceptionDateLabel(row.date)}</p>{row.notes.length > 0 && <p className="mt-0.5 break-keep text-xs font-medium text-slate-500">{row.notes.map((note, index) => row.noteKeys[index] ? qrText(locale, row.noteKeys[index]!) : note).join(" · ")}</p>}</div><div className="min-w-0 space-y-0.5 break-keep text-right">{scheduleLines(row.hours, row.closedLabel, locale, row.closedKind).map((line, index) => <p className={index === 1 ? "text-xs font-medium" : ""} key={`${index}-${line}`}>{line}</p>)}</div></li>)}
           </ul></>}
         </div>
       </section>
@@ -604,11 +621,11 @@ export default function QrStoreTitle({ settings, screenSettings, previewMode = f
       <section aria-label={selectedNotice.title} aria-modal="true" className="flex max-h-[min(84dvh,720px)] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl bg-white pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-2xl sm:rounded-3xl" onClick={event => event.stopPropagation()} ref={noticeSheetRef} role="dialog" style={{ transform: `translateY(${noticeDragOffset}px)`, transition: noticeDragging ? "none" : QR_SHEET_TRANSITION }}>
         <header className="flex min-h-16 shrink-0 items-center justify-between border-b border-slate-100 px-5" onPointerCancel={event => finishNoticeDrag(event, true)} onPointerDown={startNoticeDrag} onPointerMove={moveNoticeDrag} onPointerUp={event => finishNoticeDrag(event)} style={{ touchAction: "none" }}>
           <div className="min-w-0 py-2"><h2 className="break-words text-lg font-extrabold text-slate-900">{selectedNotice.title}</h2>{settings.storeName.trim() && <p className="mt-1 text-sm text-slate-500">{settings.storeName.trim()}</p>}</div>
-          <button aria-label="안내문 닫기" className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-slate-100 text-slate-700" onClick={closeNoticeWithAnimation} type="button"><svg aria-hidden="true" className="h-5 w-5" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
+          <button aria-label={qrText(locale, "close")} className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-slate-100 text-slate-700" onClick={closeNoticeWithAnimation} type="button"><svg aria-hidden="true" className="h-5 w-5" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
         </header>
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4">
           <div className="space-y-4">{selectedNotice.blocks.map(block => block.type === "image"
-            ? <Image alt="안내문 이미지" className="block h-auto max-w-full rounded-xl" height={1200} key={block.id} loading="lazy" src={block.imageUrl} unoptimized width={1200} />
+            ? <Image alt={qrText(locale, "noticeImage")} className="block h-auto max-w-full rounded-xl" height={1200} key={block.id} loading="lazy" src={block.imageUrl} unoptimized width={1200} />
             : <p className={`${block.style === "heading" ? "text-[18px] font-bold" : "text-[17px] leading-6"} ${block.bold ? "font-bold" : ""} ${block.highlight ? "rounded bg-amber-100 px-1" : ""} ${block.style === "bullet" ? "before:mr-2 before:content-['•']" : ""} whitespace-pre-wrap break-words text-slate-700`} key={block.id}>{block.text}</p>)}</div>
         </div>
       </section>

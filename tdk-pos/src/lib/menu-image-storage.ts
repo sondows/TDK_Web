@@ -15,7 +15,7 @@ const isSafeFileName = (fileName: string) => /^(pos|qr|large|detail)-[0-9a-f-]+\
 
 export function menuImageFilePath(menuId: number, fileName: string) {
   if (!Number.isInteger(menuId) || menuId <= 0 || !isSafeFileName(fileName)) throw new Error("Invalid menu image path");
-  return path.join(storagePath(), String(menuId), fileName);
+  return path.join(/*turbopackIgnore: true*/ storagePath(), String(menuId), fileName);
 }
 
 function menuImageUrl(menuId: number, fileName: string) {
@@ -31,7 +31,7 @@ export async function generateMenuImages(menuId: number, source: Buffer) {
   if (!metadata.format || !["jpeg", "png", "webp"].includes(metadata.format) || !metadata.width || !metadata.height) throw new Error("JPG, PNG, WebP 이미지 파일만 사용할 수 있습니다.");
 
   const version = randomUUID();
-  const directory = path.join(storagePath(), String(menuId));
+  const directory = path.join(/*turbopackIgnore: true*/ storagePath(), String(menuId));
   const sizes: { imageType: MenuImageType; prefix: string; size: number; quality: number }[] = [
     { imageType: "POS", prefix: "pos", size: 200, quality: 84 },
     { imageType: "QR_THUMBNAIL", prefix: "qr", size: 600, quality: 88 },

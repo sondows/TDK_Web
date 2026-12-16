@@ -1,6 +1,7 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
 
 import { db } from "@/db";
+import { lockOrderVisits, OrderVisitScopeChanged } from "@/lib/order-visit-lock";
 import {
   diningTables,
   orderItemCancellations,
@@ -62,6 +63,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ ses
 
     const result = await db.transaction(async tx => {
       await ensureDailyOpeningCash(tx);
+      await lockOrderVisits(tx, { sessionIds: [sourceSessionId], tableIds: destinations });
       const [source] = await tx.select({
         sessionId: tableSessions.sessionId,
         tableId: tableSessions.tableId,
@@ -74,11 +76,6 @@ export async function POST(request: Request, { params }: { params: Promise<{ ses
       if (!source || source.tableId === null) throw new CopyValidationError("사용 중인 테이블을 선택해 주세요.");
       if (destinations.includes(source.tableId)) throw new CopyValidationError("원본 테이블은 복사 대상으로 선택할 수 없습니다.");
 
-      const [lockedSource] = await tx.select({ groupId: tableSessions.groupId, tableId: tableSessions.tableId, status: tableSessions.status })
-        .from(tableSessions).where(eq(tableSessions.sessionId, sourceSessionId)).for("update").limit(1);
-      if (!lockedSource || lockedSource.status !== "OPEN" || lockedSource.groupId !== source.groupId || lockedSource.tableId !== source.tableId) {
-        throw new CopyValidationError("일행 정보가 변경되었습니다. 다시 선택해 주세요.");
-      }
       const sourceMerges = await tx.select({ mergeId: tableSessionMerges.mergeId }).from(tableSessionMerges)
         .where(and(eq(tableSessionMerges.status, "ACTIVE"), sql`(${tableSessionMerges.sourceSessionId} = ${sourceSessionId} OR ${tableSessionMerges.destinationSessionId} = ${sourceSessionId})`));
       if (sourceMerges.length) throw new CopyValidationError("합석 중인 테이블은 합석 분리 후 주문을 복사해 주세요.");
@@ -86,7 +83,6 @@ export async function POST(request: Request, { params }: { params: Promise<{ ses
       const destinationRows = await tx.select({ tableId: diningTables.tableId, tableNo: diningTables.tableNo })
         .from(diningTables).where(and(inArray(diningTables.tableId, destinations), eq(diningTables.isActive, 1)));
       if (destinationRows.length !== destinations.length) throw new CopyValidationError("선택한 테이블을 찾을 수 없습니다.", 404);
-      await tx.execute(sql`SELECT table_id FROM dining_tables WHERE ${inArray(diningTables.tableId, destinations)} FOR UPDATE`);
 
       const openDestinationSessions = await tx.select({ sessionId: tableSessions.sessionId, tableId: tableSessions.tableId })
         .from(tableSessions).where(and(inArray(tableSessions.tableId, destinations), eq(tableSessions.status, "OPEN")));
@@ -111,7 +107,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ ses
 
       const sourceOptions = await tx.select({
         orderItemId: orderItemOptions.orderItemId, modifierOptionId: orderItemOptions.modifierOptionId,
-        optionName: orderItemOptions.optionName, qty: orderItemOptions.qty, unitPrice: orderItemOptions.unitPrice, totalAmount: orderItemOptions.totalAmount,
+        optionName: orderItemOptions.optionName, optionSnapshotJson: orderItemOptions.optionSnapshotJson, qty: orderItemOptions.qty, unitPrice: orderItemOptions.unitPrice, totalAmount: orderItemOptions.totalAmount,
       }).from(orderItemOptions).where(inArray(orderItemOptions.orderItemId, effectiveItems.map(item => item.orderItemId)));
       const optionsByItem = new Map<number, typeof sourceOptions>();
       sourceOptions.forEach(option => optionsByItem.set(option.orderItemId, [...(optionsByItem.get(option.orderItemId) ?? []), option]));
@@ -188,6 +184,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ ses
             orderItemId: destinationItemId,
             modifierOptionId: option.modifierOptionId,
             optionName: option.optionName,
+            optionSnapshotJson: option.optionSnapshotJson,
             qty: option.qty,
             unitPrice: option.unitPrice,
             totalAmount: option.totalAmount,
@@ -201,6 +198,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ ses
 
     return Response.json({ success: true, ...result });
   } catch (error) {
+    if (error instanceof OrderVisitScopeChanged) return Response.json({ success: false, message: error.message }, { status: 409 });
     if (error instanceof DailyOpeningRequiredError) return Response.json({ success: false, openingRequired: true, message: error.message }, { status: 428 });
     if (error instanceof CopyValidationError) return Response.json({ success: false, message: error.message }, { status: error.status });
     const failure = error as { code?: string; cause?: { code?: string } };

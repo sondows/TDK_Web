@@ -1,6 +1,20 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { resolveHosPeopleCount } from "./hos-people-count.ts";
+import { formatHosPeopleCount, resolveHosPeopleCount } from "./hos-people-count.ts";
+
+test("formats adult and child counts without zero entries", () => {
+  assert.equal(formatHosPeopleCount({ personCount: 2, babyCount: 0 }), "성인2");
+  assert.equal(formatHosPeopleCount({ personCount: 2, babyCount: 1 }), "성인2.아동1");
+  assert.equal(formatHosPeopleCount({ personCount: 0, babyCount: 2 }), "아동2");
+  assert.equal(formatHosPeopleCount({ personCount: 4, babyCount: 2 }), "성인4.아동2");
+});
+
+test("hides zero or unentered HOS people counts without converting null to zero", () => {
+  assert.equal(formatHosPeopleCount({ personCount: 0, babyCount: 0 }), null);
+  assert.equal(formatHosPeopleCount({ personCount: null, babyCount: null }), null);
+  assert.equal(formatHosPeopleCount({ personCount: null, babyCount: 2 }), "아동2");
+  assert.equal(formatHosPeopleCount(null), null);
+});
 
 test("stored nonzero POS people counts take precedence over stew-order defaults", () => {
   assert.deepEqual(resolveHosPeopleCount({ personCount: 2, babyCount: 1, stewOrderCount: 4 }), { personCount: 2, babyCount: 1 });

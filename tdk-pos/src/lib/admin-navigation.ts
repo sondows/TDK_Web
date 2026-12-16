@@ -18,19 +18,22 @@ export const adminNavigation: NavigationItem[] = [
     ],
   },
   { label: "고객 관리", href: "/tdkadm/customers" },
+  { label: "매장웹툰 관리", href: "/tdkadm/webtoons" },
   {
     id: "menus",
     label: "메뉴",
     href: "/tdkadm/menus",
     children: [
-      { label: "메뉴관리", href: "/tdkadm/menus" },
+      { label: "메뉴 관리", href: "/tdkadm/menus" },
+      { label: "메뉴설명", href: "/tdkadm/information/menu" },
       { label: "행사 관리", href: "/tdkadm/menus/promotions" },
       { label: "메뉴분류", href: "/tdkadm/menus/categories" },
+      { label: "옵션 관리", href: "/tdkadm/menus/options" },
       { label: "메뉴이미지", href: "/tdkadm/menus/images" },
-      { label: "메뉴설명", href: "/tdkadm/menus/descriptions" },
       { label: "추가메뉴등록", href: "/tdkadm/menus/addons" },
     ],
   },
+  { label:"AI 안내 정보", href:"/tdkadm/store-guide" },
   {
     id: "qr-settings",
     label: "QR",
@@ -96,6 +99,8 @@ export const adminNavigation: NavigationItem[] = [
     children: [
       { label: "직원관리", href: "/tdkadm/security/staff" },
       { label: "API 관리", href: "/tdkadm/security/api" },
+      { label: "AI 기본 설정", href: "/tdkadm/ai/settings" },
+      { label: "AI 모델 관리", href: "/tdkadm/ai/models" },
       { label: "신뢰 토큰 관리", href: "/tdkadm/security/devices" },
       { label: "최고관리자 관리", href: "/tdkadm/security/owners" },
     ],
@@ -125,11 +130,13 @@ export function getAdminNavigationItems({
   canAccessSecurity = false,
   canManageHosLayout = false,
   canManageMenu = false,
+  canManageWebtoon = false,
 }: {
   menuOnly?: boolean;
   canAccessSecurity?: boolean;
   canManageHosLayout?: boolean;
   canManageMenu?: boolean;
+  canManageWebtoon?: boolean;
 }): NavigationItem[] {
   if (menuOnly) {
     const menuGroup = adminNavigation.find(item => isNavigationGroup(item) && item.id === "menus");
@@ -138,10 +145,11 @@ export function getAdminNavigationItems({
   return adminNavigation.filter(item =>
     (canAccessSecurity || !isNavigationGroup(item) || item.id !== "security") &&
     (canManageHosLayout || !isNavigationGroup(item) || item.id !== "hos-settings") &&
-    (canManageMenu || !isNavigationGroup(item) || item.id !== "menus") &&
     (canManageMenu || !isNavigationGroup(item) || item.id !== "qr-settings") &&
+    (canManageWebtoon || item.href !== "/tdkadm/webtoons") &&
     (canManageMenu || isNavigationGroup(item) || item.href !== "/tdkadm/business-hours"))
     .map(item => {
+      if (!canManageMenu && isNavigationGroup(item) && item.id === "menus") return { ...item, href:"/tdkadm/information/menu", children:item.children.filter(child=>child.href==="/tdkadm/information/menu") };
       // Fan management and HOS layout both use the OWNER role.
       if (canManageHosLayout || !isNavigationGroup(item) || item.id !== "qr-settings") return item;
       return { ...item, children: item.children.filter(child => child !== fanManagementLink) };

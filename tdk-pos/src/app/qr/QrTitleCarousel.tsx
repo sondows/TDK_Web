@@ -5,10 +5,12 @@ import Image from "next/image";
 import { getQrHeroTouchIntent } from "@/lib/qr-hero-touch-intent";
 import { QR_TITLE_AUTOPLAY_MS } from "@/lib/qr-title-model";
 import type { QrTitleSlide } from "@/lib/qr-title-model";
+import type { QrLocale } from "@/lib/qr-customer-language";
+import { qrText } from "@/lib/qr-copy";
 
 export type { QrTitleSlide } from "@/lib/qr-title-model";
 
-export default function QrTitleCarousel({ photos, photoHeightPx, viewportHeightPx, fixedHero = false, onExitRequest, exitDisabled = false, onTap }: { photos: QrTitleSlide[]; photoHeightPx?: number; viewportHeightPx?: number; fixedHero?: boolean; onExitRequest?: () => void; exitDisabled?: boolean; onTap?: () => void }) {
+export default function QrTitleCarousel({ photos, photoHeightPx, viewportHeightPx, fixedHero = false, onExitRequest, exitDisabled = false, onTap, locale = "ko" }: { photos: QrTitleSlide[]; photoHeightPx?: number; viewportHeightPx?: number; fixedHero?: boolean; onExitRequest?: () => void; exitDisabled?: boolean; onTap?: () => void; locale?: QrLocale }) {
   const [trackIndex, setTrackIndex] = useState(photos.length > 1 ? 1 : 0);
   const [visible, setVisible] = useState(false);
   const [reduceMotion, setReduceMotion] = useState(false);
@@ -81,7 +83,7 @@ export default function QrTitleCarousel({ photos, photoHeightPx, viewportHeightP
     }
   };
 
-  return <section aria-label="매장 사진" className={`${fixedHero ? "fixed inset-x-0 top-0 z-0 w-full aspect-[4/3]" : "relative w-full aspect-[4/3]"} touch-pan-y overflow-hidden bg-slate-100`} data-qr-fixed-hero={fixedHero ? "true" : undefined} data-qr-title-carousel onTouchCancel={() => { start.current = null; }} onTouchEnd={onTouchEnd} onTouchStart={onTouchStart} ref={root} style={viewportHeightPx !== undefined ? { height: viewportHeightPx } : photoHeightPx !== undefined ? { height: photoHeightPx } : undefined}>
+  return <section aria-label={qrText(locale, "storePhotos")} className={`${fixedHero ? "fixed inset-x-0 top-0 z-0 w-full aspect-[4/3]" : "relative w-full aspect-[4/3]"} touch-pan-y overflow-hidden bg-slate-100`} data-qr-fixed-hero={fixedHero ? "true" : undefined} data-qr-title-carousel onTouchCancel={() => { start.current = null; }} onTouchEnd={onTouchEnd} onTouchStart={onTouchStart} ref={root} style={viewportHeightPx !== undefined ? { height: viewportHeightPx } : photoHeightPx !== undefined ? { height: photoHeightPx } : undefined}>
     <div className="relative w-full overflow-hidden" style={photoHeightPx === undefined ? { height: "100%" } : { height: photoHeightPx }}>
       <div className={`flex h-full w-full ${transitioning && !reduceMotion ? "transition-transform duration-500 ease-out" : ""}`} onTransitionEnd={onTransitionEnd} style={{ transform: `translateX(-${trackIndex * 100}%)` }}>
         {slides.map((photo, slideIndex) => <div aria-hidden={slideIndex !== trackIndex} className="relative h-full w-full shrink-0" key={`${photo.id}-${slideIndex}`}>
@@ -89,9 +91,9 @@ export default function QrTitleCarousel({ photos, photoHeightPx, viewportHeightP
         </div>)}
       </div>
     </div>
-    {fixedHero && onExitRequest && <button aria-label="종료" className="absolute right-2 top-2 z-10 grid size-11 place-items-center rounded-full text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white disabled:cursor-wait disabled:opacity-70" data-qr-hero-exit disabled={exitDisabled} onClick={event => { event.stopPropagation(); onExitRequest(); }} onTouchStart={event => event.stopPropagation()} type="button">
+    {fixedHero && onExitRequest && <button aria-label={qrText(locale, "exit")} className="absolute right-2 top-2 z-10 grid size-11 place-items-center rounded-full text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white disabled:cursor-wait disabled:opacity-70" data-qr-hero-exit disabled={exitDisabled} onClick={event => { event.stopPropagation(); onExitRequest(); }} onTouchStart={event => event.stopPropagation()} type="button">
       <span aria-hidden="true" className="grid size-9 place-items-center rounded-full bg-slate-950/65 text-[28px] font-light leading-none shadow-sm">×</span>
     </button>}
-    {count > 1 && <div aria-label="사진 선택" className="absolute inset-x-0 bottom-3 flex justify-center gap-2">{photos.map((photo, dotIndex) => <button aria-current={activeIndex === dotIndex ? "true" : undefined} aria-label={`${dotIndex + 1}번째 사진`} className={`h-2.5 rounded-full shadow-sm ${activeIndex === dotIndex ? "w-5 bg-white" : "w-2.5 bg-white/60"}`} key={photo.id} onClick={() => { setTransitioning(!reduceMotion); setTrackIndex(dotIndex + 1); }} type="button" />)}</div>}
+    {count > 1 && <div aria-label={qrText(locale, "choosePhoto")} className="absolute inset-x-0 bottom-3 flex justify-center gap-2">{photos.map((photo, dotIndex) => <button aria-current={activeIndex === dotIndex ? "true" : undefined} aria-label={qrText(locale, "photoNumber", { number:dotIndex + 1 })} className={`h-2.5 rounded-full shadow-sm ${activeIndex === dotIndex ? "w-5 bg-white" : "w-2.5 bg-white/60"}`} key={photo.id} onClick={() => { setTransitioning(!reduceMotion); setTrackIndex(dotIndex + 1); }} type="button" />)}</div>}
   </section>;
 }

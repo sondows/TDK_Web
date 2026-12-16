@@ -4,11 +4,11 @@ import test from "node:test";
 
 const source = readFileSync(new URL("./QrFanControl.tsx", import.meta.url), "utf8");
 
-test("bottom fan action shows only a confirmed or optimistic ON/OFF state", () => {
+test("bottom fan action labels the control and colors only confirmed ON", () => {
   assert.match(source, /const displayedState = optimisticState \?\? confirmedState/);
-  assert.match(source, /const statusLabel = displayedState === "on" \? "ON" : displayedState === "off" \? "OFF" : ""/);
+  assert.match(source, /confirmedState === "on" \? "text-blue-700" : "text-slate-600"/);
   assert.match(source, /<svg aria-hidden="true" className="size-6"/);
-  assert.doesNotMatch(source, /<span className="text-\[11px\] leading-tight">선풍기<\/span>/);
+  assert.match(source, /qrText\(locale, "fan"\)/);
 });
 
 test("dialog slider reacts optimistically and stays enabled while requests are serialized", () => {

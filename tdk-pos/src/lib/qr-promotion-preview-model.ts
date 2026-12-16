@@ -2,6 +2,13 @@ export type QrPromotionDiscount = { promotionId: number; menuId: number; name: s
 export type QrApprovalPromotionPreviewLine = Omit<QrPromotionDiscount, "amount"> & { additionalDiscount: number };
 export type QrApprovalPromotionSale = { menuId: number; quantity: number; unitPrice: number };
 
+export function canRequestQrPromotionPreview(mode: "entrance" | "table", tableId: number | null, visitKey: string | null,
+  sessionState: "checking" | "valid" | "invalid", cartLength: number, authBlocked = false) {
+  if (cartLength <= 0) return false;
+  if (mode === "entrance") return true;
+  return !authBlocked && sessionState === "valid" && Number.isSafeInteger(tableId) && Number(tableId) > 0 && Boolean(visitKey && visitKey !== "conflict");
+}
+
 export async function previewIncrementalQrApprovalPromotions(
   preview: (sales: QrApprovalPromotionSale[]) => Promise<readonly QrApprovalPromotionPreviewLine[]>,
   priorSales: readonly QrApprovalPromotionSale[], currentSales: readonly QrApprovalPromotionSale[],

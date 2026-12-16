@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import type { PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import { pool } from "@/db";
 import { isQrMenuAddonGroupName } from "@/lib/qr-menu-addon-model";
+import { parseStoredOrderOptionSnapshot } from "@/lib/order-option-snapshot";
 import { attachKdsOrderBundleAddons, buildKdsCookingWindowKeys, buildKdsOrderBundleKeys, groupKdsPotDisplayRows, sameKdsSession } from "@/lib/kds-party-grouping";
 import {
   buildKdsTaskDrafts, findKdsRecentMenuGroup, isKdsMenuEligible, kdsCookOptionSignature, needsNewCookingGroup, remainingKdsQuantity, transitionKdsState, transitionKdsLinkedAddonState,
@@ -37,7 +38,7 @@ type ItemRow = RowDataPacket & {
   kdsGroupKey: string | null; kdsPostCookTimer: number;
 };
 type CancelRow = RowDataPacket & { itemId: number; cancelledQty: number };
-type OptionRow = RowDataPacket & { itemId: number; optionName: string; qty: number; groupName?: string | null };
+type OptionRow = RowDataPacket & { itemId: number; optionName: string; qty: number; groupName?: string | null; optionSnapshotJson?: string | null };
 type GroupRow = RowDataPacket & { groupId: number; startedAtMs: number };
 type MenuGroupCandidateRow = GroupRow & { lastStartAtMs: number; previousState: string | null };
 
@@ -420,7 +421,7 @@ export async function listKdsTasks(bundleWindowMs = 0): Promise<KdsViewTask[]> {
       WHERE oi.order_item_id IN (?)`, [ids]).then(([rows]) => rows),
     pool.query<CancelRow[]>(`SELECT order_item_id AS itemId,SUM(cancelled_qty) AS cancelledQty
       FROM order_item_cancellations WHERE order_item_id IN (?) GROUP BY order_item_id`, [ids]).then(([rows]) => rows),
-    pool.query<OptionRow[]>(`SELECT oio.order_item_id AS itemId,oio.option_name AS optionName,oio.qty,mg.pos_name AS groupName
+    pool.query<OptionRow[]>(`SELECT oio.order_item_id AS itemId,oio.option_name AS optionName,oio.qty,mg.pos_name AS groupName,oio.option_snapshot_json AS optionSnapshotJson
       FROM order_item_options oio LEFT JOIN modifier_options mo ON mo.modifier_option_id=oio.modifier_option_id
       LEFT JOIN modifier_groups mg ON mg.modifier_group_id=mo.modifier_group_id
       WHERE oio.order_item_id IN (?) ORDER BY oio.order_item_id,oio.modifier_option_id`, [ids]).then(([rows]) => rows),
@@ -464,10 +465,12 @@ export async function listKdsTasks(bundleWindowMs = 0): Promise<KdsViewTask[]> {
         kdsKind: item.kdsKind, kdsGroupKey: item.kdsGroupKey,
         // Older tasks have no member snapshot, so keep their persisted task-level setting.
         completionTimer: member.completionTimer ?? Boolean(task.completionTimer), note: item.note,
-        options: (optionsById.get(member.itemId) ?? []).map(option => ({
-          name: option.optionName, qty: isQrMenuAddonGroupName(option.groupName ?? "")
-            ? Number(option.qty) : Math.round(Number(option.qty) * qty / Math.max(1, originalQty)),
-        })).filter(option => option.qty > 0) }];
+        options: (optionsById.get(member.itemId) ?? []).map(option => {
+          const saved = parseStoredOrderOptionSnapshot(option.optionSnapshotJson ?? null);
+          return { name: saved?.kitchenDescription ? `${option.optionName} (${saved.kitchenDescription})` : option.optionName,
+            qty: (saved ? saved.source === "MENU_ADDON" : isQrMenuAddonGroupName(option.groupName ?? ""))
+              ? Number(option.qty) : Math.round(Number(option.qty) * qty / Math.max(1, originalQty)) };
+        }).filter(option => option.qty > 0) }];
     });
     if (!members.some(member => member.kind !== "COMPONENT" && eligibleMember(member))) continue;
     const cancelled = !members.some(member => member.kind !== "COMPONENT" && eligibleMember(member) && (parentQty.get(member.itemId) ?? 0) > 0);

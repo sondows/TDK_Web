@@ -6,8 +6,8 @@ import { systemSettings } from "@/db/schema";
 import { QR_TITLE_SETTING_PREFIX, QR_TITLE_SUBTITLE_SETTING_KEY, defaultQrTitleScreenSettings, orderedQrTitlePhotos, parseQrTitlePhoto, qrTitlePhotoSettingKey, qrTitleScreenPhotosConfiguredKey, qrTitleScreenSettingKey, type QrTitlePhoto, type QrTitleScreenId, type QrTitleScreenSettingField, type QrTitleScreenSettings } from "@/lib/qr-title-model";
 import {
   businessHoursSettingKey, parseBusinessDateClosure, parseBusinessHolidayRule, parseBusinessHours, parseBusinessHoursMode,
-  getBusinessOperatingDate, parseTodayBusinessOverride, QR_BUSINESS_CLOSURE_PREFIX, QR_BUSINESS_HOLIDAY_PREFIX,
-  QR_BUSINESS_MODE_KEY, QR_BUSINESS_SPECIAL_PREFIX, QR_BUSINESS_TODAY_OVERRIDE_KEY, EMPTY_BUSINESS_HOURS,
+  effectiveHolidayRules, getBusinessOperatingDate, parseTodayBusinessOverride, QR_BUSINESS_CLOSURE_PREFIX, QR_BUSINESS_HOLIDAY_PREFIX,
+  QR_BUSINESS_MODE_KEY, QR_BUSINESS_PUBLIC_HOLIDAY_KEY, QR_BUSINESS_SPECIAL_PREFIX, QR_BUSINESS_TODAY_OVERRIDE_KEY,
   type BusinessDateClosure, type BusinessHolidayRule, type BusinessHoursMode, type SpecialBusinessHours,
 } from "@/lib/qr-business-hours";
 import { getStoreInfo } from "@/lib/store-info";
@@ -100,7 +100,7 @@ export async function listActiveQrTitleSlides() {
 export async function getQrBusinessHoursSchedule(now = new Date()) {
   const dayKeys = Array.from({ length: 7 }, (_, day) => businessHoursSettingKey(day));
   const rows = await db.select({ settingKey: systemSettings.settingKey, settingValue: systemSettings.settingValue }).from(systemSettings)
-    .where(or(inArray(systemSettings.settingKey, dayKeys), eq(systemSettings.settingKey, QR_BUSINESS_MODE_KEY), eq(systemSettings.settingKey, QR_BUSINESS_TODAY_OVERRIDE_KEY),
+    .where(or(inArray(systemSettings.settingKey, dayKeys), eq(systemSettings.settingKey, QR_BUSINESS_MODE_KEY), eq(systemSettings.settingKey, QR_BUSINESS_PUBLIC_HOLIDAY_KEY), eq(systemSettings.settingKey, QR_BUSINESS_TODAY_OVERRIDE_KEY),
       sql`LEFT(${systemSettings.settingKey}, ${QR_BUSINESS_SPECIAL_PREFIX.length}) = ${QR_BUSINESS_SPECIAL_PREFIX}`,
       sql`LEFT(${systemSettings.settingKey}, ${QR_BUSINESS_CLOSURE_PREFIX.length}) = ${QR_BUSINESS_CLOSURE_PREFIX}`,
       sql`LEFT(${systemSettings.settingKey}, ${QR_BUSINESS_HOLIDAY_PREFIX.length}) = ${QR_BUSINESS_HOLIDAY_PREFIX}`));
@@ -122,25 +122,22 @@ export async function getQrBusinessHoursSchedule(now = new Date()) {
     return value ? [value] : [];
   }).sort((a, b) => a.startDate.localeCompare(b.startDate));
   const businessHoursMode: BusinessHoursMode = parseBusinessHoursMode(byKey.get(QR_BUSINESS_MODE_KEY));
+  const holidayHours = byKey.has(QR_BUSINESS_PUBLIC_HOLIDAY_KEY) ? parseBusinessHours(byKey.get(QR_BUSINESS_PUBLIC_HOLIDAY_KEY)) : { ...weekly[0] };
+  const kasiHolidays = await listKasiHolidays();
+  const effectiveRules = effectiveHolidayRules(kasiHolidays, holidayRules, holidayHours);
   const savedOverride = parseTodayBusinessOverride(byKey.get(QR_BUSINESS_TODAY_OVERRIDE_KEY));
-  const operatingDate = getBusinessOperatingDate(weekly, specialHours, now, closedDates, holidayRules);
+  const operatingDate = getBusinessOperatingDate(weekly, specialHours, now, closedDates, effectiveRules);
   const todayOverride = savedOverride?.businessDate === operatingDate ? savedOverride : null;
-  return { weekly, specialHours, businessHoursMode, closedDates, holidayRules, todayOverride };
+  return { weekly, holidayHours, specialHours, businessHoursMode, closedDates, holidayRules, effectiveHolidayRules: effectiveRules, kasiHolidays, todayOverride };
 }
 
 export async function getQrBusinessHoursSettings(now = new Date()) {
-  const [schedule, kasiHolidays] = await Promise.all([getQrBusinessHoursSchedule(now), listKasiHolidays()]);
-  return { ...schedule, kasiHolidays };
+  return getQrBusinessHoursSchedule(now);
 }
 
 export async function getQrPublicTitleData(now = new Date()) {
   const [photos, storeInfo, schedule, subtitle] = await Promise.all([listActiveQrTitleSlides(), getStoreInfo(), getQrBusinessHoursSettings(now), getQrTitleSubtitle()]);
-  const effectiveHolidayRules = [...schedule.holidayRules];
-  for (const holiday of schedule.kasiHolidays) {
-    if (effectiveHolidayRules.some(item => holiday.date >= item.startDate && holiday.date <= item.endDate)) continue;
-    effectiveHolidayRules.push({ id: `kasi-${holiday.date}`, startDate: holiday.date, endDate: holiday.date, mode: "REGULAR", hours: { ...EMPTY_BUSINESS_HOURS } });
-  }
-  return { photos, storeName: storeInfo.storeName, subtitle, ...schedule, holidayRules: effectiveHolidayRules.sort((a, b) => a.startDate.localeCompare(b.startDate)), serverNow: now.toISOString() };
+  return { photos, storeName: storeInfo.storeName, subtitle, ...schedule, holidayRules: schedule.effectiveHolidayRules, serverNow: now.toISOString() };
 }
 
 export async function getQrScreenTitleData(screenId: QrTitleScreenId, now = new Date()) {

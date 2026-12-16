@@ -4,6 +4,7 @@ import { discountRules, orderItemCancellations, orderItems, orders, staff, table
 import { getCurrentStaff } from "@/lib/auth";
 import { presetSnapshotLabel } from "@/lib/discount-label";
 import { getPosLoginMode } from "@/lib/pos-login-mode";
+import { lockOrderVisits, OrderVisitScopeChanged } from "@/lib/order-visit-lock";
 
 type DiscountType = "AMOUNT" | "PERCENT";
 type RequestedDiscount = { type?: unknown; amount?: unknown; rate?: unknown; presetId?: unknown };
@@ -22,15 +23,17 @@ export async function DELETE(_request: Request, { params }: { params: Promise<{ 
   if (!Number.isInteger(sessionId) || sessionId <= 0) return Response.json({ success: false, message: "세션이 올바르지 않습니다." }, { status: 400 });
   try {
     const sessionIds = await db.transaction(async tx => {
+      await lockOrderVisits(tx, { sessionIds: [sessionId] });
       const [target] = await tx.select({ sessionId: tableSessions.sessionId }).from(tableSessions).where(and(eq(tableSessions.sessionId, sessionId), eq(tableSessions.status, "OPEN"))).limit(1);
       if (!target) throw new DiscountError("사용 중인 테이블을 찾을 수 없습니다.", 404);
       const merges = await tx.select({ sourceSessionId: tableSessionMerges.sourceSessionId }).from(tableSessionMerges).where(and(eq(tableSessionMerges.destinationSessionId, sessionId), eq(tableSessionMerges.status, "ACTIVE")));
       const physicalSessionIds = [...new Set([sessionId, ...merges.map(merge => merge.sourceSessionId)])];
       await tx.delete(tableSessionDiscounts).where(inArray(tableSessionDiscounts.sessionId, physicalSessionIds));
       return physicalSessionIds;
-    });
+    }, { isolationLevel: "read committed" });
     return Response.json({ success: true, sessionIds });
   } catch (error) {
+    if (error instanceof OrderVisitScopeChanged) return Response.json({ success: false, message: error.message }, { status: 409 });
     if (error instanceof DiscountError) return Response.json({ success: false, message: error.message }, { status: error.status });
     return Response.json({ success: false, message: "할인 초기화에 실패했습니다." }, { status: 500 });
   }
@@ -46,6 +49,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ ses
   const requestedDiscounts = body.discounts;
   try {
     const inserted = await db.transaction(async tx => {
+      await lockOrderVisits(tx, { sessionIds: [sessionId] });
       const [target] = await tx.select({ sessionId: tableSessions.sessionId }).from(tableSessions).where(and(eq(tableSessions.sessionId, sessionId), eq(tableSessions.status, "OPEN"))).limit(1);
       if (!target) throw new DiscountError("사용 중인 테이블을 찾을 수 없습니다.", 404);
       const merges = await tx.select({ sourceSessionId: tableSessionMerges.sourceSessionId }).from(tableSessionMerges).where(and(eq(tableSessionMerges.destinationSessionId, sessionId), eq(tableSessionMerges.status, "ACTIVE")));
@@ -88,9 +92,10 @@ export async function POST(request: Request, { params }: { params: Promise<{ ses
       let appliedByStaffId = auth.currentStaff?.staffId ?? null;
       if (!appliedByStaffId && auth.sharedMode) { const [sharedStaff] = await tx.select({ staffId: staff.staffId }).from(staff).where(and(eq(staff.staffCode, "000"), eq(staff.isActive, 1))).limit(1); appliedByStaffId = sharedStaff?.staffId ?? null; }
       await tx.insert(tableSessionDiscounts).values(prepared.map(discount => ({ sessionId, ...discount, appliedByStaffId }))); return prepared;
-    });
+    }, { isolationLevel: "read committed" });
     return Response.json({ success: true, discounts: inserted });
   } catch (error) {
+    if (error instanceof OrderVisitScopeChanged) return Response.json({ success: false, message: error.message }, { status: 409 });
     if (error instanceof DiscountError) return Response.json({ success: false, message: error.message }, { status: error.status });
     return Response.json({ success: false, message: "할인을 적용하지 못했습니다." }, { status: 500 });
   }

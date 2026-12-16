@@ -12,6 +12,7 @@ import { qrOrderAuthCartFingerprint } from "@/lib/qr-order-auth-attempt-policy";
 import { createQrTableOrderClaim, getCurrentQrTableOrderClaim } from "@/lib/qr-table-order-claims";
 import { enrichQrCatalog, qrWaitCartTotal, validateQrWaitCart } from "@/lib/qr-wait-order-data";
 import { loadQrMenuCatalog } from "@/lib/qr-menu-catalog";
+import { captureQrOrderOptions, QrOptionChanged } from "@/lib/qr-order-option-capture";
 import { isQrCookingProgressMenu } from "@/lib/qr-cooking-progress";
 import { isQrMenuAddonGroupName } from "@/lib/qr-menu-addon-model";
 import { buildQrConfirmedOrderSummary } from "@/lib/qr-confirmed-order-summary";
@@ -44,7 +45,7 @@ export async function POST(request: Request) {
       return Response.json({ success: false, message: "주문 요청 정보가 유효하지 않습니다." }, { status: 400 });
     const catalog = enrichQrCatalog(await loadQrMenuCatalog());
     const lines = validateQrWaitCart(body.cart, catalog);
-    if (!lines?.length) return Response.json({ success: false, message: "메뉴 또는 옵션이 변경되었습니다. 장바구니를 확인해 주세요." }, { status: 409 });
+    if (!lines?.length) return Response.json({ success: false, code: "OPTION_CHANGED", message: "메뉴 또는 옵션이 변경되었습니다. 장바구니를 확인해 주세요." }, { status: 409 });
     const total = qrWaitCartTotal(lines);
     if (!Number.isSafeInteger(Math.round(total * 100)) || total < 0) return Response.json({ success: false }, { status: 400 });
     if (previewOnly) {
@@ -119,12 +120,13 @@ export async function POST(request: Request) {
             : !openSessions.some(row => Number(row.sessionId) === Number(attempt.tableSessionIdAtAuth))))
           return { kind: "AUTH_REQUIRED" as const };
       }
+      const capturedOptions = await captureQrOrderOptions(tx, lines, catalog);
       const [created] = await tx.insert(qrOrders).values({ qrSessionId: customer.qrSessionId, clientRequestId: requestId,
         visitorAdultCount: visitors?.visitorAdultCount ?? null, visitorChildCount: visitors?.visitorChildCount ?? null,
         status: "PENDING", subtotalAmount: total.toFixed(2), discountAmount: "0.00", totalAmount: total.toFixed(2) });
       const qrOrderId = Number(created.insertId);
       for (const entry of lines) {
-        const [item] = await tx.insert(qrOrderItems).values({ qrOrderId, menuId: entry.line.menuId, itemName: entry.itemName,
+        const [item] = await tx.insert(qrOrderItems).values({ qrOrderId, menuId: entry.line.menuId, itemName: entry.itemName, optionSnapshotVersion: 1,
           qty: entry.line.qty, unitPrice: entry.unitPrice.toFixed(2), totalAmount: entry.lineTotal.toFixed(2) });
         const menu = catalog.menus.find(candidate => candidate.menuId === entry.line.menuId)!;
         if (entry.optionSnapshots.length) await tx.insert(qrOrderItemOptions).values(entry.optionSnapshots.map(option => {
@@ -132,7 +134,7 @@ export async function POST(request: Request) {
           const independent = group?.source === "MENU_ADDON";
           const multiplier = independent ? option.qty : option.qty * entry.line.qty;
           return { qrOrderItemId: Number(item.insertId), modifierOptionId: option.modifierOptionId,
-            optionName: option.optionName, qty: option.qty, unitPrice: option.unitPrice,
+            optionName: option.optionName, optionSnapshotJson: JSON.stringify(capturedOptions.get(`${entry.line.menuId}:${option.modifierOptionId}`)), qty: option.qty, unitPrice: option.unitPrice,
             totalAmount: (Number(option.unitPrice) * multiplier).toFixed(2) };
         }));
       }
@@ -160,6 +162,7 @@ export async function POST(request: Request) {
     if (result.kind === "SESSION_CONFLICT") return Response.json({ success: false, message: "테이블 이용 세션을 확인할 수 없습니다." }, { status: 409 });
     return Response.json({ success: true, qrOrderId: result.qrOrderId, status: "PENDING", duplicate: result.kind === "EXISTING" }, { status: result.kind === "CREATED" ? 201 : 200, headers: { "Cache-Control": "no-store" } });
   } catch (error) {
+    if (error instanceof QrOptionChanged) return Response.json({ success: false, code: "OPTION_CHANGED", message: "메뉴 또는 옵션이 변경되었습니다. 장바구니를 확인해 주세요." }, { status: 409 });
     if (error instanceof Error && error.message === "QR_CLAIM_CONFLICT")
       return Response.json({ success: false, code: "OTHER_REPRESENTATIVE", message: QR_OTHER_REPRESENTATIVE_MESSAGE }, { status: 403 });
     if (error instanceof Error && ["QR_CLAIM_EXISTING", "QR_CLAIM_INVALID", "QR_AUTH_ALREADY_CONSUMED"].includes(error.message))

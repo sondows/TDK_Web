@@ -1,7 +1,7 @@
 import "server-only";
 
 import { cookies } from "next/headers";
-import { and, eq, gt, ne } from "drizzle-orm";
+import { and, eq, gt, lte, ne, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { adminSecurityOwners, staff, staffSessions } from "@/db/schema";
 import { getCurrentProgramTrust } from "@/lib/program-trust";
@@ -34,7 +34,6 @@ export function createAdminSessionToken() {
 export async function getCurrentAdminStaff(): Promise<CurrentStaff | null> {
   const token = (await cookies()).get(ADMIN_SESSION_COOKIE_NAME)?.value;
   if (!token?.startsWith(ADMIN_TOKEN_PREFIX)) return null;
-  const cutoff = new Date(Date.now() - ADMIN_SESSION_MAX_AGE_SECONDS * 1000);
   const [member] = await db.select({
     staffId: staff.staffId,
     managedDeviceId: staffSessions.managedDeviceId,
@@ -47,7 +46,10 @@ export async function getCurrentAdminStaff(): Promise<CurrentStaff | null> {
     eq(staffSessions.sessionTokenHash, hashSessionToken(token)),
     eq(staffSessions.status, "ACTIVE"),
     eq(staffSessions.sessionType, "ADMIN"),
-    gt(staffSessions.loggedInAt, cutoff),
+    // logged_in_at is populated by the database CURRENT_TIMESTAMP, so compare
+    // against that same database clock instead of a UTC application timestamp.
+    gt(staffSessions.loggedInAt, sql`DATE_SUB(NOW(), INTERVAL ${sql.raw(String(ADMIN_SESSION_MAX_AGE_SECONDS))} SECOND)`),
+    lte(staffSessions.loggedInAt, sql`NOW()`),
     eq(staff.isActive, 1),
     ne(staff.staffCode, "000"),
     eq(staff.adminEnabled, 1),

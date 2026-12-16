@@ -61,6 +61,8 @@ function harness(section = "preparing", { deferStart = false, failStart = false,
     setTableUndoError: message => { if (message) errors.push(message); },
     setRefreshKey: update => { nextRefresh = update(nextRefresh); },
     submitAddonCompletion: latest => { requests.push({ url: "addon-timer", action: "ADDON_COMPLETE", taskId: latest.taskId }); },
+    toggleSimpleCookCompletion: latest => { requests.push({ url: "simple-timer", action: "SIMPLE_COMPLETE", taskId: latest.taskId }); },
+    act: () => {}, handleIndividualTaskButton: () => {},
     markClickPaint: () => () => {}, refresh: async () => true,
     readJsonResponse: async response => response.body,
     fetch: async (url, init) => {
@@ -84,8 +86,8 @@ function harness(section = "preparing", { deferStart = false, failStart = false,
   for (const name of ["projectTasks", "clearProjection", "clearLocalTableCompletion", "clearBoilTimeChoice", "setRetainedTableButtons",
     "setBatchStartingIds", "setPendingCompletionTaskIds", "setPendingTableCompletionRequestIds", "setAddonCountdowns",
     "setNow", "setPendingId", "setTasks", "setClockOffset", "setSelectedBoilTime", "setChoiceTaskId"]) env[name] = () => {};
-  for (const name of ["kdsPhysicalTableKey", "hasSeparatePotControls", "canCountDownAddon", "matchesAddonCountdown",
-    "cancelAddonCountdown", "postTableUndo", "changeStatus", "beginAddonCountdown", "advanceCookingTableTasks",
+  for (const name of ["kdsPhysicalTableKey", "hasSeparatePotControls", "canCountDownAddon", "canCountDownSimpleCook", "matchesAddonCountdown",
+    "cancelAddonCountdown", "postTableUndo", "changeStatus", "beginAddonCountdown", "handleStatusButton", "advanceCookingTableTasks",
     "startVisibleTableTasks", "dispatchTableButtonClick"]) {
     const initializer = declarations.get(name).initializer;
     const expression = ts.isCallExpression(initializer) ? initializer.arguments[0] : initializer;
@@ -108,6 +110,42 @@ function harness(section = "preparing", { deferStart = false, failStart = false,
     runTimers: () => { for (const [id, timer] of timers) if (timer.at <= clock) { timers.delete(id); timer.callback(); } },
     refreshes: () => nextRefresh };
 }
+
+test("simple-cook countdown snapshots configured duration, cancels and rejects stale polling state", async () => {
+  const h = harness();
+  const item = { ...task(30, "WAITING"), simpleCook: true };
+  h.env.tasksRef.current = [item];
+  h.env.completionCountdownSeconds = 7;
+  const undo = h.env.beginAddonCountdown(item);
+  assert.ok(undo);
+  assert.equal(h.env.beginAddonCountdown(item), null);
+  h.now(6999); h.runTimers(); assert.equal(h.requests.length, 0);
+  h.env.completionCountdownSeconds = 1;
+  h.env.tasksRef.current = [{ ...item }];
+  h.now(7000); h.runTimers(); assert.deepEqual(h.requests.map(r => r.action), ["SIMPLE_COMPLETE"]);
+  await assert.rejects(undo());
+  h.env.handleStatusButton(item);
+  h.env.handleStatusButton(item);
+  h.now(9000); h.runTimers(); assert.equal(h.requests.length, 1);
+  h.env.beginAddonCountdown(item);
+  h.env.tasksRef.current = [{ ...item, changedAtMs: item.changedAtMs + 1 }];
+  h.now(10000); h.runTimers(); assert.equal(h.requests.length, 1);
+});
+
+test("simple tasks from different sessions retain independent configured countdowns", () => {
+  const h = harness();
+  const fixtures = ["POS_DINE_IN", "POS_TAKEOUT", "QR_DINE_IN", "QR_TAKEOUT"].map((origin, index) => ({
+    ...task(40 + index, "WAITING"), sessionId: 100 + index, simpleCook: true, origin,
+  }));
+  h.env.tasksRef.current = fixtures;
+  h.env.completionCountdownSeconds = 2;
+  for (const item of fixtures) h.env.handleStatusButton(item);
+  h.env.handleStatusButton(fixtures[1]);
+  h.now(1999); h.runTimers(); assert.equal(h.requests.length, 0);
+  h.now(2000); h.runTimers();
+  assert.deepEqual(h.requests.map(r => r.taskId), [40, 42, 43]);
+  assert.ok(h.requests.every(r => r.action === "SIMPLE_COMPLETE"));
+});
 
 for (const section of ["preparing", "completed"]) test(`${section} table button undoes mixed requests via their real response identities`, async () => {
   const h = harness(section, { deferStart: true });

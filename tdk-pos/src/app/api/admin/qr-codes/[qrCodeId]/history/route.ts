@@ -46,14 +46,14 @@ export async function GET(_request: Request, { params }: RouteContext) {
     let outsideBusinessHours = false;
     if (hoursSettings && row.createdAt instanceof Date) {
       const state = getBusinessHoursStatus(hoursSettings.weekly, hoursSettings.specialHours, row.createdAt,
-        hoursSettings.closedDates, hoursSettings.holidayRules, hoursSettings.todayOverride).state;
+        hoursSettings.closedDates, hoursSettings.effectiveHolidayRules, hoursSettings.todayOverride).state;
       outsideBusinessHours = state !== "OPEN" && state !== "NO_HOURS";
     }
     return { auditLogId: Number(row.auditLogId), actionType: row.actionType, occurredAt: row.createdAt,
       failureType: failureTypeFromDescription(row.description), outsideBusinessHours };
   });
   const anomalyMap = analyzeQrAccessAnomalies(accessRecords);
-  const businessHoursConfigured = Boolean(hoursSettings && (isBusinessHoursConfigured(hoursSettings.weekly) || hoursSettings.specialHours.length > 0 || hoursSettings.closedDates.length > 0 || hoursSettings.holidayRules.length > 0));
+  const businessHoursConfigured = Boolean(hoursSettings && (isBusinessHoursConfigured(hoursSettings.weekly) || hoursSettings.specialHours.length > 0 || hoursSettings.closedDates.length > 0 || hoursSettings.effectiveHolidayRules.length > 0));
   const hasAccess = Number(accessStats?.attempts ?? 0) > 0;
   const anomalyLabels = [...new Set([...anomalyMap.values()].flat())];
   const usage = hasAccess ? {

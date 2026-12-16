@@ -20,7 +20,7 @@ type QueuedCompletionAfterStart = { intent: "DIRECT" | "STATUS"; completionInput
 type TableStartOperation = { clickedAtMs: number; clickedAtMonoMs: number; startUndoWindowMs: number; taskIds: number[]; inputButton: KdsIndividualButton | "TABLE"; completeRequested: boolean; undoRequested: boolean; queuedUndoDelayMs?: number };
 type TableCompletionRequestOperation = { taskIds: number[]; cancelRequested: boolean };
 type CountdownFlashSchedule = { key: string; timers: number[] };
-type AddonCountdown = { timer: number; startedAtMs: number; sessionId: number; changedAtMs: number | null; tableGesture: boolean };
+type AddonCountdown = { timer: number; startedAtMs: number; sessionId: number; changedAtMs: number | null; tableGesture: boolean; durationSeconds: number; simpleCook: boolean };
 type RetainedTableButton = { key: string; task: KdsViewTask };
 const kdsPhysicalTableKey = (task: KdsViewTask) => `table:${task.tableId ?? task.sessionId}`;
 function KdsTableNumberButton({ task, tableAge, rowCount, onClick }: { task: KdsViewTask; tableAge: number; rowCount: number; onClick: () => void }) {
@@ -36,8 +36,10 @@ function KdsTableNumberButton({ task, tableAge, rowCount, onClick }: { task: Kds
 const hasSeparatePotControls = (task: KdsViewTask) => task.kind === "POT" && !task.simpleCook;
 const canCountDownAddon = (task: KdsViewTask) => task.kind === "SOLO" && task.status === "WAITING" && !task.cancelled &&
   !task.displayOnlyAsAddon && task.completionRequestedAtMs === null && isKdsAddonOnly(task.items);
+const canCountDownSimpleCook = (task: KdsViewTask) => task.simpleCook && task.status === "WAITING" && !task.cancelled &&
+  !task.displayOnlyAsAddon && task.completionRequestedAtMs === null;
 const matchesAddonCountdown = (task: KdsViewTask | undefined, countdown: AddonCountdown) => task !== undefined &&
-  canCountDownAddon(task) && task.sessionId === countdown.sessionId && task.changedAtMs === countdown.changedAtMs;
+  (countdown.simpleCook ? canCountDownSimpleCook(task) : canCountDownAddon(task)) && task.sessionId === countdown.sessionId && task.changedAtMs === countdown.changedAtMs;
 const CARD_PALETTES = [
   { card: { backgroundColor: "#EEF5FF", borderColor: "#C9DBFF" }, cooking: { backgroundColor: "#2563EB", borderColor: "#1D4ED8" } },
   { card: { backgroundColor: "#F6EEFF", borderColor: "#DECDFB" }, cooking: { backgroundColor: "#7C3AED", borderColor: "#6D28D9" } },
@@ -948,21 +950,25 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
   }, [refresh, router]);
 
   const beginAddonCountdown = useCallback((task: KdsViewTask, tableGesture = false): KdsTableUndo | null => {
-    if (canCountDownAddon(task)) {
+    if (canCountDownAddon(task) || canCountDownSimpleCook(task)) {
       if ((!tableGesture && section !== "preparing") || addonCountdownTimers.current.has(task.taskId) || statusActionInFlight.current.has(task.taskId)) return null;
       const startedAtMs = Date.now();
+      const simpleCook = canCountDownSimpleCook(task);
+      const addonAction = canCountDownAddon(task);
+      const durationSeconds = simpleCook ? completionCountdownSeconds : KDS_ADDON_COMPLETION_COUNTDOWN_SECONDS;
       let submitted = false;
       const countdown: AddonCountdown = {
-        startedAtMs, sessionId: task.sessionId, changedAtMs: task.changedAtMs, tableGesture,
+        startedAtMs, sessionId: task.sessionId, changedAtMs: task.changedAtMs, tableGesture, durationSeconds, simpleCook,
         timer: window.setTimeout(() => {
           if (addonCountdownTimers.current.get(task.taskId) !== countdown) return;
           cancelAddonCountdown(task.taskId);
           const latest = tasksRef.current.find(candidate => candidate.taskId === task.taskId);
           if (latest && matchesAddonCountdown(latest, countdown)) {
             submitted = true;
-            void submitAddonCompletion(latest);
+            if (addonAction) void submitAddonCompletion(latest);
+            else void toggleSimpleCookCompletion(latest);
           }
-        }, kdsCompletionCountdownMs(KDS_ADDON_COMPLETION_COUNTDOWN_SECONDS)),
+        }, kdsCompletionCountdownMs(durationSeconds)),
       };
       addonCountdownTimers.current.set(task.taskId, countdown);
       setAddonCountdowns(current => new Map(current).set(task.taskId, countdown));
@@ -973,11 +979,11 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
       };
     }
     return null;
-  }, [cancelAddonCountdown, section, submitAddonCompletion]);
+  }, [cancelAddonCountdown, completionCountdownSeconds, section, submitAddonCompletion, toggleSimpleCookCompletion]);
 
   const handleStatusButton = useCallback((task: KdsViewTask) => {
     if (addonCountdownTimers.current.has(task.taskId)) { cancelAddonCountdown(task.taskId); return; }
-    if (canCountDownAddon(task)) { beginAddonCountdown(task); return; }
+    if (canCountDownAddon(task) || canCountDownSimpleCook(task)) { beginAddonCountdown(task); return; }
     if (task.cancelled) { void act(task, "ACK"); return; }
     handleIndividualTaskButton(task, "STATUS");
   }, [act, beginAddonCountdown, cancelAddonCountdown, handleIndividualTaskButton]);
@@ -1052,7 +1058,7 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
       const addon = addonCountdowns.get(task.taskId);
       if (addon && matchesAddonCountdown(task, addon)) {
         active.set(task.taskId, { key: `addon:${addon.startedAtMs}`, startAt: addon.startedAtMs,
-          duration: KDS_ADDON_COMPLETION_COUNTDOWN_SECONDS, monotonic: false });
+          duration: addon.durationSeconds, monotonic: false });
         continue;
       }
       if (task.cancelled || task.status !== "COOKING") continue;
@@ -1914,7 +1920,7 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
               ? Math.max(1, completedElapsedSeconds) : labelFor(task, serverNow);
             const completedStatusValue = timedMenuNames.length > 0 ? completedElapsedDisplay : null;
             const statusValue = isPendingCompletionRequest ? null : addonCountdownActive
-              ? remainingKdsCompletionSeconds(addonCountdown.startedAtMs, now, KDS_ADDON_COMPLETION_COUNTDOWN_SECONDS) : isInactiveCompleted ? completedStatusValue : section === "completed" && !isCompleted ? isCooking ? labelFor(task, serverNow) : null : task.cancelled ? "취소 확인" : selectionCountdownActive ? selectionCountdownValue : isCompletionCountdown
+              ? remainingKdsCompletionSeconds(addonCountdown.startedAtMs, now, addonCountdown.durationSeconds) : isInactiveCompleted ? completedStatusValue : section === "completed" && !isCompleted ? isCooking ? labelFor(task, serverNow) : null : task.cancelled ? "취소 확인" : selectionCountdownActive ? selectionCountdownValue : isCompletionCountdown
               ? remainingKdsCompletionSeconds(task.completionRequestedAtMs!, serverNow, task.completionCountdownSeconds ?? completionCountdownSeconds)
               : (isCompleted ? completedStatusValue : labelFor(task, serverNow));
             const completedCountdownColor = isCompleted && completedElapsedSeconds !== null && completedElapsedSeconds < 60
@@ -1950,7 +1956,7 @@ export default function KitchenClient({ staffName }: { staffName: string }) {
                   return;
                 }
                 if (section === "completed") lastCompletedMenuClick.current = null;
-                if (canCountDownAddon(task) || addonCountdownTimers.current.has(task.taskId)) { handleStatusButton(task); return; }
+                if (canCountDownAddon(task) || canCountDownSimpleCook(task) || addonCountdownTimers.current.has(task.taskId)) { handleStatusButton(task); return; }
                 const pendingGroupStart = tableStartOperations.current.has(potActionKey);
                 const individualStartElapsed = groupedPot && isCooking && task.startSource === "MENU" && !task.bulkStartId
                   ? elapsedSincePotStart(task) : null;

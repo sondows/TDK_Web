@@ -3,6 +3,7 @@ import { db } from "@/db";
 import { customers, tableSessions } from "@/db/schema";
 import { getCurrentStaff } from "@/lib/auth";
 import { getPosLoginMode } from "@/lib/pos-login-mode";
+import { lockOrderVisits, OrderVisitScopeChanged } from "@/lib/order-visit-lock";
 
 export async function POST(request: Request) {
   if (!await getCurrentStaff() && await getPosLoginMode() !== "SHARED") {
@@ -21,6 +22,7 @@ export async function POST(request: Request) {
 
   try {
     await db.transaction(async tx => {
+      await lockOrderVisits(tx, { sessionIds });
       const sessions = await tx.select({ sessionId: tableSessions.sessionId }).from(tableSessions)
         .where(and(inArray(tableSessions.sessionId, sessionIds), eq(tableSessions.status, "OPEN"),
           eq(tableSessions.sessionKind, "DINE_IN")));
@@ -35,9 +37,10 @@ export async function POST(request: Request) {
       await tx.update(tableSessions).set({ pickupCustomerId: customerId, pickupName: customerId === null ? "" : null })
         .where(and(inArray(tableSessions.sessionId, sessionIds), eq(tableSessions.status, "OPEN"),
           eq(tableSessions.sessionKind, "DINE_IN")));
-    });
+    }, { isolationLevel: "read committed" });
     return Response.json({ success: true }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
+    if (error instanceof OrderVisitScopeChanged) return Response.json({ success: false, message: error.message }, { status: 409 });
     const code = error instanceof Error ? error.message : "";
     if (code === "SESSION_NOT_AVAILABLE") {
       return Response.json({ success: false, message: "사용 중인 테이블을 찾을 수 없습니다." }, { status: 409 });

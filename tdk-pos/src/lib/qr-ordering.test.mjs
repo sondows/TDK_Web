@@ -6,7 +6,7 @@ import ts from "typescript";
 import { DEFAULT_QR_ORDER_SETTINGS, inspectStoredQrOrderSettings, QR_ORDER_AUTH_ENABLED_KEY } from "./qr-order-settings-model.ts";
 import * as policy from "./qr-ordering-policy.ts";
 
-function policyWith({ readSettings, authAvailability = () => "READY", env = {} }) {
+function policyWith({ readSettings, readSchedule, authAvailability = () => "READY", env = {} }) {
   const source = readFileSync(new URL("./qr-ordering.ts", import.meta.url), "utf8");
   const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;
   const compiledModule = { exports: {} };
@@ -15,12 +15,24 @@ function policyWith({ readSettings, authAvailability = () => "READY", env = {} }
     "@/lib/qr-order-auth": { getQrOrderAuthAvailability: authAvailability, QR_ORDER_AUTH_UNAVAILABLE_MESSAGE: "인증 불가" },
     "@/lib/qr-order-settings": { getStoredQrOrderSettings: readSettings },
     "@/lib/qr-ordering-policy": policy,
-    "@/lib/qr-title-settings": {},
+    "@/lib/qr-title-settings": { getQrBusinessHoursSchedule: readSchedule },
   };
   runInNewContext(compiled, { exports: compiledModule.exports, module: compiledModule, Response, process: { env },
     console: { error() {} }, require: name => dependencies[name] }, { filename: "qr-ordering.ts" });
   return compiledModule.exports;
 }
+
+test("business ordering checks the effective holiday schedule instead of raw dated rules", async () => {
+  const normal = { closed:false, openTime:"10:00", closeTime:"20:00", breakStart:"", breakEnd:"" };
+  const closed = { closed:true, openTime:"", closeTime:"", breakStart:"", breakEnd:"" };
+  const weekly = Array.from({ length:7 }, () => normal);
+  const qr = policyWith({
+    readSettings: () => ({ invalid:false, settings:{ timeMode:"BUSINESS_HOURS", authEnabled:false } }),
+    readSchedule: () => ({ weekly, specialHours:[], closedDates:[], holidayRules:[], effectiveHolidayRules:[{ id:"official", startDate:"2027-03-01", endDate:"2027-03-01", mode:"CUSTOM", hours:closed }], todayOverride:null }),
+  });
+  const result = await qr.resolveQrOrderingAvailability(new Date("2027-03-01T12:00:00+09:00"));
+  assert.equal(result.availability.allowed, false);
+});
 
 test("order policy closes on failed settings read, invalid stored mode, or unavailable required authentication", async () => {
   for (const readSettings of [

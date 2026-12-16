@@ -7,6 +7,7 @@ import { getCurrentStaff } from "@/lib/auth";
 import { getCurrentHosStaff } from "@/lib/hos-auth";
 import { assignQrOrderRoundNumbers } from "@/lib/qr-pending-order-rounds";
 import { DailyOpeningRequiredError, ensureDailyOpeningCash } from "@/lib/daily-opening-cash";
+import { lockBusinessMutex } from "@/lib/business-session";
 import { buildWaitOrderSnapshots, insertWaitOrderAsPosOrder, type WaitOrderInputItem } from "@/lib/qr-wait-pos-order";
 import { canBindAcceptedQrOrderSession, canProcessQrOrder, qrOrderBlockReason } from "@/lib/qr-processing-policy";
 import { qrCustomerSessionExpiredSql } from "@/lib/qr-session-expiry-policy";
@@ -162,12 +163,17 @@ export async function PATCH(request: Request) {
         : snapshot.qrTableId;
       const tableId = Number(snapshotTableId);
       if (!Number.isSafeInteger(tableId) || tableId <= 0) return { kind: "CLOSED" as const };
+      const readOpenSessions = () => tx.select({ sessionId: tableSessions.sessionId, tableId: tableSessions.tableId, openedAt: tableSessions.openedAt,
+        personCount: tableSessions.personCount, babyCount: tableSessions.babyCount, peopleCountSource: tableSessions.peopleCountSource })
+        .from(tableSessions).where(and(eq(tableSessions.tableId, tableId), eq(tableSessions.sessionKind, "DINE_IN"), eq(tableSessions.status, "OPEN")));
+      // First-order approval can open a visit and need opening cash. Acquire the
+      // business mutex before the table, in the same order as POS checkout.
+      const mayOpenVisit = snapshot.sessionId === null && !(await readOpenSessions()).length;
+      if (mayOpenVisit) await lockBusinessMutex(tx);
       const [table] = await tx.select({ tableId: diningTables.tableId }).from(diningTables)
         .where(and(eq(diningTables.tableId, tableId), eq(diningTables.isActive, 1))).for("update").limit(1);
       if (!table) return { kind: "CLOSED" as const };
-      const openSessions = await tx.select({ sessionId: tableSessions.sessionId, tableId: tableSessions.tableId, openedAt: tableSessions.openedAt,
-        personCount: tableSessions.personCount, babyCount: tableSessions.babyCount, peopleCountSource: tableSessions.peopleCountSource })
-        .from(tableSessions).where(and(eq(tableSessions.tableId, tableId), eq(tableSessions.sessionKind, "DINE_IN"), eq(tableSessions.status, "OPEN"))).for("update");
+      const openSessions = await readOpenSessions().for("update");
       if (openSessions.length > 1) return { kind: "SESSION_CONFLICT" as const };
       const [customer] = await tx.select({ qrSessionId: qrSessions.qrSessionId, sessionId: qrSessions.sessionId, tableId: qrSessions.tableId, status: qrSessions.status })
         .from(qrSessions).where(eq(qrSessions.qrSessionId, order.qrSessionId)).for("update").limit(1);
@@ -184,24 +190,28 @@ export async function PATCH(request: Request) {
       if (customer.sessionId === null && !canBindAcceptedQrOrderSession({ orderQrSessionId: Number(order.qrSessionId),
         customerQrSessionId: Number(customer.qrSessionId), candidateTableId: Number(customer.tableId), targetTableId: tableId,
         customerStatus: customer.status, customerExpired: Boolean(expiry?.expired) })) return { kind: "CLOSED" as const };
-      if (openSessions.length === 0 && snapshot.sessionId === null) await ensureDailyOpeningCash(tx);
+      if (openSessions.length === 0 && snapshot.sessionId === null) {
+        if (!mayOpenVisit) return { kind: "SESSION_CONFLICT" as const };
+        await ensureDailyOpeningCash(tx);
+      }
 
       let sessionId = customer.sessionId === null ? Number(openSessions[0]?.sessionId ?? 0) : Number(customer.sessionId);
 
-      const itemRows = await tx.select({ qrOrderItemId: qrOrderItems.qrOrderItemId, menuId: qrOrderItems.menuId, qty: qrOrderItems.qty })
+      const itemRows = await tx.select({ qrOrderItemId: qrOrderItems.qrOrderItemId, menuId: qrOrderItems.menuId, qty: qrOrderItems.qty, optionSnapshotVersion: qrOrderItems.optionSnapshotVersion })
         .from(qrOrderItems).where(eq(qrOrderItems.qrOrderId, id)).orderBy(asc(qrOrderItems.qrOrderItemId)).for("update");
       if (!itemRows.length) return { kind: "EMPTY" as const };
       const itemIds = itemRows.map(item => Number(item.qrOrderItemId));
-      const optionRows = await tx.select({ qrOrderItemId: qrOrderItemOptions.qrOrderItemId, modifierOptionId: qrOrderItemOptions.modifierOptionId, qty: qrOrderItemOptions.qty })
+      const optionRows = await tx.select({ qrOrderItemId: qrOrderItemOptions.qrOrderItemId, modifierOptionId: qrOrderItemOptions.modifierOptionId, optionName: qrOrderItemOptions.optionName, optionSnapshotJson: qrOrderItemOptions.optionSnapshotJson, unitPrice: qrOrderItemOptions.unitPrice, qty: qrOrderItemOptions.qty })
         .from(qrOrderItemOptions).where(inArray(qrOrderItemOptions.qrOrderItemId, itemIds)).for("update");
       if (optionRows.some(option => option.modifierOptionId === null)) return { kind: "STALE" as const };
       if (edit && !qrApprovalBaselineMatches(edit, { sessionId: customer.sessionId === null ? null : Number(customer.sessionId),
         visitorAdultCount: order.visitorAdultCount, visitorChildCount: order.visitorChildCount, totalAmount: String(order.submittedTotal),
         items: itemRows.map(item => ({ qrOrderItemId: Number(item.qrOrderItemId), qty: Number(item.qty) })) }))
         return { kind: "EDIT_CONFLICT" as const };
-      const input: WaitOrderInputItem[] = itemRows.map(item => ({ menuId: Number(item.menuId), qty: Number(item.qty),
+      const input: WaitOrderInputItem[] = itemRows.map(item => ({ menuId: Number(item.menuId), qty: Number(item.qty), optionSnapshotVersion: item.optionSnapshotVersion,
         options: optionRows.filter(option => Number(option.qrOrderItemId) === Number(item.qrOrderItemId))
-          .map(option => ({ modifierOptionId: Number(option.modifierOptionId), qty: Number(option.qty) })) }));
+          .map(option => ({ modifierOptionId: Number(option.modifierOptionId), optionName: option.optionName, unitPrice: option.unitPrice, qty: Number(option.qty),
+            snapshot: option.optionSnapshotJson === null ? undefined : (() => { try { return JSON.parse(option.optionSnapshotJson); } catch { return {}; } })() })) }));
       const originalSnapshots = await buildWaitOrderSnapshots(tx, input);
       if (Math.abs(Number(originalSnapshots.total) - Number(order.submittedTotal)) >= 0.01) return { kind: "PRICE_CHANGED" as const };
       let snapshots = originalSnapshots;

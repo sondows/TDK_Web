@@ -13,6 +13,7 @@ import { createLookupCode } from "@/lib/lookup-code";
 import { DailyOpeningRequiredError, ensureDailyOpeningCash } from "@/lib/daily-opening-cash";
 import { finishQrOrderAuthorizationForClosedVisits } from "@/lib/qr-table-order-claims";
 import { isVisitCoupon, settleVisitTenders, VISIT_COUPON_FINALIZED } from "@/lib/visit-coupon";
+import { lockOrderVisits, OrderVisitScopeChanged } from "@/lib/order-visit-lock";
 import { readVisitTenders } from "@/lib/visit-coupon-store";
 import { checkoutDisplayCustomer } from "@/lib/checkout-display-customer";
 import { readPartyGroup } from "@/lib/party-group-store";
@@ -63,8 +64,7 @@ async function closeSessionsAndMerges(
   const sessionRows = await tx.select({ sessionId: tableSessions.sessionId, tableId: tableSessions.tableId })
     .from(tableSessions).where(inArray(tableSessions.sessionId, sessionIds));
   const tableIds = [...new Set(sessionRows.flatMap(row => row.tableId === null ? [] : [Number(row.tableId)]))];
-  if (tableIds.length) await tx.select({ tableId: diningTables.tableId }).from(diningTables)
-    .where(inArray(diningTables.tableId, tableIds.slice().sort((a, b) => a - b))).for("update");
+  // billScope already holds the table and visit locks for this checkout.
   const qrSessionScope = tableIds.length
     ? or(inArray(qrSessions.sessionId, sessionIds), and(isNull(qrSessions.sessionId),
       inArray(qrSessions.tableId, tableIds), eq(qrSessions.status, "ACTIVE")))!
@@ -109,15 +109,12 @@ async function actor() {
 
 async function billScope(tx: Parameters<Parameters<typeof db.transaction>[0]>[0], tableId: number, expectedSessionId?: number) {
   const isTakeout = tableId < 0;
-  // QR ordering and approval lock the dining table before reading or changing the open visit.
-  if (!isTakeout) await tx.select({ tableId: diningTables.tableId }).from(diningTables)
-    .where(eq(diningTables.tableId, tableId)).for("update").limit(1);
+  await lockOrderVisits(tx, isTakeout ? { sessionIds: [-tableId] } : { tableIds: [tableId] });
   const [base] = await tx.select({ sessionId: tableSessions.sessionId, groupId: tableSessions.groupId, tableNo: sql<string>`COALESCE(${tableSessions.displayName}, ${diningTables.tableNo})`, customerId: tableSessions.pickupCustomerId, legacyName: tableSessions.pickupName, tableActive: diningTables.isActive })
     .from(tableSessions)
     .leftJoin(diningTables, eq(diningTables.tableId, tableSessions.tableId))
     .where(and(isTakeout ? and(eq(tableSessions.sessionId, -tableId), sql`${tableSessions.sessionKind} <> 'DINE_IN'`) : and(eq(tableSessions.tableId, tableId), eq(tableSessions.sessionKind, "DINE_IN")), eq(tableSessions.status, "OPEN"),
       expectedSessionId === undefined ? undefined : eq(tableSessions.sessionId, expectedSessionId)))
-    .for("update")
     .limit(1);
   if (!base) throw new CheckoutError("사용 중인 테이블을 선택해 주세요.", 404);
   const groupedSessions = isTakeout || base.groupId === null
@@ -125,19 +122,16 @@ async function billScope(tx: Parameters<Parameters<typeof db.transaction>[0]>[0]
     : await tx.select({ sessionId: tableSessions.sessionId, tableNo: diningTables.tableNo, customerId: tableSessions.pickupCustomerId, legacyName: tableSessions.pickupName, tableActive: diningTables.isActive })
       .from(tableSessions)
       .innerJoin(diningTables, eq(diningTables.tableId, tableSessions.tableId))
-      .where(and(eq(tableSessions.status, "OPEN"), eq(tableSessions.groupId, base.groupId)))
-      .for("update");
+      .where(and(eq(tableSessions.status, "OPEN"), eq(tableSessions.groupId, base.groupId)));
   const physicalSessionIds = groupedSessions.map((session) => session.sessionId);
   const merges = physicalSessionIds.length
     ? await tx.select({ sourceSessionId: tableSessionMerges.sourceSessionId })
       .from(tableSessionMerges)
       .where(and(eq(tableSessionMerges.status, "ACTIVE"), inArray(tableSessionMerges.destinationSessionId, physicalSessionIds)))
-      .for("update")
     : [];
   const openMergeSources = merges.length
     ? await tx.select({ sessionId: tableSessions.sessionId }).from(tableSessions)
       .where(and(eq(tableSessions.status, "OPEN"), inArray(tableSessions.sessionId, merges.map(row => row.sourceSessionId))))
-      .for("update")
     : [];
   const openMergeSourceIds = new Set(openMergeSources.map(row => row.sessionId));
   const tableNos = groupedSessions
@@ -454,6 +448,7 @@ export async function GET(request: Request) {
     const methods = await db.select({ code: paymentMethods.methodCode, name: paymentMethods.methodName, type: paymentMethods.methodType }).from(paymentMethods).where(eq(paymentMethods.isActive, 1));
     return Response.json({ success: true, gross: state.bill.gross, discounts: state.bill.discounts, total: state.bill.total, billVersion: state.bill.billVersion, paid: state.paid, remaining: state.remaining, coupon: state.coupon, couponReview: state.couponReview, prepaidCredit: state.prepaidCredit, checkoutId: state.checkoutId, checkoutIds: state.checkoutIds, settled: state.settled, payments: state.history, methods, displayCustomerName: state.displayCustomerName, party: state.party, isPartyBill: state.bill.isPartyBill, tableNos: state.bill.tableNos, sessionIds: state.bill.sessionIds }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
+    if (error instanceof OrderVisitScopeChanged) return Response.json({ success: false, message: error.message }, { status: 409 });
     if (error instanceof CheckoutError) return Response.json({ success: false, message: error.message }, { status: error.status });
     console.error("[GET /api/checkouts] lookup failed", { phase, code: checkoutErrorCode(error) });
     return Response.json({ success: false, code: "CHECKOUT_STATE_UNAVAILABLE", message: "결제 정보를 불러올 수 없습니다." }, { status: 500 });
@@ -786,6 +781,7 @@ export async function POST(request: Request) {
     requestPhase = "refresh checkout snapshot after payment";
     const state = result.completed ? null : await snapshot(tableId, expectedSessionId).catch((error: unknown) => {
       // The mutation already committed. A simultaneous close can invalidate its follow-up display.
+      if (error instanceof OrderVisitScopeChanged) return null;
       if (expectedSessionId !== undefined && error instanceof CheckoutError && error.status === 404) return null;
       throw error;
     });
@@ -803,6 +799,7 @@ export async function POST(request: Request) {
       (databaseCode === "ER_LOCK_DEADLOCK" || databaseCode === "ER_LOCK_WAIT_TIMEOUT")) {
       return Response.json({ success: false, message: "다른 계산 또는 주문이 처리 중입니다. 최신 결제 정보를 확인해 주세요." }, { status: 409 });
     }
+    if (error instanceof OrderVisitScopeChanged) return Response.json({ success: false, message: error.message }, { status: 409 });
     const knownError = error instanceof CheckoutError;
     const e = knownError ? error : new CheckoutError("결제를 처리할 수 없습니다.", 500);
     const code = knownError ? "CHECKOUT_REJECTED" : databaseCode;

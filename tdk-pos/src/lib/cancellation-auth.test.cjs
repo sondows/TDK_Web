@@ -12,7 +12,14 @@ require.extensions[".ts"] = (module, filename) => {
   module._compile(output, filename);
 };
 
-const { shouldRequireCancellationPin } = require("./cancellation-auth.ts");
+const { shouldRequireCancellationPin, resolveCancellationActor } = require("./cancellation-auth.ts");
+
+test("verified HOS actor takes precedence over POS shared staff", () => {
+  assert.equal(resolveCancellationActor({ hosRequest: true, hosStaffId: 42, sharedMode: true, sharedStaffId: 1 }), 42);
+  assert.equal(resolveCancellationActor({ hosRequest: true, sharedMode: true, sharedStaffId: 1 }), undefined);
+  assert.equal(resolveCancellationActor({ hosRequest: false, currentStaffId: 42, sharedMode: true, sharedStaffId: 1 }), 1);
+  assert.equal(resolveCancellationActor({ hosRequest: false, currentStaffId: 42, sharedMode: false }), 42);
+});
 
 test("full HOS cancellation does not require an additional PIN", () => {
   assert.equal(shouldRequireCancellationPin(true, "HOS"), false);

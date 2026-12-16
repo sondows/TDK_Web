@@ -10,9 +10,11 @@ export type BusinessHoursDisplayRow = {
   isToday: boolean;
   holidayName: string;
   notes: string[];
+  noteKeys: Array<"specialHours" | "holiday" | null>;
   hours: BusinessHours;
   isImmediatelyClosed: boolean;
   closedLabel: string | null;
+  closedKind: "earlyClosed" | "temporaryClosed" | "off" | "regularClosed" | null;
 };
 
 function shiftDate(date: string, days: number) {
@@ -64,14 +66,15 @@ function rowForDate(date: string, today: string, now: Date, weekly: readonly Bus
   const holidayRule = holidayRules.find(item => date >= item.startDate && date <= item.endDate);
   const holidayName = holidayNameForDate(holidays, date);
   const notes: string[] = [];
-  if (holidayName) notes.push(holidayName);
+  const noteKeys: BusinessHoursDisplayRow["noteKeys"] = [];
+  if (holidayName) { notes.push(holidayName); noteKeys.push(null); }
   if (closure) {
     if (closure.reason) {
       const reason = closureReasonNote(closure.reason);
-      if (reason) notes.push(reason);
+      if (reason) { notes.push(reason); noteKeys.push(null); }
     }
-  } else if (special && !special.hours.closed) notes.push("임시 영업시간");
-  else if (holidayRule && !holidayName) notes.push("공휴일");
+  } else if (special && !special.hours.closed) { notes.push("임시 영업시간"); noteKeys.push("specialHours"); }
+  else if (holidayRule && !holidayName) { notes.push("공휴일"); noteKeys.push("holiday"); }
 
   const baseHours = resolveSchedule(weekly, specials, date, weekday, closedDates, holidayRules);
   const overrideApplies = todayOverride?.businessDate === date;
@@ -90,7 +93,8 @@ function rowForDate(date: string, today: string, now: Date, weekly: readonly Bus
       : hours.closed ? holidayRule?.mode === "CLOSED" || holidayRule?.mode === "CUSTOM" ? "휴무" : "정기 휴무"
         : null;
 
-  return { date, weekday, isToday: date === today, holidayName, notes, hours, isImmediatelyClosed, closedLabel };
+  const closedKind = isImmediatelyClosed ? "earlyClosed" : closure || special?.hours.closed ? "temporaryClosed" : hours.closed ? holidayRule?.mode === "CLOSED" || holidayRule?.mode === "CUSTOM" ? "off" : "regularClosed" : null;
+  return { date, weekday, isToday: date === today, holidayName, notes, noteKeys, hours, isImmediatelyClosed, closedLabel, closedKind };
 }
 
 export function buildBusinessHoursWeek(weekly: readonly BusinessHours[], specials: readonly SpecialBusinessHours[], now: Date,

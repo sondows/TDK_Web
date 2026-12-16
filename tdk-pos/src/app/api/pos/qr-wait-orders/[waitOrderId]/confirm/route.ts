@@ -34,12 +34,12 @@ export async function POST(request: Request, { params }: Context) {
         sessionKind: tableSessions.sessionKind }).from(tableSessions)
         .where(eq(tableSessions.sessionId, wait.assignedSessionId)).for("update").limit(1);
       if (!session || session.status !== "OPEN" || session.sessionKind !== "DINE_IN") throw new ConfirmError("SESSION_CLOSED");
-      const rows = await tx.select({ menuId: qrWaitOrderItems.menuId, quantity: qrWaitOrderItems.quantity,
+      const rows = await tx.select({ menuId: qrWaitOrderItems.menuId, quantity: qrWaitOrderItems.quantity, optionSnapshotVersion: qrWaitOrderItems.optionSnapshotVersion,
         optionIdsJson: qrWaitOrderItems.optionIdsJson }).from(qrWaitOrderItems)
         .where(eq(qrWaitOrderItems.waitOrderId, waitOrderId)).for("update");
       let items: WaitOrderInputItem[];
       try {
-        items = rows.map(row => ({ menuId: row.menuId, qty: row.quantity,
+        items = rows.map(row => ({ menuId: row.menuId, qty: row.quantity, optionSnapshotVersion: row.optionSnapshotVersion,
           options: JSON.parse(row.optionIdsJson) as WaitOrderInputItem["options"] }));
       } catch { throw new WaitOrderValidationError("대기 주문 옵션을 읽지 못했습니다."); }
       const current = await buildWaitOrderSnapshots(tx, items);

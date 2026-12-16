@@ -7,6 +7,11 @@ export type QrNoticeTranslation = { title: string; blocks: QrNoticeBlock[] };
 export type QrNoticeTranslations = Partial<Record<QrNoticeLanguage, QrNoticeTranslation>>;
 export type QrPublicNotice = { id: string; title: string; blocks: Array<Omit<Extract<QrNoticeBlock, { type: "image" }>, "assetId"> & { imageUrl: string } | Extract<QrNoticeBlock, { type: "text" }>> };
 
+export function displayableQrNotices(notices: readonly QrPublicNotice[]): QrPublicNotice[] {
+  return notices.filter(notice => notice.title.trim() && notice.blocks.some(block =>
+    block.type === "image" ? Boolean(block.imageUrl.trim()) : Boolean(block.text.trim())));
+}
+
 const NOTICE_ID_PATTERN = /^[1-9]\d{0,14}$/;
 const ASSET_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const BLOCK_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;

@@ -1,8 +1,22 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { normalizeQrNoticeTranslations, parseQrNoticeTranslations, publicQrNotice, serializeQrNoticeTranslations } from "./qr-notice-model.ts";
+import { displayableQrNotices, normalizeQrNoticeTranslations, parseQrNoticeTranslations, publicQrNotice, serializeQrNoticeTranslations } from "./qr-notice-model.ts";
 
 const textBlock = (overrides = {}) => ({ id: "c3a60c19-cf70-4e94-a22b-39fdb565ad54", type: "text", text: "첫 줄\n둘째 줄", style: "paragraph", bold: false, highlight: false, ...overrides });
+
+test("only notices with a visible title and text or an image occupy the title area", () => {
+  const notices = [
+    { id:"empty-title", title:" \n ", blocks:[textBlock()] },
+    { id:"empty-body", title:"제목", blocks:[] },
+    { id:"blank-body", title:"제목", blocks:[textBlock({ text:" \n " })] },
+    { id:"one-line", title:"한 줄 안내", blocks:[textBlock({ text:"내용" })] },
+    { id:"multi-line", title:"첫 줄\n둘째 줄", blocks:[textBlock()] },
+    { id:"image", title:"이미지 안내", blocks:[{ id:"image", type:"image", imageUrl:"/api/qr/notices/images/test" }] },
+  ];
+  assert.deepEqual(displayableQrNotices([]), []);
+  assert.deepEqual(displayableQrNotices(notices).map(notice => notice.id), ["one-line", "multi-line", "image"]);
+  assert.equal(displayableQrNotices(notices)[1].title, "첫 줄\n둘째 줄");
+});
 
 test("notice title and structured text/image blocks round trip", () => {
   const value = normalizeQrNoticeTranslations({ ko: { title: "주차 안내", blocks: [textBlock(), { id: "a072ef26-98a7-4c41-b7c5-28c4dc640d1a", type: "image", assetId: "d3519cb2-c301-451e-b3aa-888682bbb641" }] } });

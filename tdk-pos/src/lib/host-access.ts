@@ -41,9 +41,10 @@ export function isQrDevelopmentHost(hostHeader: string | null, nodeEnv = process
 /** Only customer QR pages, QR APIs and the assets required to render them are exposed. */
 export function isQrDevelopmentPathAllowed(pathname: string, method: string): boolean {
   const verb = method.toUpperCase();
-  if ((pathname === "/qr" || pathname === "/qr/wait" || pathname === "/qrorder" || pathname.startsWith("/qrorder/") || /^\/(?:q|tdkqrs)\/[A-Za-z0-9_-]{1,64}$/.test(pathname) || /^\/(?:q|tdkqrs)\/join\/[A-Za-z0-9_-]{1,64}$/.test(pathname)) && (verb === "GET" || verb === "HEAD")) return true;
+  if ((pathname === "/qr" || pathname === "/qr/wait" || pathname === "/qrorder" || pathname.startsWith("/qrorder/") || pathname === "/webtoon" || /^\/webtoon\/[a-z0-9-]+$/.test(pathname) || /^\/(?:q|tdkqrs)\/[A-Za-z0-9_-]{1,64}$/.test(pathname) || /^\/(?:q|tdkqrs)\/join\/[A-Za-z0-9_-]{1,64}$/.test(pathname)) && (verb === "GET" || verb === "HEAD")) return true;
   if ((pathname === "/api/qr/menu-catalog" || pathname === "/api/qr/title" || /^\/api\/qr\/title-images\/[0-9a-f-]{36}$/i.test(pathname) || /^\/api\/qr\/wait-orders\/[1-9]\d*$/.test(pathname)) &&
       ["GET", "HEAD"].includes(verb)) return true;
+  if ((pathname === "/api/qr/webtoons" || pathname === "/api/webtoons" || /^\/api\/webtoons\/[a-z0-9-]+$/.test(pathname) || /^\/api\/webtoons\/images\/[0-9a-f-]{36}$/i.test(pathname)) && ["GET", "HEAD"].includes(verb)) return true;
   if ((pathname === "/api/qr/wait-orders" || pathname === "/api/qr/visit" ||
       pathname === "/api/qr/cart-events") && verb === "POST") return true;
   if (/^\/api\/qr\/wait-orders\/[1-9]\d*$/.test(pathname) &&
@@ -53,6 +54,7 @@ export function isQrDevelopmentPathAllowed(pathname: string, method: string): bo
     pathname === "/favicon.ico" || pathname === "/images/menu/no-image.png" ||
     /^\/api\/menu-images\/\d+\/[A-Za-z0-9._-]+$/.test(pathname)
       || /^\/api\/qr\/(?:title-images|notices\/images)\/[0-9a-f-]{36}$/i.test(pathname)
+      || /^\/api\/webtoons\/images\/[0-9a-f-]{36}$/i.test(pathname)
   )) return true;
   if (isCustomerQrApiPathAllowed(pathname, verb)) return true;
   return false;
@@ -70,6 +72,7 @@ function isAdminPageOrApi(pathname: string): boolean {
   return isPathOrChild(pathname, "/admin") || isPathOrChild(pathname, "/api/admin") || isPathOrChild(pathname, "/api/admin-center")
     || isPathOrChild(pathname, "/api/tdktv");
 }
+// Webtoon routes still enforce their audience and session checks in their handlers.
 function isCustomerQrApiPathAllowed(pathname: string, method: string): boolean {
   if (method === "GET" || method === "HEAD") return pathname === "/api/qr/menu-catalog" || pathname === "/api/qr/title"
     || pathname === "/api/qr/notices" || pathname === "/api/qr/table-order-link"
@@ -77,7 +80,10 @@ function isCustomerQrApiPathAllowed(pathname: string, method: string): boolean {
     || /^\/api\/qr\/order-auth\/guide-image\/[0-9a-f-]{36}$/i.test(pathname)
     || /^\/api\/qr\/title-images\/[0-9a-f-]{36}$/i.test(pathname)
     || /^\/api\/qr\/wait-orders\/[1-9]\d*$/.test(pathname)
-    || /^\/api\/qr\/table-orders\/[1-9]\d*$/.test(pathname);
+    || /^\/api\/qr\/table-orders\/[1-9]\d*$/.test(pathname)
+    || pathname === "/api/qr/webtoons" || pathname === "/api/webtoons"
+    || /^\/api\/webtoons\/[a-z0-9-]+$/.test(pathname)
+    || /^\/api\/webtoons\/images\/[0-9a-f-]{36}$/i.test(pathname);
   if (method === "POST") return pathname === "/api/qr/promotion-preview" || pathname === "/api/qr/table-orders" || pathname === "/api/qr/order-auth" || pathname === "/api/qr/order-auth/verify" || pathname === "/api/qr/order-invites" || pathname === "/api/qr/wait-orders" || pathname === "/api/qr/visit" || pathname === "/api/qr/cart-events" || pathname === "/api/qr/fan";
   if (method === "DELETE" && pathname === "/api/qr/order-auth") return true;
   return method === "PATCH" || method === "DELETE" ? /^\/api\/qr\/wait-orders\/[1-9]\d*$/.test(pathname) : false;
@@ -85,6 +91,7 @@ function isCustomerQrApiPathAllowed(pathname: string, method: string): boolean {
 function isCustomerQrPageAllowed(pathname: string, method: string): boolean {
   if (!isReadOnly(method)) return false;
   return pathname === "/qr" || pathname === "/qr/wait" || pathname === "/qrorder" || pathname.startsWith("/qrorder/")
+    || pathname === "/webtoon" || /^\/webtoon\/[a-z0-9-]+$/.test(pathname)
     || /^\/(?:q|tdkqrs)\/[A-Za-z0-9_-]{1,64}$/.test(pathname) || /^\/(?:q|tdkqrs)\/join\/[A-Za-z0-9_-]{1,64}$/.test(pathname);
 }
 export function isExternalPosPath(pathname: string): boolean {

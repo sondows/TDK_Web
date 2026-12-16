@@ -6,7 +6,7 @@ import { spicyChoiceKey } from "@/lib/pos-pot-spiciness";
 
 type SessionRow = RowDataPacket & { status: string; tableNo: string | null };
 type ItemRow = RowDataPacket & { itemId: number; orderId: number; menuId: number; status: string };
-type ChoiceRow = RowDataPacket & { menuId: number; groupId: number; groupName: string; optionId: number; optionName: string; priceDelta: string };
+type ChoiceRow = RowDataPacket & { menuId: number; groupId: number; groupName: string; optionId: number; optionName: string; priceDelta: string; minSelect: number; maxSelect: number; required: number; qrDescription: string; kitchenDescription: string | null };
 type SavedOptionRow = RowDataPacket & { id: number; itemId: number; optionId: number | null; optionName: string; unitPrice: string; groupId: number | null };
 type TaskRow = RowDataPacket & { memberItems: string; status: string };
 
@@ -99,10 +99,11 @@ export async function POST(request: Request, { params }: { params: Promise<{ ses
     const menuIds = [...new Set(items.map(item => Number(item.menuId)))];
     const [choices] = await connection.query<ChoiceRow[]>(`SELECT mmg.menu_id AS menuId,mg.modifier_group_id AS groupId,
       mg.pos_name AS groupName,mo.modifier_option_id AS optionId,mo.pos_name AS optionName,
-      mo.price_delta AS priceDelta FROM menu_modifier_groups mmg
+      mo.price_delta AS priceDelta,mg.min_select AS minSelect,mg.max_select AS maxSelect,mg.is_required AS required,
+      mo.qr_description AS qrDescription,mo.kitchen_description AS kitchenDescription FROM menu_modifier_groups mmg
       INNER JOIN modifier_groups mg ON mg.modifier_group_id=mmg.modifier_group_id AND mg.is_active=1
       INNER JOIN modifier_options mo ON mo.modifier_group_id=mg.modifier_group_id AND mo.is_active=1
-      WHERE mmg.menu_id IN (?) ORDER BY mmg.sort_order,mo.sort_order,mo.modifier_option_id`, [menuIds]);
+      WHERE mmg.menu_id IN (?) ORDER BY mmg.sort_order,mo.sort_order,mo.modifier_option_id FOR UPDATE`, [menuIds]);
     const selected = choices.find(choice => Number(choice.menuId) === source.menuId && Number(choice.optionId) === modifierOptionId);
     const selectedGroup = choices.filter(choice => choice.menuId === source.menuId && choice.groupId === selected?.groupId);
     if (!selected || !isSpicyGroup(selectedGroup)) throw new SpicinessError("등록된 매운맛 선택지를 선택해 주세요.", 400);
@@ -116,7 +117,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ ses
       mo.modifier_group_id AS groupId FROM order_item_options io
       LEFT JOIN modifier_options mo ON mo.modifier_option_id=io.modifier_option_id
       WHERE io.order_item_id IN (?) FOR UPDATE`, [items.map(item => item.itemId)]);
-    const updates: Array<{ id: number; itemId: number; optionId: number; optionName: string }> = [];
+    const updates: Array<{ id: number; itemId: number; optionId: number; optionName: string; snapshot: string }> = [];
     let before = "";
     for (const item of items) {
       const menuChoices = choices.filter(choice => choice.menuId === item.menuId);
@@ -132,12 +133,16 @@ export async function POST(request: Request, { params }: { params: Promise<{ ses
         throw new SpicinessError("가격이 다른 매운맛 옵션은 이 화면에서 일괄 변경할 수 없습니다.");
       }
       if (existing.optionId !== replacement.optionId || existing.optionName !== replacement.optionName)
-        updates.push({ id: existing.id, itemId: item.itemId, optionId: replacement.optionId, optionName: replacement.optionName });
+        updates.push({ id: existing.id, itemId: item.itemId, optionId: replacement.optionId, optionName: replacement.optionName,
+          snapshot: JSON.stringify({ version: 1, modifierGroupId: Number(replacement.groupId), modifierOptionId: Number(replacement.optionId),
+            groupName: replacement.groupName, minSelect: Number(replacement.minSelect), maxSelect: Number(replacement.maxSelect),
+            isRequired: Boolean(replacement.required), optionName: replacement.optionName, qrDescription: replacement.qrDescription,
+            kitchenDescription: replacement.kitchenDescription ?? "", priceDelta: replacement.priceDelta, source: "OPTION", linkedMenuId: null }) });
     }
     if (!before) throw new SpicinessError("기존 매운맛 기록을 확인할 수 없습니다.");
     for (const update of updates) {
-      const [result] = await connection.execute<ResultSetHeader>(`UPDATE order_item_options SET modifier_option_id=?,option_name=?
-        WHERE order_item_option_id=?`, [update.optionId, update.optionName, update.id]);
+      const [result] = await connection.execute<ResultSetHeader>(`UPDATE order_item_options SET modifier_option_id=?,option_name=?,option_snapshot_json=?
+        WHERE order_item_option_id=?`, [update.optionId, update.optionName, update.snapshot, update.id]);
       if (result.affectedRows !== 1) throw new SpicinessError("옵션 변경 중 주문 정보가 바뀌었습니다.");
     }
     if (updates.length) await connection.execute(`INSERT INTO audit_logs

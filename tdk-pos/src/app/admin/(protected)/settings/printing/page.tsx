@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 import { getCurrentAdminStaff } from "@/lib/admin-auth";
 import { getReceiptAutoPrintAfterPayment } from "@/lib/receipt-auto-print-setting";
 import ReceiptAutoPrintSettingsForm from "@/app/pos/admin/settings/ReceiptAutoPrintSettingsForm";
+import QrLabelPrintSettingsForm from "./QrLabelPrintSettings";
 import styles from "../../../admin.module.css";
 
 export default async function AdminPrintingSettingsPage() {
@@ -18,6 +19,7 @@ export default async function AdminPrintingSettingsPage() {
         </div>
       </div>
       <ReceiptAutoPrintSettingsForm initialEnabled={receiptAutoPrint} />
+      <QrLabelPrintSettingsForm />
     </div>
   </div>;
 }

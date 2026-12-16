@@ -1,6 +1,7 @@
 import { and, eq, inArray } from "drizzle-orm";
 
 import { db } from "@/db";
+import { lockOrderVisits, OrderVisitScopeChanged } from "@/lib/order-visit-lock";
 import { diningTables, tableSessions } from "@/db/schema";
 import { getCurrentStaff } from "@/lib/auth";
 import { createPartyGroup, preparePartyMembershipChange } from "@/lib/party-group-store";
@@ -20,6 +21,7 @@ export async function POST(request: Request) {
     }
 
     const result = await db.transaction(async (tx) => {
+      await lockOrderVisits(tx, { tableIds: uniqueTableIds });
       const tables = await tx.select({ tableId: diningTables.tableId, tableNo: diningTables.tableNo })
         .from(diningTables)
         .where(and(inArray(diningTables.tableId, uniqueTableIds), eq(diningTables.isActive, 1)));
@@ -27,7 +29,7 @@ export async function POST(request: Request) {
 
       const sessions = await tx.select({ sessionId: tableSessions.sessionId, tableId: tableSessions.tableId, groupId: tableSessions.groupId })
         .from(tableSessions)
-        .where(and(inArray(tableSessions.tableId, uniqueTableIds), eq(tableSessions.status, "OPEN"))).for("update");
+        .where(and(inArray(tableSessions.tableId, uniqueTableIds), eq(tableSessions.status, "OPEN")));
       if (sessions.length !== uniqueTableIds.length) return { error: "선택된 테이블의 이용 상태가 변경되었습니다. 다시 확인해 주세요.", status: 409 as const };
 
       const tableNoById = new Map(tables.map(table => [table.tableId, table.tableNo]));
@@ -51,6 +53,7 @@ export async function POST(request: Request) {
     if ("error" in result) return Response.json({ success: false, message: result.error }, { status: result.status });
     return Response.json({ success: true, ...result });
   } catch (error) {
+    if (error instanceof OrderVisitScopeChanged) return Response.json({ success: false, message: error.message }, { status: 409 });
     const failure = error as { code?: string; cause?: { code?: string } };
     const code = failure.cause?.code ?? failure.code;
     if (code === "ER_LOCK_DEADLOCK" || code === "ER_LOCK_WAIT_TIMEOUT") {

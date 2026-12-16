@@ -33,6 +33,13 @@ test("QR cart price formatting uses a trailing won unit without a currency symbo
   assert.equal(formatQrCartPrice(Number.NaN), "0원");
 });
 
+test("cart displays the same KRW amount in every selected language", () => {
+  for (const locale of ["en", "ja", "zh-CN", "zh-TW"]) {
+    assert.equal(formatQrCartPrice(16000, locale), new Intl.NumberFormat(locale, { style: "currency", currency: "KRW", maximumFractionDigits: 0 }).format(16000));
+    assert.equal(formatQrCartPrice(Number.NaN, locale), new Intl.NumberFormat(locale, { style: "currency", currency: "KRW", maximumFractionDigits: 0 }).format(0));
+  }
+});
+
 test("ADM spice group title 맵기 선택 activates the QR spice selector and its fallback default", () => {
   assert.equal(isQrSpiceGroupName("맵기 선택"), true);
   assert.equal(isQrSpiceGroupName("  맵기   선택  "), true);
@@ -57,12 +64,12 @@ test("QR category order and menu IDs remain the source catalog order; modifiers 
   assert.deepEqual(groupQrModifiers(rows, 999), []);
 });
 
-test("browser language preference maps to supported locales and falls back to Korean", () => {
-  assert.equal(qrLocaleFromPreferences(["fr-FR", "zh-TW"]), "zh-CN");
+test("browser language preference maps to supported locales and falls back to English", () => {
+  assert.equal(qrLocaleFromPreferences(["fr-FR", "zh-TW"]), "zh-TW");
   assert.equal(qrLocaleFromPreferences(["ja-JP", "en-US"]), "ja");
   assert.equal(qrLocaleFromPreferences(["en-GB"]), "en");
   assert.equal(qrLocaleFromPreferences(["ko-KR"]), "ko");
-  assert.equal(qrLocaleFromPreferences(["fr-FR"]), "ko");
+  assert.equal(qrLocaleFromPreferences(["fr-FR"]), "en");
   assert.equal(QR_CART_STORAGE_KEY, "tdkon:qr-cart:v1");
   assert.equal(QR_LOCALE_STORAGE_KEY, "tdkon:qr-locale:v1");
 });
@@ -198,4 +205,12 @@ test("cart combines identical menu/options only, updates current catalog price, 
     { menuId: 7, qty: 101, options: [] }, { menuId: 7, qty: 1, options: [{ modifierOptionId: 999, qty: 1 }] }], catalog);
   assert.deepEqual(restored, cart);
   assert.deepEqual(normalizeQrCart("invalid", catalog), []);
+});
+
+test("cart retains the option revision selected by the customer and does not merge different revisions", () => {
+  const first = "a".repeat(64), second = "b".repeat(64);
+  const line = { menuId: 7, qty: 1, options: [{ modifierOptionId: 12, qty: 1 }], optionRevision: first };
+  const updatedMenu = { ...menu, optionRevision: second };
+  assert.deepEqual(normalizeQrCart([line], { ...catalog, menus: [updatedMenu] }), [line]);
+  assert.equal(addQrCartLine([line], { ...line, optionRevision: second }).length, 2);
 });

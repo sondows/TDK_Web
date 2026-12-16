@@ -7,9 +7,10 @@ import { syncRiceOrderItemStock } from "@/lib/rice-stock";
 import { hasConsistentPotSpiciness } from "@/lib/pos-pot-spiciness";
 import { isQrMenuAddonGroupForMenu, isQrMenuAddonGroupName } from "@/lib/qr-menu-addon-model";
 import { lockOrderMenus, recordOrderPromotions } from "@/lib/promotion-store";
+import { parseOrderOptionSnapshot, savedOptionName } from "@/lib/order-option-snapshot";
 
 type Tx = Parameters<Parameters<typeof import("@/db").db.transaction>[0]>[0];
-export type WaitOrderInputItem = { menuId: number; qty: number; options: Array<{ modifierOptionId: number; qty: number }> };
+export type WaitOrderInputItem = { menuId: number; qty: number; optionSnapshotVersion?: number | null; options: Array<{ modifierOptionId: number; qty: number; optionName?: string; unitPrice?: string; snapshot?: unknown }> };
 const cents = BigInt(100);
 function toCents(value: string) {
   const match = /^(-?)(\d+)(?:\.(\d{1,2}))?$/.exec(value);
@@ -89,20 +90,44 @@ export async function buildWaitOrderSnapshots(tx: Tx, items: WaitOrderInputItem[
     const menu = byMenu.get(item.menuId)!;
     const chosenIds = new Set(item.options.map(option => option.modifierOptionId));
     const groups = groupByMenu.get(menu.menuId) ?? [];
-    for (const group of groups) {
+    const snapshots = item.options.map(option => parseOrderOptionSnapshot(option.snapshot));
+    const hasSavedSnapshots = (item.optionSnapshotVersion === 1 || snapshots.length > 0) && snapshots.every(Boolean);
+    if (item.optionSnapshotVersion === 1 && !hasSavedSnapshots) throw new WaitOrderValidationError("저장된 주문 옵션 정보를 확인해 주세요.");
+    if (item.optionSnapshotVersion != null && item.optionSnapshotVersion !== 1) throw new WaitOrderValidationError("저장된 주문 옵션 버전을 확인해 주세요.");
+    if (!hasSavedSnapshots && item.options.some(option => option.snapshot != null)) throw new WaitOrderValidationError("저장된 주문 옵션 정보를 확인해 주세요.");
+    for (const group of hasSavedSnapshots ? [] : groups) {
       if (group.active !== 1) throw new WaitOrderValidationError("메뉴 옵션 구성이 변경되었습니다. 직원이 확인해 주세요.");
       const count = item.options.filter(selected => optionRows.some(option => option.menuId === menu.menuId && option.modifierGroupId === group.modifierGroupId && option.modifierOptionId === selected.modifierOptionId)).length;
       if (count < Math.max(group.minSelect, group.isRequired ? 1 : 0) || (!isQrMenuAddonGroupName(group.groupName) && count > group.maxSelect)) throw new WaitOrderValidationError("메뉴 옵션 구성이 변경되었습니다. 직원이 확인해 주세요.");
     }
     const options = item.options.map(selected => {
+      const stored = parseOrderOptionSnapshot(selected.snapshot);
+      if (hasSavedSnapshots && stored) {
+        if (stored.modifierOptionId !== selected.modifierOptionId || stored.optionName !== selected.optionName ||
+            (selected.unitPrice !== undefined && stored.priceDelta !== selected.unitPrice) ||
+            (stored.source === "MENU_ADDON" ? !Number.isInteger(selected.qty) || selected.qty < 1 || selected.qty > 99 : selected.qty !== 1)) throw new WaitOrderValidationError("저장된 주문 옵션 정보를 확인해 주세요.");
+        return { menuId: menu.menuId, modifierGroupId: stored.modifierGroupId, groupName: stored.groupName,
+          minSelect: stored.minSelect, maxSelect: stored.maxSelect, isRequired: Number(stored.isRequired),
+          modifierOptionId: stored.modifierOptionId, optionName: stored.optionName, priceDelta: stored.priceDelta,
+          linkedMenuId: stored.linkedMenuId, addonMenuName: null, addonMenuPrice: null,
+          isAddon: stored.source === "MENU_ADDON", optionSnapshot: stored, qty: selected.qty };
+      }
       const option = optionRows.find(row => row.menuId === menu.menuId && row.modifierOptionId === selected.modifierOptionId);
       if (!option || (isQrMenuAddonGroupName(option.groupName) ? !Number.isInteger(selected.qty) || selected.qty < 1 || selected.qty > 99 : selected.qty !== 1)) throw new WaitOrderValidationError("메뉴 옵션 구성이 변경되었습니다. 직원이 확인해 주세요.");
-      return { ...option, qty: selected.qty };
+      const optionName = savedOptionName(selected.optionName);
+      if (optionName === null) throw new WaitOrderValidationError("주문 당시 옵션 정보가 없어 직원 확인이 필요합니다.");
+      return { ...option, optionName, isAddon: isQrMenuAddonGroupName(option.groupName), optionSnapshot: null, qty: selected.qty };
     });
     if (chosenIds.size !== item.options.length) throw new WaitOrderValidationError("중복 옵션이 포함되어 있습니다.");
-    const regularOptionCents = options.filter(option => !isQrMenuAddonGroupName(option.groupName))
+    if (hasSavedSnapshots) {
+      for (const option of options) {
+        const group = options.filter(row => row.modifierGroupId === option.modifierGroupId);
+        if (group.some(row => row.groupName !== option.groupName || row.minSelect !== option.minSelect || row.maxSelect !== option.maxSelect || row.isRequired !== option.isRequired || row.isAddon !== option.isAddon) || group.length < Math.max(option.minSelect, option.isRequired ? 1 : 0) || (!option.isAddon && group.length > option.maxSelect)) throw new WaitOrderValidationError("저장된 주문 옵션 구성이 올바르지 않습니다.");
+      }
+    }
+    const regularOptionCents = options.filter(option => !option.isAddon)
       .reduce((sum, option) => sum + toCents(option.priceDelta) * BigInt(option.qty), BigInt(0));
-    const addonCents = options.filter(option => isQrMenuAddonGroupName(option.groupName))
+    const addonCents = options.filter(option => option.isAddon)
       .reduce((sum, option) => sum + toCents(option.priceDelta) * BigInt(option.qty), BigInt(0));
     const unitPriceCents = toCents(menu.price) + regularOptionCents;
     if (unitPriceCents < 0) throw new WaitOrderValidationError("현재 옵션 금액을 확인해 주세요.");
@@ -133,9 +158,10 @@ export async function insertWaitOrderAsPosOrder(tx: Tx, sessionId: number, staff
     const parentId = Number(parent.insertId);
     if (snapshot.options.length) await tx.insert(orderItemOptions).values(snapshot.options.map(option => ({
       orderItemId: parentId, modifierOptionId: option.modifierOptionId, optionName: option.optionName,
-      qty: isQrMenuAddonGroupName(option.groupName) ? option.qty : option.qty * snapshot.qty, unitPrice: option.priceDelta,
+      optionSnapshotJson: option.optionSnapshot ? JSON.stringify(option.optionSnapshot) : null,
+      qty: option.isAddon ? option.qty : option.qty * snapshot.qty, unitPrice: option.priceDelta,
       totalAmount: toDecimal(toCents(option.priceDelta) * BigInt(option.qty) *
-        (isQrMenuAddonGroupName(option.groupName) ? BigInt(1) : BigInt(snapshot.qty))),
+        (option.isAddon ? BigInt(1) : BigInt(snapshot.qty))),
     })));
     await syncRiceOrderItemStock(tx, parentId, snapshot.menu.menuId, snapshot.qty, staffId, true);
     for (const component of snapshot.components) {

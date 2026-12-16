@@ -4,13 +4,15 @@ import { readJsonResponse } from "@/lib/api-response";
 import { useMemo, useState } from "react";
 import KasiHolidayIntegration from "../business-hours/KasiHolidayIntegration";
 import {
-  businessHourLabel, businessHoursError, businessWeekday, EMPTY_BUSINESS_HOURS, getBusinessOperatingDate, getBusinessScheduleForDate,
+  businessHourLabel, businessHoursError, businessWeekday, effectiveHolidayRules, EMPTY_BUSINESS_HOURS, getBusinessOperatingDate, getBusinessScheduleForDate,
   QR_BUSINESS_MINUTE_OPTIONS, QR_WEEKDAY_LABELS, dateRangeError,
   type BusinessDateClosure, type BusinessHolidayRule, type BusinessHours, type BusinessHoursMode, type SpecialBusinessHours, type TodayBusinessOverride,
 } from "@/lib/qr-business-hours";
 
 type Props = {
   initialWeekly: BusinessHours[];
+  initialHolidayHours: BusinessHours | null;
+  initialKasiHolidays: Array<{ date: string }>;
   initialSpecialHours: SpecialBusinessHours[];
   initialBusinessHoursMode: BusinessHoursMode;
   initialClosedDates: BusinessDateClosure[];
@@ -90,12 +92,14 @@ function ScheduleFields({ value, onChange, title, special = false }: { value: Bu
   </div>;
 }
 
-export default function QrBusinessHoursSettings({ initialWeekly, initialSpecialHours, initialBusinessHoursMode, initialClosedDates, initialHolidayRules, initialTodayOverride, ownerSecurityState, initialError = "" }: Props) {
+export default function QrBusinessHoursSettings({ initialWeekly, initialHolidayHours, initialKasiHolidays, initialSpecialHours, initialBusinessHoursMode, initialClosedDates, initialHolidayRules, initialTodayOverride, ownerSecurityState, initialError = "" }: Props) {
   const legacyClosures = initialSpecialHours.filter(item => item.hours.closed).map(item => ({ id: `legacy-${item.date}`, startDate: item.date, endDate: item.date, reason: "" }));
   const initialNow = new Date();
-  const initialOperatingDate = getBusinessOperatingDate(initialWeekly, initialSpecialHours, initialNow, initialClosedDates, initialHolidayRules);
-  const initialOperatingHours = getBusinessScheduleForDate(initialWeekly, initialSpecialHours, initialOperatingDate, businessWeekday(initialOperatingDate), initialClosedDates, initialHolidayRules);
+  const initialEffectiveRules = effectiveHolidayRules(initialKasiHolidays, initialHolidayRules, initialHolidayHours ?? initialWeekly[0] ?? EMPTY_BUSINESS_HOURS);
+  const initialOperatingDate = getBusinessOperatingDate(initialWeekly, initialSpecialHours, initialNow, initialClosedDates, initialEffectiveRules);
+  const initialOperatingHours = getBusinessScheduleForDate(initialWeekly, initialSpecialHours, initialOperatingDate, businessWeekday(initialOperatingDate), initialClosedDates, initialEffectiveRules);
   const [weekly, setWeekly] = useState(initialWeekly);
+  const [holidayHours, setHolidayHours] = useState(() => ({ ...(initialHolidayHours ?? initialWeekly[0] ?? EMPTY_BUSINESS_HOURS) }));
   const [mode, setMode] = useState(initialBusinessHoursMode);
   const [specialHours, setSpecialHours] = useState(initialSpecialHours.filter(item => !item.hours.closed));
   const [closedDates, setClosedDates] = useState(() => [...initialClosedDates, ...legacyClosures.filter(legacy => !initialClosedDates.some(item => legacy.startDate >= item.startDate && legacy.startDate <= item.endDate))]);
@@ -118,8 +122,9 @@ export default function QrBusinessHoursSettings({ initialWeekly, initialSpecialH
     { key: "weekday", title: "평일 (월~금)", days: [1, 2, 3, 4, 5], value: weekly[1] ?? EMPTY_BUSINESS_HOURS },
     { key: "weekend", title: "주말 (토~일)", days: [6, 0], value: weekly[6] ?? EMPTY_BUSINESS_HOURS },
   ] : WEEK_ORDER.map(day => ({ key: String(day), title: QR_WEEKDAY_LABELS[day], days: [day], value: weekly[day] ?? EMPTY_BUSINESS_HOURS })), [mode, weekly]);
-  const todayBusinessDate = getBusinessOperatingDate(weekly, specialHours, new Date(), closedDates, holidayRules);
-  const todayBusinessHours = getBusinessScheduleForDate(weekly, specialHours, todayBusinessDate, businessWeekday(todayBusinessDate), closedDates, holidayRules);
+  const effectiveRules = effectiveHolidayRules(initialKasiHolidays, holidayRules, holidayHours);
+  const todayBusinessDate = getBusinessOperatingDate(weekly, specialHours, new Date(), closedDates, effectiveRules);
+  const todayBusinessHours = getBusinessScheduleForDate(weekly, specialHours, todayBusinessDate, businessWeekday(todayBusinessDate), closedDates, effectiveRules);
   const earlyCloseEnd = earlyCloseEnabled && earlyCloseMode === "AT" && earlyCloseTime ? scheduleOffset(todayBusinessHours, earlyCloseTime) : null;
   const earlyBreakEndOffset = earlyBreakEnabled && earlyBreakEnd ? scheduleOffset(todayBusinessHours, earlyBreakEnd) : null;
   const earlyCloseBreakConflict = earlyCloseEnd !== null && earlyBreakEndOffset !== null && earlyBreakEndOffset > earlyCloseEnd;
@@ -216,11 +221,12 @@ export default function QrBusinessHoursSettings({ initialWeekly, initialSpecialH
     try {
       const response = await fetch("/api/admin/qr-title/business-hours", {
         method: "PUT", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ weekly, specialHours, businessHoursMode: mode, closedDates, holidayRules }),
+        body: JSON.stringify({ weekly, holidayHours, specialHours, businessHoursMode: mode, closedDates, holidayRules }),
       });
-      const payload = await readJsonResponse(response, response.url, "API request") as { success?: boolean; message?: string; weekly?: BusinessHours[]; specialHours?: SpecialBusinessHours[]; businessHoursMode?: BusinessHoursMode; closedDates?: BusinessDateClosure[]; holidayRules?: BusinessHolidayRule[] };
+      const payload = await readJsonResponse(response, response.url, "API request") as { success?: boolean; message?: string; weekly?: BusinessHours[]; holidayHours?: BusinessHours; specialHours?: SpecialBusinessHours[]; businessHoursMode?: BusinessHoursMode; closedDates?: BusinessDateClosure[]; holidayRules?: BusinessHolidayRule[] };
       if (!response.ok || !payload.success || !payload.weekly || !payload.specialHours || !payload.closedDates || !payload.holidayRules) throw new Error(payload.message || "영업시간을 저장하지 못했습니다.");
       setWeekly(payload.weekly); setSpecialHours(payload.specialHours.filter(item => !item.hours.closed)); setMode(payload.businessHoursMode ?? mode);
+      if (payload.holidayHours) setHolidayHours(payload.holidayHours);
       setClosedDates(payload.closedDates); setHolidayRules(payload.holidayRules); setSaved(true);
     } catch (error) { setMessage(error instanceof Error ? error.message : "영업시간을 저장하지 못했습니다."); }
     finally { setBusy(false); }
@@ -263,6 +269,7 @@ export default function QrBusinessHoursSettings({ initialWeekly, initialSpecialH
         {([["DAILY", "매일 동일"], ["WEEKEND", "평일 / 주말"], ["WEEKLY", "요일별"]] as const).map(([value, label]) => <button aria-pressed={mode === value} className={`min-h-10 rounded-lg px-2 text-sm font-bold ${mode === value ? "bg-white text-blue-800 shadow-sm" : "text-slate-600 hover:bg-white/70"}`} key={value} onClick={() => switchMode(value)} type="button">{label}</button>)}
       </div>
       <div className="space-y-2.5">{groups.map(group => <div className="rounded-xl border border-slate-200 p-3" key={group.key}><ScheduleFields onChange={value => updateGroup(group.days, value)} title={group.title} value={group.value} /></div>)}</div>
+      <div className="rounded-xl border border-slate-200 p-3"><ScheduleFields onChange={value => { setHolidayHours(value); setSaved(false); }} title="공휴일" value={holidayHours} /></div>
     </div>
 
     <div className="space-y-2.5 border-t border-slate-100 pt-3">

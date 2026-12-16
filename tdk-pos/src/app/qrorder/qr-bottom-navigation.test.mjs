@@ -4,15 +4,26 @@ import test from "node:test";
 
 const menuClient = readFileSync(new URL("../qr/QrMenuClient.tsx", import.meta.url), "utf8");
 const orderHistory = readFileSync(new URL("./QrOrderHistory.tsx", import.meta.url), "utf8");
+const navigation = readFileSync(new URL("./QrBottomNavigation.tsx", import.meta.url), "utf8");
 
-test("the three-button QR navigation is rendered by order history only", () => {
+test("both table ordering and order history use the common bottom navigation", () => {
   assert.match(orderHistory, /<QrBottomNavigation\b/);
-  assert.doesNotMatch(menuClient, /import\s+QrBottomNavigation/);
-  assert.doesNotMatch(menuClient, /<QrBottomNavigation\b/);
+  assert.match(menuClient, /tableOrderMode && <QrBottomNavigation mode="order"/);
 });
 
-test("the order menu reserves only cart and safe-area space, and anchors its cart at the viewport bottom", () => {
-  assert.match(menuClient, /paddingBottom:\s*tableOrderMode\s*\?\s*`calc\(\$\{cartPeekHeight \+ 40\}px \+ env\(safe-area-inset-bottom\)\)`/);
-  assert.match(menuClient, /tableOrderMode\s*\?\s*"bottom-\[env\(safe-area-inset-bottom\)\] bg-white pb-4"\s*:\s*"bottom-0 bg-blue-700/);
-  assert.doesNotMatch(menuClient, /QR_BOTTOM_NAV_HEIGHT/);
+test("table navigation is inside the collapsible cart and inactive while closed", () => {
+  const cartStart = menuClient.indexOf("data-qr-cart-sheet");
+  const orderNav = menuClient.indexOf('<QrBottomNavigation mode="order"');
+  const cartEnd = menuClient.indexOf("</section>", cartStart);
+  assert.ok(cartStart >= 0 && orderNav > cartStart && orderNav < cartEnd);
+  assert.match(menuClient, /mode="order" inactive=\{!cartSheetOpen\}/);
+  assert.match(menuClient, /cartHeaderVisible = cartSheetOpen \|\| cartHasItems/);
+  assert.match(menuClient, /cartPeekHeight = cartHasItems \? 57\.6 : 17\.28/);
+  assert.match(navigation, /mode === "history" \? "fixed inset-x-0 bottom-0 z-50" : "relative shrink-0"/);
+  assert.match(navigation, /inert=\{covered \|\| inactive\}/);
+  assert.match(menuClient, /paddingBottom: tableOrderMode \? `calc\(\$\{cartPeekHeight\}px \+ env\(safe-area-inset-bottom\)\)`/);
+  assert.match(menuClient, /localStorage\.setItem\(cartStorageKey, JSON\.stringify\(cart\)\)/);
+  assert.match(menuClient, /router\.push\("\/qrorder"\)/);
+  assert.doesNotMatch(orderHistory, /router\.replace\("\/qrorder\/order"\)/);
+  assert.match(orderHistory, /pendingRefresh/);
 });

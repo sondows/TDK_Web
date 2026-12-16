@@ -13,7 +13,7 @@ export async function resolveQrOrderingAvailability(now = new Date()) {
       authEnabled: true,
     };
     const schedule = settings.timeMode === "BUSINESS_HOURS" ? await getQrBusinessHoursSchedule(now) : undefined;
-    return { availability: evaluateQrOrderingAvailability(settings, now, schedule), authEnabled: settings.authEnabled };
+    return { availability: evaluateQrOrderingAvailability(settings, now, schedule ? { ...schedule, holidayRules: schedule.effectiveHolidayRules } : undefined), authEnabled: settings.authEnabled };
   } catch (error) {
     console.error("QR ordering settings read failed", error);
     return { availability: QR_ORDERING_UNAVAILABLE, authEnabled: true };

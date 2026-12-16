@@ -1,7 +1,8 @@
 import { and, eq, inArray, isNull, or } from "drizzle-orm";
 
 import { db } from "@/db";
-import { diningTables, qrOrders, qrSessionInvites, qrSessions, tableSessionMerges, tableSessions } from "@/db/schema";
+import { lockOrderVisits, OrderVisitScopeChanged } from "@/lib/order-visit-lock";
+import { qrOrders, qrSessionInvites, qrSessions, tableSessionMerges, tableSessions } from "@/db/schema";
 import { getCurrentStaff } from "@/lib/auth";
 import { getCurrentHosStaff } from "@/lib/hos-auth";
 import { getPosLoginMode } from "@/lib/pos-login-mode";
@@ -22,10 +23,9 @@ export async function PATCH(_request: Request, { params }: { params: Promise<{ s
     if (tableSession.sessionKind !== "DINE_IN") return Response.json({ success: false, message: "포장 주문은 최종 결제완료로 종료해 주세요." }, { status: 409 });
     if (tableSession.status !== "OPEN") return Response.json({ success: false, message: "이미 종료되었거나 취소된 테이블입니다." }, { status: 409 });
     const closed = await db.transaction(async tx => {
-      if (tableSession.tableId !== null) await tx.select({ tableId: diningTables.tableId }).from(diningTables)
-        .where(eq(diningTables.tableId, tableSession.tableId)).for("update").limit(1);
+      await lockOrderVisits(tx, { sessionIds: [sessionId] });
       const [lockedSession] = await tx.select({ status: tableSessions.status, sessionKind: tableSessions.sessionKind,
-        tableId: tableSessions.tableId }).from(tableSessions).where(eq(tableSessions.sessionId, sessionId)).for("update").limit(1);
+        tableId: tableSessions.tableId }).from(tableSessions).where(eq(tableSessions.sessionId, sessionId)).limit(1);
       if (!lockedSession || lockedSession.status !== "OPEN" || lockedSession.sessionKind !== "DINE_IN" ||
         lockedSession.tableId !== tableSession.tableId) return { kind: "CONFLICT" as const };
       if ((await readVisitSettlement(tx, new Map([[sessionId, 0]]))).coupon.face > 0)
@@ -54,14 +54,15 @@ export async function PATCH(_request: Request, { params }: { params: Promise<{ s
         or(eq(tableSessionMerges.sourceSessionId, sessionId), eq(tableSessionMerges.destinationSessionId, sessionId)),
       ));
       return { kind: "CLOSED" as const };
-    });
+    }, { isolationLevel: "read committed" });
     if (closed.kind === "PENDING_QR") return Response.json({ success: false,
       message: `미처리 QR 주문 ${closed.count}건을 먼저 승인하거나 거절한 뒤 테이블을 종료해 주세요.` }, { status: 409 });
     if (closed.kind === "COUPON") return Response.json({ success: false,
       message: "선불쿠폰이 등록된 회차는 계산 화면에서 결제완료로 종료해 주세요." }, { status: 409 });
     if (closed.kind !== "CLOSED") return Response.json({ success: false, message: "이미 종료되었거나 취소된 테이블입니다." }, { status: 409 });
     return Response.json({ success: true, message: "테이블 사용을 종료했습니다." });
-  } catch {
+  } catch (error) {
+    if (error instanceof OrderVisitScopeChanged) return Response.json({ success: false, message: error.message }, { status: 409 });
     return Response.json({ success: false, message: "테이블 종료 처리에 실패했습니다." }, { status: 500 });
   }
 }

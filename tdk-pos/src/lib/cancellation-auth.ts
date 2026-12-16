@@ -6,3 +6,9 @@
 export function shouldRequireCancellationPin(fullOrderCancellation: boolean, program: "POS" | "HOS" = "POS") {
   return program === "POS" && fullOrderCancellation;
 }
+
+/** HOS identity must come from the verified HOS session even in POS shared mode. */
+export function resolveCancellationActor(input: { hosRequest: boolean; hosStaffId?: number; currentStaffId?: number; sharedMode: boolean; sharedStaffId?: number }) {
+  if (input.hosRequest) return input.hosStaffId;
+  return input.sharedMode ? input.sharedStaffId : input.currentStaffId;
+}

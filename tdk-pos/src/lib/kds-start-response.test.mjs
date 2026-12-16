@@ -182,6 +182,7 @@ function menuClickHarness({ grouped = false, delayed = false, simpleCook = false
   const potPredicate = declarations.get("hasSeparatePotControls").initializer;
   env.hasSeparatePotControls = runInNewContext(compile(`(${potPredicate.getText(ast)})`));
   env.canCountDownAddon = () => false;
+  env.canCountDownSimpleCook = () => false;
   for (const name of ["startTaskOptimistically", "requestPendingTaskStartUndo", "act", "changeStatus", "saveBoilTime", "elapsedSincePotStart",
     "handleIndividualTaskButton", "handleStatusButton", "handleTableButton", "toggleSimpleCookCompletion",
     "advanceCookingTableTasks", "cancelPotCompletion", "startWaitingTableTasks", "resetCompletedMenu"]) env[name] = load(name, env);

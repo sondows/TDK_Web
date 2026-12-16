@@ -1,5 +1,13 @@
 export type HosPeopleCount = { personCount: number; babyCount: number };
 
+export function formatHosPeopleCount(count: { personCount: number | null; babyCount: number | null } | null | undefined) {
+  if (!count) return null;
+  return [
+    count.personCount !== null && count.personCount > 0 ? `성인${count.personCount}` : null,
+    count.babyCount !== null && count.babyCount > 0 ? `아동${count.babyCount}` : null,
+  ].filter((label): label is string => label !== null).join(".") || null;
+}
+
 export function resolveHosPeopleCount(input: {
   personCount: number | null | undefined;
   babyCount: number | null | undefined;

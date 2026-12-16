@@ -1,8 +1,22 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mapQrPromotionDiscounts, previewIncrementalQrApprovalPromotions, qrPromotionRequestKey } from "./qr-promotion-preview-model.ts";
+import { canRequestQrPromotionPreview, mapQrPromotionDiscounts, previewIncrementalQrApprovalPromotions, qrPromotionRequestKey } from "./qr-promotion-preview-model.ts";
 
 const discount = { promotionId: 8, menuId: 12, name: "김 할인 행사", unitPrice: 1000, amount: 1000 };
+
+test("preview waits for a verified table and unambiguous visit, while entrance remains public", () => {
+  assert.equal(canRequestQrPromotionPreview("table", 1, "new", "checking", 1), false);
+  assert.equal(canRequestQrPromotionPreview("table", 1, "new", "invalid", 1), false);
+  assert.equal(canRequestQrPromotionPreview("table", null, "new", "valid", 1), false);
+  assert.equal(canRequestQrPromotionPreview("table", 1, null, "valid", 1), false);
+  assert.equal(canRequestQrPromotionPreview("table", 1, "conflict", "valid", 1), false);
+  assert.equal(canRequestQrPromotionPreview("table", 1, "new", "valid", 0), false);
+  assert.equal(canRequestQrPromotionPreview("table", 1, "new", "valid", 1), true);
+  assert.equal(canRequestQrPromotionPreview("table", 1, "42", "valid", 1), true);
+  assert.equal(canRequestQrPromotionPreview("table", 1, "42", "valid", 2, true), false);
+  assert.equal(canRequestQrPromotionPreview("entrance", null, null, "checking", 1), true);
+  assert.equal(canRequestQrPromotionPreview("entrance", null, null, "checking", 0), false);
+});
 
 test("maps only unambiguous menu and unit-price discounts to a single cart line", () => {
   const result = mapQrPromotionDiscounts([{ menuId: 12, unitPrice: 1000 }, { menuId: 13, unitPrice: 2000 }], [discount]);

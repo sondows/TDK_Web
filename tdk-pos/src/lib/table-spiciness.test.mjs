@@ -12,11 +12,11 @@ function loadProductionModule(path, mocks) {
   const code = ts.transpileModule(source, { compilerOptions: {
     module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022,
   } }).outputText;
-  const module = { exports: {} };
-  runInNewContext(code, { module, exports: module.exports, console, Response, Request, URL,
+  const fixtureModule = { exports: {} };
+  runInNewContext(code, { module: fixtureModule, exports: fixtureModule.exports, console, Response, Request, URL,
     require: name => name in mocks ? mocks[name] : nativeRequire(name),
   }, { filename: path });
-  return module.exports;
+  return fixtureModule.exports;
 }
 
 const spiciness = loadProductionModule("pos-pot-spiciness.ts", {
@@ -28,7 +28,8 @@ function fixture({ completedItemId = null, readyItemId = null, taskStatus = "COO
     menuId, status: index + 1 === readyItemId ? "READY" : "ORDERED" }));
   const choices = items.flatMap(item => [0, 2].filter(stage => !(missingChoice && item.menuId === 103 && stage === 0))
     .map(stage => ({ menuId: item.menuId, groupId: item.menuId + 1000, groupName: "매운맛",
-      optionId: item.menuId * 10 + stage, optionName: stage === 0 ? "0.안매움" : "2.약간매운맛", priceDelta: "0.00" })));
+      optionId: item.menuId * 10 + stage, optionName: stage === 0 ? "0.안매움" : "2.약간매운맛", priceDelta: "0.00",
+      minSelect: 1, maxSelect: 1, required: 1, qrDescription: "고객 안내", kitchenDescription: "새 조리법" })));
   const savedOptions = items.map(item => ({ id: item.itemId + 100, itemId: item.itemId,
     optionId: item.menuId * 10 + 2, optionName: "2.약간매운맛", unitPrice: "0.00", groupId: item.menuId + 1000 }));
   savedOptions.push({ id: 999, itemId: 1, optionId: 900, optionName: "공기밥", unitPrice: "0.00", groupId: 900 });
@@ -83,7 +84,8 @@ test("one session-wide change updates each stew option and emits one KDS alert",
   assert.equal(response.status, 200);
   const result = await response.json();
   assert.equal(result.changedCount, 3);
-  assert.deepEqual(calls.updates.map(values => values[2]), [101, 102, 103]);
+  assert.deepEqual(calls.updates.map(values => values[3]), [101, 102, 103]);
+  assert.ok(calls.updates.every(values => JSON.parse(values[2]).kitchenDescription === "새 조리법"));
   assert.equal(calls.audits.length, 1);
   assert.match(calls.audits[0][4], /10번 테이블 매운맛 변경: 2\.약간매운맛 → 0\.안매움/);
   assert.equal(calls.commits, 1);
@@ -97,7 +99,7 @@ test("a completed stew in the same table blocks the option dialog and the whole 
   assert.equal((await checkResponse.json()).message, "조리완료된 메뉴에서는 매운맛을 변경할 수 없습니다.");
   assert.equal((await change()).status, 409);
   assert.equal(calls.updates.length, 0);
-  assert.equal(calls.updates.some(values => values[2] === 999), false);
+  assert.equal(calls.updates.some(values => values[3] === 999), false);
   assert.equal(calls.audits.length, 0);
 });
 

@@ -6,10 +6,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import { getMenuChoice } from "@/lib/menu-choice-selection";
-import { clampHosRemainingQuantity, getHosCancellationQuantity } from "@/lib/hos-order-quantity";
+import { clampHosRemainingQuantity, getHosCancellationQuantity, setHosCancellationDraft } from "@/lib/hos-order-quantity";
 import { getHosMenuCategoryAtTop, getHosMenuTailSpacerHeight } from "@/lib/hos-menu-scroll";
 import { initialAdultCountFromStewOrder } from "@/lib/initial-table-person-count";
-import { resolveHosPeopleCount, type HosPeopleCount } from "@/lib/hos-people-count";
+import { formatHosPeopleCount, resolveHosPeopleCount, type HosPeopleCount } from "@/lib/hos-people-count";
+import { canShowHosConfirmedDiscounts, validHosConfirmedAmounts, type HosConfirmedAmounts, type HosConfirmedDiscounts } from "@/lib/hos-confirmed-discount-display";
 import { formatTradeBalance, tradeDescription, tradeTypeLabel, type CustomerTradeDetail, type CustomerTradeDetailResponse,
   type CustomerTradeResponse, type CustomerTradeRow } from "@/lib/customer-trade";
 import HosTableCanvas from "./HosTableCanvas";
@@ -22,6 +23,7 @@ import { formatHosNavBadge } from "@/lib/hos-nav-counts";
 import { shouldShowHosEmptyTableState } from "@/lib/hos-table-view-state";
 import { useTvQrAuthCode } from "@/lib/use-tv-qr-auth-code";
 import { HOS_PERSON_SETTINGS_DEFAULTS, normalizeHosPersonSettings, type HosPersonSettings } from "@/lib/hos-person-settings";
+import { captureHosFullCancelTarget, isHosFullCancelTargetCurrent, type HosFullCancelTarget } from "@/lib/hos-full-cancel-ui";
 
 type TableRow = {
   tableId: number; tableNo: string; tableName: string | null; positionX: number; positionY: number;
@@ -38,7 +40,10 @@ type TableDetail = {
   table: { tableId: number; tableNo: string; tableName: string | null };
   session: { sessionId: number; relatedSessionIds: number[]; customerId: number | null; customerName: string | null; personCount: number; babyCount: number } | null;
   orders: Array<{ orderId: number; status: string; orderedAt: string; totalAmount: string; items: OrderItem[] }>;
+  orderSnapshot: string;
   promotionDiscount: number;
+  confirmedAmounts?: HosConfirmedAmounts;
+  confirmedDiscounts?: HosConfirmedDiscounts;
 };
 type HosCustomer = { customerId: number; name: string; isPaymentManaged: boolean; createdAt: string; tradeBalance?: number };
 type TradePeriod = "all" | "90" | "30" | "month";
@@ -137,6 +142,7 @@ export default function HosHome({ staffLoginId, idleResetSeconds }: { staffLogin
   const [cancellations, setCancellations] = useState<PendingCancel[]>([]);
   const [pendingTableId, setPendingTableId] = useState<number | null>(null);
   const [cancelMode, setCancelMode] = useState(false);
+  const [fullCancelTarget, setFullCancelTarget] = useState<HosFullCancelTarget | null>(null);
   const [activeCategoryId, setActiveCategoryId] = useState<number | null>(null);
   const [cartFlights, setCartFlights] = useState<CartFlight[]>([]);
   const [cartSheetOpen, setCartSheetOpen] = useState(false);
@@ -274,6 +280,7 @@ export default function HosHome({ staffLoginId, idleResetSeconds }: { staffLogin
   }, []);
 
   const returnToTables = useCallback(() => {
+    setFullCancelTarget(null);
     detailRequestVersionRef.current += 1;
     activeDetailTableIdRef.current = null;
     setDetail(null); setScreen("tables"); setError("");
@@ -321,7 +328,7 @@ export default function HosHome({ staffLoginId, idleResetSeconds }: { staffLogin
         return;
       }
       detailBackGuardRef.current = false;
-      if (busyRef.current || sendLock.current) {
+      if (busyRef.current || sendLock.current || fullCancelLockRef.current) {
         setError("처리 중에는 주문 화면에서 나갈 수 없습니다.");
         window.history.pushState({ ...(window.history.state ?? {}), hosDetailBackGuard: true }, "", window.location.href);
         detailBackGuardRef.current = true;
@@ -504,7 +511,7 @@ export default function HosHome({ staffLoginId, idleResetSeconds }: { staffLogin
   }, [loadCatalog, screen]);
 
   const refreshDetail = useCallback(async (tableId: number) => {
-    if (activeDetailTableIdRef.current !== tableId) return;
+    if (activeDetailTableIdRef.current !== tableId || fullCancelLockRef.current) return;
     if (detailRequestsInFlightRef.current.has(tableId)) return;
     detailRequestsInFlightRef.current.add(tableId);
     const requestVersion = ++detailRequestVersionRef.current;
@@ -512,6 +519,7 @@ export default function HosHome({ staffLoginId, idleResetSeconds }: { staffLogin
       const response = await readJson<TableDetail>(await fetchHos(`/api/hos/tables/${tableId}`, { cache: "no-store" }));
       if (requestVersion !== detailRequestVersionRef.current || activeDetailTableIdRef.current !== tableId ||
         response.table.tableId !== tableId) return;
+      setFullCancelTarget(current => current && !isHosFullCancelTargetCurrent(current, tableId, response.session?.sessionId) ? null : current);
       setDetail(response);
     } catch (cause) {
       if (requestVersion === detailRequestVersionRef.current && activeDetailTableIdRef.current === tableId) {
@@ -593,6 +601,7 @@ export default function HosHome({ staffLoginId, idleResetSeconds }: { staffLogin
   }, [balanceCustomerId, screen, selectedTrade]);
 
   async function openTable(table: TableRow) {
+    setFullCancelTarget(null);
     const hasPendingChanges = draft.length > 0 || cancellations.length > 0;
     if (hasPendingChanges && pendingTableId !== table.tableId) {
       setError("미전송 주문 변경사항이 있습니다. 같은 테이블로 돌아가 주문완료하거나 취소해 주세요.");
@@ -737,14 +746,11 @@ export default function HosHome({ staffLoginId, idleResetSeconds }: { staffLogin
   }
 
   function changeKeepQuantity(item: OrderItem & { orderStatus: string }, delta: number) {
-    if (!detail || !cancelMode || item.itemType === "COMPONENT" || item.effectiveQty <= 0 ||
+    if (!detail || !cancelMode || busy || item.itemType === "COMPONENT" || item.effectiveQty <= 0 ||
       !["OPEN", "ACCEPTED"].includes(item.orderStatus)) return;
     const current = cancellations.find(row => row.orderItemId === item.orderItemId)?.keepQty ?? item.effectiveQty;
     const keepQty = clampHosRemainingQuantity(item.effectiveQty, current + delta);
-    setCancellations(rows => {
-      const withoutItem = rows.filter(row => row.orderItemId !== item.orderItemId);
-      return keepQty === item.effectiveQty ? withoutItem : [...withoutItem, { orderItemId: item.orderItemId, keepQty }];
-    });
+    setCancellations(rows => setHosCancellationDraft(rows, item.orderItemId, item.effectiveQty, keepQty));
     if (keepQty < item.effectiveQty || draft.length || cancellations.some(row =>
       row.orderItemId !== item.orderItemId && row.keepQty < (orderItems.find(orderItem => orderItem.orderItemId === row.orderItemId)?.effectiveQty ?? 0))) {
       setPendingTableId(detail.table.tableId);
@@ -799,23 +805,20 @@ export default function HosHome({ staffLoginId, idleResetSeconds }: { staffLogin
     }
   }
 
-  async function sendChanges(options?: { cancellationOverrides?: PendingCancel[]; orderItemsOverride?: Array<OrderItem & { orderStatus: string }>;
-    currentSessionIdOverride?: number; keepDetailOpenAfterCancel?: boolean; returnToDetailAfterOrder?: boolean }) {
-    const cancellationRows = options?.cancellationOverrides ?? cancellations;
-    const cancellationSourceItems = options?.orderItemsOverride ?? orderItems;
-    const cancellationRequests = cancellationRows.map(item => {
-      const orderItem = cancellationSourceItems.find(candidate => candidate.orderItemId === item.orderItemId);
+  async function sendChanges(options?: { returnToDetailAfterOrder?: boolean }) {
+    const cancellationRequests = cancellations.map(item => {
+      const orderItem = orderItems.find(candidate => candidate.orderItemId === item.orderItemId);
       return orderItem ? { orderItemId: item.orderItemId,
         qty: getHosCancellationQuantity(orderItem.effectiveQty, item.keepQty) } : null;
     }).filter((item): item is { orderItemId: number; qty: number } => item !== null && item.qty > 0);
     const submittingCancellations = cancelMode && cancellationRequests.length > 0;
-    if (!detail || busy || sendLock.current || (cancelMode && !submittingCancellations) || (!cancelMode && !draft.length)) return;
+    if (!detail || busy || sendLock.current || fullCancelLockRef.current || (cancelMode && !submittingCancellations) || (!cancelMode && !draft.length)) return;
     sendLock.current = true; setBusy(true); setError("");
     try {
       if (submittingCancellations) {
         const response = await fetchHos("/api/order-items/cancellations/batch", {
           method: "POST", headers: { "Content-Type": "application/json", "X-TDK-Program": "HOS" },
-          body: JSON.stringify({ currentSessionId: options?.currentSessionIdOverride ?? detail.session?.sessionId,
+          body: JSON.stringify({ currentSessionId: detail.session?.sessionId,
             reason: cancellationReason, detail: cancellationDetail.trim(),
             cancellations: cancellationRequests }),
         });
@@ -844,32 +847,6 @@ export default function HosHome({ staffLoginId, idleResetSeconds }: { staffLogin
           body: orderSubmission(pendingOrderSubmission, sessionId, items),
         }));
         pendingOrderSubmission.current = null;
-      }
-      if (submittingCancellations && options?.keepDetailOpenAfterCancel) {
-        showSuccessToast("전체 주문을 취소했습니다.", "center");
-        setCancellations([]);
-        setCancelMode(false);
-        setPendingTableId(draft.length ? detail.table.tableId : null);
-        const tableId = detail.table.tableId;
-        const requestVersion = ++detailRequestVersionRef.current;
-        activeDetailTableIdRef.current = tableId;
-        try {
-          const latest = await readJson<TableDetail>(await fetchHos(`/api/hos/tables/${tableId}`, { cache: "no-store" }));
-          if (requestVersion === detailRequestVersionRef.current && activeDetailTableIdRef.current === tableId && latest.table.tableId === tableId) {
-            setDetail(latest);
-            setScreen("detail");
-            setError("");
-          }
-        } catch {
-          if (requestVersion === detailRequestVersionRef.current && activeDetailTableIdRef.current === tableId) {
-            setDetail(null);
-            activeDetailTableIdRef.current = null;
-            setScreen("tables");
-            await loadTables();
-            setError("취소는 완료됐지만 최신 주문내역을 불러오지 못했습니다. 테이블을 다시 열어 확인해 주세요.");
-          }
-        }
-        return;
       }
       if (!submittingCancellations && options?.returnToDetailAfterOrder) {
         const tableId = detail.table.tableId;
@@ -906,46 +883,58 @@ export default function HosHome({ staffLoginId, idleResetSeconds }: { staffLogin
   }
 
   async function cancelAllExistingOrders() {
-    if (!detail || !cancelMode || !cancellableItems.length || busy || sendLock.current || fullCancelLockRef.current) return;
+    const target = fullCancelTarget;
+    if (!target || !detail || !cancelMode || busy || sendLock.current || fullCancelLockRef.current ||
+      activeDetailTableIdRef.current !== target.tableId || !isHosFullCancelTargetCurrent(target, detail.table.tableId, detail.session?.sessionId)) return;
     fullCancelLockRef.current = true;
     setBusy(true);
     setError("");
-    const tableId = detail.table.tableId;
+    detailRequestVersionRef.current += 1;
+    let message = "";
+    let success = false;
     try {
-      const latest = await readJson<TableDetail>(await fetchHos(`/api/hos/tables/${tableId}`, { cache: "no-store" }));
-      if (latest.table.tableId !== tableId || !latest.session?.sessionId || detail?.table.tableId !== tableId ||
-        activeDetailTableIdRef.current !== tableId) {
-        throw new Error("현재 테이블의 최신 주문을 확인할 수 없습니다. 화면을 새로 확인해 주세요.");
-      }
-      const latestOrderItems = latest.orders.flatMap(order => order.items
-        .filter(item => item.itemType !== "COMPONENT" && item.effectiveQty > 0)
-        .map(item => ({ ...item, orderStatus: order.status })));
-      const latestCancellableItems = latestOrderItems.filter(item => ["OPEN", "ACCEPTED"].includes(item.orderStatus)
-        && item.status !== "CANCELLED");
-      if (!latestCancellableItems.length) {
-        setDetail(latest);
-        setCancellations([]);
-        setCancelMode(false);
-        setPendingTableId(draft.length ? tableId : null);
-        setError("취소 가능한 기존 주문이 없습니다.");
-        return;
-      }
-      const allCancellations = latestCancellableItems.map(item => ({ orderItemId: item.orderItemId, keepQty: 0 }));
-      setDetail(latest);
-      setCancellations(allCancellations);
-      setPendingTableId(tableId);
-      await sendChanges({ cancellationOverrides: allCancellations, orderItemsOverride: latestOrderItems,
-        currentSessionIdOverride: latest.session.sessionId, keepDetailOpenAfterCancel: true });
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "최신 주문을 확인하지 못해 전체취소를 진행하지 않았습니다.");
+      const response = await fetchHos(`/api/hos/tables/${target.tableId}/cancel-all-orders`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId: target.sessionId, orderSnapshot: target.orderSnapshot }),
+      });
+      const result = await readJsonResponse(response, response.url, "전체 주문취소").catch(() => null) as { success?: boolean; message?: string } | null;
+      success = response.ok && result?.success === true;
+      if (!success) message = response.status === 409 || response.status === 401 || response.status === 400
+        ? result?.message || `요청에 실패했습니다. (HTTP ${response.status})`
+        : "처리 결과를 확인할 수 없습니다. 주문내역을 다시 확인해 주세요.";
+    } catch {
+      message = "처리 결과를 확인할 수 없습니다. 주문내역을 다시 확인해 주세요.";
     } finally {
+      setFullCancelTarget(null);
+      setCancellations([]);
+      setPendingTableId(draft.length ? target.tableId : null);
+      if (success) setCancelMode(false);
+      const requestVersion = ++detailRequestVersionRef.current;
+      let refreshed = false;
+      try {
+        const latest = await readJson<TableDetail>(await fetchHos(`/api/hos/tables/${target.tableId}`, { cache: "no-store" }));
+        if (requestVersion === detailRequestVersionRef.current && activeDetailTableIdRef.current === target.tableId && latest.table.tableId === target.tableId) {
+          setDetail(latest);
+          refreshed = true;
+        }
+      } catch { /* Keep cancellation blocked until a fresh detail is loaded. */ }
+      if (!refreshed && activeDetailTableIdRef.current === target.tableId) {
+        setDetail(null);
+        activeDetailTableIdRef.current = null;
+        setScreen("tables");
+        message = success ? "취소는 완료됐지만 최신 주문내역을 불러오지 못했습니다. 테이블을 다시 열어 확인해 주세요."
+          : `${message || "처리 결과를 확인할 수 없습니다."} 최신 주문내역을 불러오지 못했습니다. 테이블을 다시 열어 확인해 주세요.`;
+      }
+      await loadTables();
+      if (message) setError(message);
+      if (success) showSuccessToast("전체 주문을 취소했습니다.", "center");
       fullCancelLockRef.current = false;
       setBusy(false);
     }
   }
 
   async function completeOrder() {
-    if (!detail || busy || sendLock.current) return;
+    if (!detail || busy || sendLock.current || fullCancelLockRef.current) return;
     const cancellationRequests = cancellations.map(item => {
       const orderItem = orderItems.find(candidate => candidate.orderItemId === item.orderItemId);
       return orderItem ? getHosCancellationQuantity(orderItem.effectiveQty, item.keepQty) : 0;
@@ -970,7 +959,7 @@ export default function HosHome({ staffLoginId, idleResetSeconds }: { staffLogin
   }
 
   function requestLeaveDetail() {
-    if (busy || sendLock.current || leaveCartLockRef.current) return;
+    if (busy || sendLock.current || fullCancelLockRef.current || leaveCartLockRef.current) return;
     const currentDraft = draftRef.current;
     if (!currentDraft.length) {
       returnToTables();
@@ -1066,6 +1055,7 @@ export default function HosHome({ staffLoginId, idleResetSeconds }: { staffLogin
     stewOrderCount: stewOrderPeopleCount,
     savedOverride: storedPeopleOverride,
   });
+  const currentPeopleLabel = formatHosPeopleCount(currentPeopleCount);
   const confirmedOrderAmount = detail?.orders.reduce((sum, order) => sum + Number(order.totalAmount || 0), 0) ?? 0;
   const promotionDiscount = detail?.promotionDiscount ?? 0;
   const productSubtotal = orderItems.reduce((sum, item) => sum +
@@ -1078,14 +1068,26 @@ export default function HosHome({ staffLoginId, idleResetSeconds }: { staffLogin
     return sum + (Number(menu?.price ?? 0) + optionAmount) * item.qty;
   }, 0);
   const cartHasItems = draftQuantityTotal > 0;
-  const cartPeekHeight = cartHasItems ? 57.6 : 17.28;
+  const cartPeekHeight = cartHasItems ? 57.6 : 19;
   const orderAmount = promotionDiscount > 0 ? Math.max(0, productSubtotal - promotionDiscount) : confirmedOrderAmount;
+  const confirmedDiscounts = detail?.confirmedDiscounts;
+  const itemIds = new Map((detail?.orders ?? []).flatMap(order => order.items
+    .filter(item => item.itemType !== "COMPONENT" && item.effectiveQty > 0)
+    .map(item => [item.orderItemId, { orderId: order.orderId, menuId: item.menuId }] as const)));
+  const confirmedAmounts = validHosConfirmedAmounts(detail?.confirmedAmounts) ? detail.confirmedAmounts : null;
+  const showConfirmedDiscounts = canShowHosConfirmedDiscounts(confirmedDiscounts, detail?.confirmedAmounts, promotionDiscount, itemIds, cancelMode);
   const cancellableItems = orderItems.filter(item => ["OPEN", "ACCEPTED"].includes(item.orderStatus) && item.status !== "CANCELLED");
   const cancellationRequests = cancellations.map(item => {
     const orderItem = orderItems.find(candidate => candidate.orderItemId === item.orderItemId);
     return orderItem ? { orderItemId: item.orderItemId,
       qty: getHosCancellationQuantity(orderItem.effectiveQty, item.keepQty) } : null;
   }).filter((item): item is { orderItemId: number; qty: number } => item !== null && item.qty > 0);
+  const visibleOrderItems = cancelMode ? orderItems.filter(item =>
+    (cancellations.find(row => row.orderItemId === item.orderItemId)?.keepQty ?? item.effectiveQty) > 0) : orderItems;
+  const pendingCancelGross = cancellationRequests.reduce((sum, row) => {
+    const item = orderItems.find(entry => entry.orderItemId === row.orderItemId);
+    return sum + (item?.itemType === "SERVICE" ? 0 : Number(item?.unitPrice ?? 0) * row.qty);
+  }, 0);
   const menuSections = (catalog?.categories ?? []).map(category => ({ ...category,
     displayName: category.name,
     menus: (catalog?.menus ?? []).filter(menu => menu.categoryId === category.categoryId),
@@ -1362,11 +1364,15 @@ export default function HosHome({ staffLoginId, idleResetSeconds }: { staffLogin
       <div className="flex min-h-12 items-center justify-between gap-2">
         <div className="flex min-w-0 shrink items-center gap-2">
           <button aria-label="테이블 배치로 돌아가기" className="flex min-h-11 min-w-0 shrink items-center gap-1.5 whitespace-nowrap bg-transparent pr-1 text-2xl font-bold text-slate-700 disabled:opacity-50" disabled={busy} onClick={requestLeaveDetail} type="button"><svg aria-hidden="true" className="size-6 shrink-0" fill="none" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.75" /></svg><span>{"\uC8FC\uBB38\uB0B4\uC5ED"}</span></button>
-          <span className="shrink-0 text-xs font-medium text-slate-400">No.{detail?.table.tableNo}</span>
+          <span className="flex shrink-0 items-baseline whitespace-nowrap"><span className="text-xs font-medium text-slate-400">No.</span><span className="text-2xl font-medium text-slate-400">{detail?.table.tableNo}</span></span>
         </div>
         <div className="flex min-w-0 shrink items-center justify-end gap-2">
           {activeCustomerName && <span className="max-w-[25vw] truncate text-right text-sm font-semibold text-slate-700" title={activeCustomerName}>{activeCustomerName}</span>}
-          <strong className="shrink-0 text-sm font-bold text-blue-700">{currentPeopleCount.personCount}/{currentPeopleCount.babyCount}</strong>
+          {cancelMode ? cancellableItems.length > 0 && <button aria-label="전체 주문취소" className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-[#FCE5E5] text-[#C62828] disabled:opacity-50" disabled={busy || !detail?.session || !/^[0-9a-f]{64}$/.test(detail.orderSnapshot ?? "")} onClick={() => {
+            if (!detail || fullCancelLockRef.current || sendLock.current) return;
+            setFullCancelTarget(captureHosFullCancelTarget(detail));
+          }} type="button"><svg aria-hidden="true" className="size-6" fill="none" stroke="currentColor" strokeWidth="1.8" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 3v7m4-7v7" strokeLinecap="round" strokeLinejoin="round" /></svg></button>
+            : currentPeopleLabel && <strong className="shrink-0 text-sm font-bold text-blue-700">{currentPeopleLabel}</strong>}
         </div>
       </div>
 
@@ -1482,8 +1488,8 @@ export default function HosHome({ staffLoginId, idleResetSeconds }: { staffLogin
     {screen === "detail" && detail && <section className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col p-3">
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-[calc(4.5rem+env(safe-area-inset-bottom)+0.75rem)]">
         <section aria-label="주문내역">
-          {orderItems.length ? <div className="divide-y divide-slate-100">
-            {orderItems.map(item => {
+          {visibleOrderItems.length ? <div>
+            {visibleOrderItems.map(item => {
               const pending = cancellations.find(row => row.orderItemId === item.orderItemId);
               const keepQty = pending?.keepQty ?? item.effectiveQty;
               const canCancel = cancelMode && ["OPEN", "ACCEPTED"].includes(item.orderStatus) && item.status !== "CANCELLED";
@@ -1491,23 +1497,29 @@ export default function HosHome({ staffLoginId, idleResetSeconds }: { staffLogin
               const itemAmount = Number(item.unitPrice || 0) * displayQty;
               const optionNames = item.options.map(option => option.optionName);
               return <article className={`py-3 ${pending && keepQty < item.effectiveQty ? "bg-red-50" : ""}`} key={item.orderItemId}>
-                <div className={`grid items-center gap-x-2 ${canCancel ? "grid-cols-[minmax(0,1fr)_7rem_4.5rem]" : "grid-cols-[minmax(0,1fr)_auto_4.5rem]"}`}>
+                <div className={`grid items-center gap-x-1 ${cancelMode ? "grid-cols-[minmax(0,1fr)_6.25rem_2.25rem_4.5rem]" : "grid-cols-[minmax(0,1fr)_auto_4.5rem]"}`}>
                   <div className="flex min-w-0 items-baseline gap-1.5 whitespace-nowrap">
-                    <strong className={`${optionNames.length > 0 ? "max-w-[55%]" : "max-w-full"} min-w-0 shrink-0 truncate text-lg font-bold text-slate-900`} title={item.itemName}>{item.itemName}</strong>
-                    {optionNames.length > 0 && <span className="min-w-0 flex-1 truncate text-[13px] leading-tight text-slate-400" title={optionNames.join(" · ")}>{optionNames.join(" · ")}</span>}
+                    <strong className={`${!cancelMode && optionNames.length > 0 ? "max-w-[55%]" : "max-w-full"} min-w-0 shrink-0 truncate text-lg font-bold text-slate-900`} title={cancelMode && optionNames.length ? `${item.itemName} (${optionNames.join(" · ")})` : item.itemName}>{item.itemName}</strong>
+                    {!cancelMode && optionNames.length > 0 && <span className="min-w-0 flex-1 truncate text-[13px] leading-tight text-slate-400" title={optionNames.join(" · ")}>{optionNames.join(" · ")}</span>}
                   </div>
-                  {canCancel ? <div aria-label={`${item.itemName} 남길 수량`} className="flex w-28 items-center justify-center gap-1.5">
-                    <button aria-label={`${item.itemName} 남길 수량 감소`} aria-hidden={!canCancel} className={`size-9 shrink-0 rounded-lg bg-slate-100 text-[21px] font-bold disabled:opacity-40 ${canCancel ? "" : "invisible"}`} disabled={!canCancel || keepQty <= 0} onClick={() => changeKeepQuantity(item, -1)} tabIndex={canCancel ? 0 : -1} type="button">−</button>
+                  {canCancel ? <div aria-label={`${item.itemName} ${optionNames.join(" ")} 남길 수량`} className="flex w-[6.25rem] items-center justify-center gap-1">
+                    <button aria-label={`${item.itemName} ${optionNames.join(" ")} 남길 수량 감소`} className="size-9 shrink-0 rounded-lg bg-[#E4E7EB] text-[21px] font-bold text-[#374151] active:bg-slate-300 disabled:opacity-40" disabled={busy || keepQty <= 0} onClick={() => changeKeepQuantity(item, -1)} type="button">−</button>
                     <strong className="min-w-5 text-center text-[17px]">{money(displayQty)}</strong>
-                    <button aria-label={`${item.itemName} 남길 수량 증가`} aria-hidden={!canCancel} className={`size-9 shrink-0 rounded-lg bg-slate-100 text-[21px] font-bold disabled:opacity-40 ${canCancel ? "" : "invisible"}`} disabled={!canCancel || keepQty >= item.effectiveQty} onClick={() => changeKeepQuantity(item, 1)} tabIndex={canCancel ? 0 : -1} type="button">+</button>
-                  </div> : <strong className="shrink-0 whitespace-nowrap text-[15px] font-semibold text-slate-700">× {money(displayQty)}</strong>}
+                    <button aria-label={`${item.itemName} ${optionNames.join(" ")} 남길 수량 증가`} className="size-9 shrink-0 rounded-lg bg-[#E4E7EB] text-[21px] font-bold text-[#374151] active:bg-slate-300 disabled:opacity-40" disabled={busy || keepQty >= item.effectiveQty} onClick={() => changeKeepQuantity(item, 1)} type="button">+</button>
+                  </div> : <strong className="shrink-0 whitespace-nowrap text-center text-[15px] font-semibold text-slate-700">× {money(displayQty)}</strong>}
+                  {cancelMode && (canCancel ? <button aria-label={`${item.itemName} ${optionNames.join(" ")} 전체 취소 대상`} title={`${item.itemName} ${optionNames.join(" ")} 전체 취소 대상`} className="flex size-9 items-center justify-center rounded-lg bg-[#FCE5E5] text-[#C62828] active:bg-red-200 disabled:opacity-40" disabled={busy} onClick={() => changeKeepQuantity(item, -keepQty)} type="button"><svg aria-hidden="true" className="size-5" fill="none" stroke="currentColor" strokeWidth="1.8" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 3v7m4-7v7" strokeLinecap="round" strokeLinejoin="round" /></svg></button> : <span />)}
                   <strong className="min-w-[4.5rem] text-right text-[17px] font-semibold text-slate-800">{money(itemAmount)}</strong>
                 </div>
+                {showConfirmedDiscounts && confirmedDiscounts?.byItem.filter(line => line.orderItemId === item.orderItemId).map((line, index) => <div className="grid grid-cols-[minmax(0,1fr)_4.5rem] items-center gap-x-2 text-[14px] font-semibold text-[#C62828]" key={`${line.eventId ?? "item"}-${index}`}>
+                  <span className="min-w-0 break-words">{line.name}</span><span className="text-right tabular-nums">-{money(line.amount)}</span>
+                </div>)}
+                {cancelMode && optionNames.length > 0 && orderItems.some(other => other.orderItemId !== item.orderItemId && other.itemName === item.itemName) && <details className="text-xs text-slate-500"><summary className="min-h-8 cursor-pointer pt-2">옵션 확인</summary><span>{optionNames.join(" · ")}</span></details>}
                 {pending && keepQty < item.effectiveQty && <p className="mt-0.5 text-[13px] font-medium text-red-600">{item.effectiveQty - keepQty}개 취소 예정</p>}
                 {cancelMode && !canCancel && <p className="mt-0.5 text-[13px] text-slate-400">취소 불가</p>}
               </article>;
             })}
-          </div> : <p className="py-3 text-[17px] text-slate-400">확정된 주문이 없습니다.</p>}
+          </div> : <p className="py-3 text-[17px] text-slate-400">{cancelMode && orderItems.length ? "남길 상품이 없습니다." : "확정된 주문이 없습니다."}</p>}
+          {cancelMode && cancellationRequests.length > 0 && <div className="mt-2 flex items-center justify-between gap-2 text-sm text-slate-600"><span>취소 대상 상품금액 {money(pendingCancelGross)}원 <span className="text-xs">(할인 전)</span></span><button className="min-h-10 rounded-lg bg-slate-100 px-3 font-semibold text-slate-700 disabled:opacity-50" disabled={busy} onClick={() => { setCancellations([]); setCancelMode(false); if (!draft.length) setPendingTableId(null); setError(""); }} type="button">변경 철회</button></div>}
           {cancelMode && cancellationRequests.length > 0 && <div className="mt-2 rounded-lg bg-slate-50 p-3">
             <label className="block text-[17px] font-bold text-slate-700">취소 사유
               <select className="mt-2 min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-[19px]" onChange={event => setCancellationReason(event.target.value)} value={cancellationReason}>
@@ -1516,11 +1528,16 @@ export default function HosHome({ staffLoginId, idleResetSeconds }: { staffLogin
             </label>
             {cancellationReason === "기타" && <input className="mt-2 min-h-11 w-full rounded-lg border border-slate-300 px-3 text-[19px]" onChange={event => setCancellationDetail(event.target.value)} placeholder="취소 사유를 입력해 주세요" value={cancellationDetail} />}
           </div>}
-          {cancelMode && cancellableItems.length > 0 && <button className="mt-3 min-h-11 w-full rounded-xl border border-red-200 bg-[#FFF0F0] text-sm font-extrabold text-[#DC2626] disabled:opacity-50" disabled={busy || !cancellableItems.length} onClick={() => void cancelAllExistingOrders()} type="button">전체취소</button>}
         </section>
 
-        {promotionDiscount > 0 && <>
-          <div className="mt-3 flex items-center justify-between gap-3 border-t border-slate-200 pt-3 text-[17px] text-slate-700">
+        {showConfirmedDiscounts && confirmedDiscounts?.unassigned.map((line, index) => <div className="flex items-center justify-between gap-3 text-[14px] font-semibold text-[#C62828]" key={`${line.promotionId}-${index}`}>
+          <span className="min-w-0 break-words">{line.name}</span><span className="shrink-0 text-right tabular-nums">-{money(line.amount)}</span>
+        </div>)}
+        {showConfirmedDiscounts && confirmedDiscounts?.sessionDiscounts.map(line => <div className="flex items-center justify-between gap-3 text-[14px] font-semibold text-[#C62828]" key={line.id}>
+          <span className="min-w-0 break-words">{line.name}</span><span className="shrink-0 text-right tabular-nums">-{money(line.amount)}</span>
+        </div>)}
+        {cancelMode && promotionDiscount > 0 && <>
+          <div className="mt-3 flex items-center justify-between gap-3 pt-3 text-[17px] text-slate-700">
             <span className="font-bold">상품합계</span>
             <strong className="shrink-0 text-right font-bold">{money(productSubtotal)}원</strong>
           </div>
@@ -1530,14 +1547,18 @@ export default function HosHome({ staffLoginId, idleResetSeconds }: { staffLogin
           </div>
         </>}
         <div className="mt-3 flex items-center justify-between gap-3 border-t border-slate-200 pt-3 text-[17px] text-blue-700">
-          <span className="font-bold">{"\uC8FC\uBB38\uAE08\uC561"}</span>
-          <strong className="shrink-0 text-right font-extrabold">{money(orderAmount)}{"\uC6D0"}</strong>
+          <span className="font-bold">{cancelMode ? "확정 주문금액" : "주문금액"}</span>
+          <strong className="shrink-0 whitespace-nowrap text-right font-extrabold">{cancelMode ? <>{money(orderAmount)}원</> : confirmedAmounts ? <>{confirmedAmounts.totalDiscount > 0 && confirmedAmounts.subtotal > confirmedAmounts.finalTotal && <span className="mr-2 text-sm font-medium text-slate-400 line-through">{money(confirmedAmounts.subtotal)}</span>}{money(confirmedAmounts.finalTotal)}원</> : "금액 확인 불가"}</strong>
         </div>
 
 
       </div>
       <nav aria-label="주문 작업" className={`fixed inset-x-0 bottom-0 ${detailSheet ? "z-50" : "z-30"} mx-auto w-full max-w-3xl border-t border-[#D1D5DB] bg-[#F3F5F8] pb-[env(safe-area-inset-bottom)]`}>
         <div className="flex min-h-[4.5rem] w-full">
+        <button aria-label="홈" className={`flex min-h-[4.5rem] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 bg-transparent transition-colors active:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-[-3px] focus-visible:outline-gray-500 ${busy ? "text-slate-400" : "text-slate-500"}`} disabled={busy} onClick={requestLeaveDetail} type="button">
+          <svg aria-hidden="true" className="size-6" fill="none" stroke="currentColor" strokeWidth="1.8" viewBox="0 0 24 24"><path d="m3 10 9-7 9 7M5.5 9v11h13V9M9.5 20v-6h5v6" strokeLinecap="round" strokeLinejoin="round" /></svg>
+          <span className="text-[11px] font-normal leading-tight">홈</span>
+        </button>
         <button aria-label="주문추가" className={`flex min-h-[4.5rem] flex-1 flex-col items-center justify-center gap-0.5 bg-transparent transition-colors active:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-[-3px] focus-visible:outline-gray-500 ${busy ? "text-slate-400" : "text-slate-500"}`} disabled={busy} onClick={() => void openMenuPicker()} type="button">
           <svg aria-hidden="true" className="size-6" fill="none" stroke="currentColor" strokeWidth="1.8" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><path d="M12 8v8M8 12h8" /></svg>
           <span className="text-[11px] font-normal leading-tight">주문추가</span>
@@ -1648,10 +1669,18 @@ export default function HosHome({ staffLoginId, idleResetSeconds }: { staffLogin
 
     {screen === "menu" && <>
       {cartSheetOpen && <button aria-label="장바구니 닫기" className="fixed inset-0 z-30 bg-slate-950/45" onClick={() => setCartSheetOpen(false)} type="button" />}
+      {!cartSheetOpen && !cartHasItems && <button aria-controls="hos-cart-panel-content" aria-expanded={false} aria-label="빈 장바구니 열기" className="fixed bottom-0 left-1/2 z-[41] h-11 w-24 -translate-x-1/2 bg-transparent focus-visible:outline-2 focus-visible:outline-offset-[-3px] focus-visible:outline-white" onClick={() => setCartSheetOpen(true)} type="button" />}
       <section aria-label="장바구니 상세" aria-modal={cartSheetOpen || undefined} className="fixed inset-x-0 bottom-0 z-40 mx-auto flex max-h-[85dvh] w-full max-w-3xl flex-col overflow-hidden rounded-t-3xl bg-white shadow-[0_-8px_28px_rgba(15,23,42,0.2)] transition-transform duration-300 ease-out motion-reduce:transition-none" role={cartSheetOpen ? "dialog" : undefined} style={{ height: "82dvh", transform: cartSheetOpen ? "translateY(0)" : `translateY(calc(100% - ${cartPeekHeight}px))`, paddingBottom: "env(safe-area-inset-bottom)" }}>
-        <button aria-controls="hos-cart-panel-content" aria-expanded={cartSheetOpen} aria-label={cartHasItems ? `장바구니 ${draftQuantityTotal}개, ${money(draftOrderAmount)}원, ${cartSheetOpen ? "닫기" : "열기"}` : `빈 장바구니 ${cartSheetOpen ? "닫기" : "열기"}`} className="flex shrink-0 items-center justify-center bg-[#1D5EFF] px-4 text-white transition-[height] duration-300 ease-out motion-reduce:transition-none" onClick={() => setCartSheetOpen(open => !open)} style={{ height: cartSheetOpen ? 57.6 : cartPeekHeight }} type="button">
-          {cartSheetOpen ? <span className="flex w-full max-w-2xl items-center justify-between gap-3"><span className="flex min-w-0 items-center gap-2"><strong className="truncate text-left text-[17px] font-extrabold" ref={cartSummaryRef}>장바구니</strong>{cartHasItems && <span className="shrink-0 rounded-full bg-white/20 px-2.5 py-1 text-xs font-bold tabular-nums">{draftQuantityTotal}개</span>}</span><span className="flex shrink-0 items-center gap-2 whitespace-nowrap text-[17px] font-extrabold tabular-nums">{cartHasItems ? `${money(draftOrderAmount)}원` : <svg aria-hidden="true" className="h-5 w-5 text-slate-300" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12" /></svg>}</span></span> : cartHasItems ? <span className="flex w-full max-w-2xl items-center justify-between gap-3"><span className="flex min-w-0 items-center gap-2"><strong className="truncate text-left text-[17px] font-extrabold" ref={cartSummaryRef}>장바구니</strong><span className="shrink-0 rounded-full bg-white/20 px-2.5 py-1 text-xs font-bold tabular-nums">{draftQuantityTotal}개</span></span><strong className="flex shrink-0 items-center gap-2 whitespace-nowrap text-[17px] font-extrabold tabular-nums">{money(draftOrderAmount)}원<svg aria-hidden="true" className="size-5 shrink-0" fill="none" stroke="currentColor" strokeWidth="2.5" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></svg></strong></span> : <span aria-hidden="true" className="h-1 w-10 shrink-0 rounded-full bg-white/90" />}
-        </button>
+        <div className="relative shrink-0 bg-[#1D5EFF] text-white">
+          <button aria-controls="hos-cart-panel-content" aria-expanded={cartSheetOpen} aria-label={cartHasItems ? `장바구니 ${draftQuantityTotal}개, ${money(draftOrderAmount)}원, ${cartSheetOpen ? "닫기" : "열기"}` : `빈 장바구니 ${cartSheetOpen ? "닫기" : "열기"}`} className={`flex w-full flex-col items-center justify-center text-left transition-[height,padding] duration-300 ease-out motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-[-3px] focus-visible:outline-white ${cartHasItems ? "h-[57.6px] px-4 pb-[9.6px] pt-[6.4px]" : "h-[19px]"} ${!cartHasItems && cartSheetOpen ? "after:absolute after:left-1/2 after:top-0 after:h-11 after:w-24 after:-translate-x-1/2 after:content-['']" : ""}`} onClick={() => setCartSheetOpen(open => !open)} type="button">
+            <span aria-hidden="true" className={`${cartHasItems ? "mb-[6.4px]" : ""} h-1 w-10 shrink-0 rounded-full bg-white/90`} />
+            {cartHasItems && <span className="flex w-full max-w-2xl min-w-0 items-center gap-2 pr-12">
+              <span className="flex min-w-0 items-center gap-2"><span className="shrink-0 rounded-full bg-white/20 px-2.5 py-1 text-xs font-bold tabular-nums">{draftQuantityTotal}개</span><strong className="truncate text-left text-[17px] font-extrabold" ref={cartSummaryRef}>장바구니</strong></span>
+              <strong className="ml-auto min-w-0 truncate text-right text-[17px] font-extrabold tabular-nums" title={`${money(draftOrderAmount)}원`}>{money(draftOrderAmount)}원</strong>
+            </span>}
+          </button>
+          {cartHasItems && <div className="pointer-events-none absolute inset-x-4 top-[6.8px] mx-auto flex max-w-2xl justify-end"><button aria-label="장바구니 비우기" className="pointer-events-auto flex h-11 w-11 items-center justify-center rounded-lg text-white disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white" disabled={busy} onClick={() => { if (window.confirm("장바구니를 모두 비우시겠습니까?")) clearDraftImmediately(); }} type="button"><svg aria-hidden="true" className="h-5 w-5" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2m3 0-1 14H6L5 6m5 4v7m4-7v7" /></svg></button></div>}
+        </div>
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-3" id="hos-cart-panel-content" style={{ WebkitOverflowScrolling: "touch" }}>
           {draft.length ? <div className="mx-auto w-full max-w-2xl divide-y divide-slate-100">{draft.map((item, index) => {
             const menu = catalog?.menus.find(candidate => candidate.menuId === item.menuId);
@@ -1706,6 +1735,15 @@ export default function HosHome({ staffLoginId, idleResetSeconds }: { staffLogin
       cartFlights.map(flight => <FlyingCart active={screen === "menu"} flight={flight} key={flight.id} onComplete={removeCartFlight} />),
       document.body,
     )}
+    {fullCancelTarget && <div className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/55 p-4">
+      <section aria-labelledby="hos-full-cancel-title" aria-modal="true" className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-2xl" role="alertdialog">
+        <h2 className="text-lg font-extrabold text-slate-800" id="hos-full-cancel-title">{fullCancelTarget.tableNo}번 테이블의 전체 주문을 취소하시겠습니까?</h2>
+        <div className="mt-5 grid grid-cols-2 gap-2">
+          <button autoFocus className="min-h-12 rounded-xl bg-slate-100 font-bold text-slate-700 disabled:opacity-50" disabled={busy} onClick={() => setFullCancelTarget(null)} type="button">돌아가기</button>
+          <button className="min-h-12 rounded-xl bg-[#C62828] font-bold text-white disabled:opacity-50" disabled={busy} onClick={() => void cancelAllExistingOrders()} type="button">{busy ? "처리 중…" : "전체 취소"}</button>
+        </div>
+      </section>
+    </div>}
     {leaveCartConfirmTarget && <div className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-950/45 p-4" onClick={closeLeaveCartConfirmation}>
       <section aria-labelledby="hos-leave-cart-title" aria-modal="true" className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-2xl" onClick={event => event.stopPropagation()} role="alertdialog">
         <h2 className="text-lg font-extrabold text-slate-800" id="hos-leave-cart-title">장바구니를 비울까요?</h2>

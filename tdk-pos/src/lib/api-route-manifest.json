@@ -1,4 +1,12 @@
 [
+    { "path": "/api/admin/ai/knowledge", "methods": ["GET", "POST"] },
+    { "path": "/api/admin/ai/models", "methods": ["GET", "POST"] },
+    { "path": "/api/admin/security/openai/test", "methods": ["POST"] },
+    { "path": "/api/admin/ai/settings", "methods": ["GET", "PUT"] },
+    {
+        "path": "/api/admin/security/openai",
+        "methods": ["DELETE", "GET", "PUT"]
+    },
     {
         "path":  "/api/account-transfer-notice",
         "methods":  [
@@ -165,6 +173,7 @@
     {
         "path":  "/api/admin/menus/:menuId",
         "methods":  [
+                        "GET",
                         "PATCH"
                     ]
     },
@@ -209,6 +218,19 @@
                     ]
     },
     {
+        "path":  "/api/admin/qr-codes/print-settings",
+        "methods":  [
+                        "GET",
+                        "PUT"
+                    ]
+    },
+    {
+        "path":  "/api/admin/qr-codes/labels",
+        "methods":  [
+                        "GET"
+                    ]
+    },
+    {
         "path":  "/api/admin/qr-codes/:qrCodeId/history",
         "methods":  [
                         "GET"
@@ -216,6 +238,12 @@
     },
     {
         "path":  "/api/admin/qr-codes/:qrCodeId/image",
+        "methods":  [
+                        "GET"
+                    ]
+    },
+    {
+        "path":  "/api/admin/qr-codes/:qrCodeId/label",
         "methods":  [
                         "GET"
                     ]
@@ -615,6 +643,12 @@
                     ]
     },
     {
+        "path":  "/api/hos/tables/:tableId/cancel-all-orders",
+        "methods":  [
+                        "POST"
+                    ]
+    },
+    {
         "path":  "/api/hos/tables/:tableId/customer",
         "methods":  [
                         "POST"
@@ -767,6 +801,12 @@
         "path":  "/api/pos/opening-fund",
         "methods":  [
                         "GET",
+                        "POST"
+                    ]
+    },
+    {
+        "path":  "/api/pos/promotion-preview",
+        "methods":  [
                         "POST"
                     ]
     },
@@ -1236,5 +1276,14 @@
         "methods":  [
                         "GET"
                     ]
-    }
+    },
+    { "path": "/api/admin/webtoons", "methods": ["GET", "PATCH", "POST"] },
+    { "path": "/api/admin/webtoons/:webtoonId", "methods": ["DELETE", "GET", "PUT"] },
+    { "path": "/api/admin/webtoons/:webtoonId/images", "methods": ["DELETE", "POST"] },
+    { "path": "/api/admin/webtoons/:webtoonId/visibility", "methods": ["PATCH"] },
+    { "path": "/api/admin/webtoons/settings", "methods": ["PUT"] },
+    { "path": "/api/qr/webtoons", "methods": ["GET"] },
+    { "path": "/api/webtoons", "methods": ["GET"] },
+    { "path": "/api/webtoons/:slug", "methods": ["GET"] },
+    { "path": "/api/webtoons/images/:assetId", "methods": ["GET"] }
 ]

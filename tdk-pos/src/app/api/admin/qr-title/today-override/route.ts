@@ -43,8 +43,8 @@ export async function PUT(request: Request) {
 
     const now = new Date();
     const settings = await getQrBusinessHoursSettings(now);
-    const businessDate = getBusinessOperatingDate(settings.weekly, settings.specialHours, now, settings.closedDates, settings.holidayRules);
-    const schedule = getBusinessScheduleForDate(settings.weekly, settings.specialHours, businessDate, businessWeekday(businessDate), settings.closedDates, settings.holidayRules);
+    const businessDate = getBusinessOperatingDate(settings.weekly, settings.specialHours, now, settings.closedDates, settings.effectiveHolidayRules);
+    const schedule = getBusinessScheduleForDate(settings.weekly, settings.specialHours, businessDate, businessWeekday(businessDate), settings.closedDates, settings.effectiveHolidayRules);
     if (schedule.closed || businessHoursError(schedule, true)) {
       return Response.json({ success: false, message: "오늘은 휴무이거나 영업시간이 등록되지 않아 특별 설정을 적용할 수 없습니다." }, { status: 400 });
     }
@@ -76,7 +76,7 @@ export async function PUT(request: Request) {
       const breakError = businessHoursError(breakSchedule, true);
       if (breakError) return Response.json({ success: false, message: breakError }, { status: 400 });
       if (isNow) {
-        const activeStatus = getBusinessHoursStatus(settings.weekly, settings.specialHours, now, settings.closedDates, settings.holidayRules, settings.todayOverride);
+        const activeStatus = getBusinessHoursStatus(settings.weekly, settings.specialHours, now, settings.closedDates, settings.effectiveHolidayRules, settings.todayOverride);
         if (activeStatus.state !== "OPEN" && activeStatus.state !== "BREAK") return Response.json({ success: false, message: "영업 중이 아닐 때는 지금부터 브레이크타임을 적용할 수 없습니다." }, { status: 400 });
         const existing = settings.todayOverride?.businessDate === businessDate ? settings.todayOverride.earlyBreak : null;
         earlyBreak = existing?.mode === "NOW" ? { ...existing, endTime } : { mode: "NOW", startedAt: now.toISOString(), startTime, endTime };

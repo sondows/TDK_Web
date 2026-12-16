@@ -6,6 +6,7 @@ import { db } from "@/db";
 import { menuCategories, menuImages, menuModifierGroups, menus, modifierGroups, modifierOptions, qrMenuDescriptions, qrMenuOriginItems, qrMenuOriginTranslations } from "@/db/schema";
 import { QR_LEGACY_AUTO_ADDON_GROUP_NAME, QR_MENU_ADDON_GROUP_TITLE, isQrMenuAddonGroupForMenu, isQrMenuAddonGroupName, qrMenuAddonMarkerType, qrModifierSource, type QrMenuAddonDisplayEntry } from "@/lib/qr-menu-addon-model";
 import { parseQrMenuTitleLabel, QR_MENU_TITLE_DEFAULT_COLOR } from "@/lib/qr-menu-title-label";
+import { qrOptionRevisions } from "@/lib/qr-option-revision";
 
 let missingQrMenuDescriptionSchemaLogged = false;
 
@@ -63,6 +64,7 @@ export async function loadQrMenuCatalog({ includeShortDescriptions = false }: { 
   if (!menuRows.length) return { categories, menus: [], modifierGroups: [] };
 
   const menuIds = menuRows.map(menu => menu.menuId);
+  const revisionsBefore = await qrOptionRevisions(db, menuIds);
   const addonMenu = alias(menus, "qr_addon_menu");
   const descriptionsPromise = includeShortDescriptions ? loadKoreanDescriptions(menuIds) : Promise.resolve([]);
   const [imageRows, modifierRows, descriptionRows, originRows] = await Promise.all([
@@ -86,6 +88,8 @@ export async function loadQrMenuCatalog({ includeShortDescriptions = false }: { 
     descriptionsPromise,
     includeShortDescriptions ? loadKoreanOrigins(menuIds) : Promise.resolve([]),
   ]);
+  const revisionsAfter = await qrOptionRevisions(db, menuIds);
+  if (menuIds.some(id => revisionsBefore.get(id) !== revisionsAfter.get(id))) throw new Error("QR_OPTION_CATALOG_CHANGED");
 
   const imagesByMenu = new Map<number, typeof imageRows>();
   for (const image of imageRows) imagesByMenu.set(image.menuId, [...(imagesByMenu.get(image.menuId) ?? []), image]);
@@ -122,7 +126,7 @@ export async function loadQrMenuCatalog({ includeShortDescriptions = false }: { 
     const image = menuImages.find(candidate => candidate.imageType === "QR_THUMBNAIL") ?? null;
     const detailImages = menuImages.filter(candidate => candidate.imageType === "QR_LARGE").map(candidate => candidate.imageUrl);
     const titleLabel = parseQrMenuTitleLabel({ enabled: Boolean(menu.qrTitleLabelEnabled), text: menu.qrTitleLabel ?? "", color: menu.qrTitleLabelColor ?? QR_MENU_TITLE_DEFAULT_COLOR });
-    const publicMenu = { menuId: menu.menuId, categoryId: menu.categoryId, categoryName: menu.categoryName, name: menu.name, price: menu.price, kdsKind: menu.kdsKind };
+    const publicMenu = { menuId: menu.menuId, categoryId: menu.categoryId, categoryName: menu.categoryName, name: menu.name, price: menu.price, kdsKind: menu.kdsKind, optionRevision: revisionsAfter.get(menu.menuId) };
     return { ...publicMenu, ...(titleLabel?.enabled && titleLabel.text ? { qrTitleLabelDisplay: { text: titleLabel.text, color: titleLabel.color } } : {}), imageUrl: image?.imageUrl ?? null, addonDisplayEntries: addonDisplayEntriesByMenu.get(menu.menuId) ?? [],
       ...(includeShortDescriptions ? { shortDescription: descriptionsByMenu.get(menu.menuId) ?? null,
         detailDescription: detailByMenu.get(menu.menuId) ?? null, detailImages,
@@ -136,10 +140,11 @@ export async function loadQrMenuCatalog({ includeShortDescriptions = false }: { 
       row.addonMenuPrice === null || qrMenuIds.has(row.linkedMenuId)) continue;
     cartOnlyAddonMenus.set(row.linkedMenuId, { menuId: row.linkedMenuId, name: row.addonMenuName, price: row.addonMenuPrice });
   }
+  const addonRevisions = await qrOptionRevisions(db, [...cartOnlyAddonMenus.keys()]);
   return {
     categories,
     menus: [...qrMenus, ...[...cartOnlyAddonMenus.values()].map(menu => ({ ...menu, categoryId: null,
-      categoryName: undefined, imageUrl: null, qrCartOnly: true, addonDisplayEntries: [] as QrMenuAddonDisplayEntry[] }))],
+      categoryName: undefined, imageUrl: null, qrCartOnly: true, optionRevision: addonRevisions.get(menu.menuId), addonDisplayEntries: [] as QrMenuAddonDisplayEntry[] }))],
     modifierGroups: modifierRows.flatMap(({ menuId, modifierGroupId, name, minSelect, maxSelect, isRequired,
       groupSortOrder, defaultOptionId, modifierOptionId, optionName, qrDescription, priceDelta, optionSortOrder,
       linkedMenuId, addonMenuName, addonMenuPrice }) => {

@@ -1,8 +1,8 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { QR_SUPPORTED_LOCALES, qrLocaleFromPreferences, type QrLocale } from "@/lib/qr-menu-cart";
-import { QR_CUSTOMER_LANGUAGE_OPTIONS, QR_CUSTOMER_LANGUAGE_STORAGE_KEY, isQrCustomerLanguage } from "@/lib/qr-customer-language";
+import { QR_CUSTOMER_LANGUAGE_OPTIONS, QR_CUSTOMER_LANGUAGE_STORAGE_KEY, QR_SUPPORTED_LOCALES, isQrCustomerLanguage, resolveQrCustomerLocale, type QrLocale } from "@/lib/qr-customer-language";
+import { qrText } from "@/lib/qr-copy";
 
 type QrCustomerLanguageContextValue = {
   locale: QrLocale;
@@ -20,14 +20,17 @@ export function useQrCustomerLanguage() {
 
 export default function QrCustomerLanguageProvider({ children }: { children: ReactNode }) {
   const [locale, setLocale] = useState<QrLocale>("ko");
+  const [initialized, setInitialized] = useState(false);
   const [languageDialogOpen, setLanguageDialogOpen] = useState(false);
 
   useEffect(() => {
+    let saved: string | null = null;
+    let languages: readonly unknown[] = [];
+    try { saved = window.localStorage.getItem(QR_CUSTOMER_LANGUAGE_STORAGE_KEY); } catch { /* Browser storage may be unavailable. */ }
+    try { languages = navigator.languages?.length ? navigator.languages : [navigator.language]; } catch { /* Use Korean when language information is unavailable. */ }
     const timer = window.setTimeout(() => {
-      let saved: string | null = null;
-      try { saved = window.localStorage.getItem(QR_CUSTOMER_LANGUAGE_STORAGE_KEY); } catch { /* Browser storage may be unavailable. */ }
-      const browserLocale = qrLocaleFromPreferences(navigator.languages?.length ? navigator.languages : [navigator.language]);
-      setLocale(isQrCustomerLanguage(saved) ? saved : browserLocale);
+      setLocale(resolveQrCustomerLocale(saved, languages));
+      setInitialized(true);
     }, 0);
     const onStorage = (event: StorageEvent) => {
       if (event.key === QR_CUSTOMER_LANGUAGE_STORAGE_KEY && isQrCustomerLanguage(event.newValue)) setLocale(event.newValue);
@@ -39,7 +42,7 @@ export default function QrCustomerLanguageProvider({ children }: { children: Rea
     };
   }, []);
 
-  useEffect(() => { document.documentElement.lang = locale; }, [locale]);
+  useEffect(() => { if (initialized) document.documentElement.lang = locale; }, [initialized, locale]);
   useEffect(() => {
     if (!languageDialogOpen) return;
     const closeOnEscape = (event: KeyboardEvent) => { if (event.key === "Escape") setLanguageDialogOpen(false); };
@@ -57,14 +60,14 @@ export default function QrCustomerLanguageProvider({ children }: { children: Rea
   const value = useMemo(() => ({ locale, selectLocale, openLanguageSettings }), [locale, selectLocale, openLanguageSettings]);
 
   return <QrCustomerLanguageContext.Provider value={value}>
-    {children}
+    {initialized && children}
     {languageDialogOpen && <div className="fixed inset-0 z-[100] flex items-end justify-center bg-slate-950/45 p-0 sm:items-center sm:p-4" onClick={() => setLanguageDialogOpen(false)}>
       <section aria-labelledby="qr-language-title" aria-modal="true" className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl sm:rounded-3xl" onClick={event => event.stopPropagation()} role="dialog">
         <div className="flex items-center justify-between gap-3">
-          <h2 className="text-lg font-extrabold" id="qr-language-title">언어 선택</h2>
-          <button aria-label="닫기" className="grid size-10 shrink-0 place-items-center rounded-full bg-slate-100 text-xl" onClick={() => setLanguageDialogOpen(false)} type="button">×</button>
+          <h2 className="text-lg font-extrabold" id="qr-language-title">{qrText(locale, "languageTitle")}</h2>
+          <button aria-label={qrText(locale, "close")} className="grid size-10 shrink-0 place-items-center rounded-full bg-slate-100 text-xl" onClick={() => setLanguageDialogOpen(false)} type="button">×</button>
         </div>
-        <p className="mt-1 text-sm text-slate-600">영어·일본어·중국어 간체는 일부 메뉴 문구만 번역되어 있습니다. 주문내역 등은 한국어로 표시될 수 있습니다.</p>
+        <p className="mt-1 text-sm text-slate-600">{qrText(locale, "languagePartial")}</p>
         <ul className="mt-4 space-y-1">
           {QR_CUSTOMER_LANGUAGE_OPTIONS.map(option => {
             const selected = option.locale === locale;
@@ -74,8 +77,8 @@ export default function QrCustomerLanguageProvider({ children }: { children: Rea
                 disabled={disabled} onClick={() => isQrCustomerLanguage(option.locale) && selectLocale(option.locale)} type="button">
                 <span className="font-semibold">{option.label}</span>
                 <span className="flex items-center gap-2 text-xs text-slate-500">
-                  {option.availability === "partial" ? "일부 번역 제공" : option.availability === "preparing" ? "준비 중" : ""}
-                  {selected && <svg aria-label="선택됨" className="size-5 text-blue-700" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6" /></svg>}
+                  {option.availability === "partial" ? qrText(locale, "partial") : option.availability === "fallback" ? qrText(locale, "fallback") : option.availability === "preparing" ? qrText(locale, "preparing") : ""}
+                  {selected && <svg aria-label={qrText(locale, "selected")} className="size-5 text-blue-700" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6" /></svg>}
                 </span>
               </button>
             </li>;

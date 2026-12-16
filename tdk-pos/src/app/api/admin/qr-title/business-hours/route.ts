@@ -5,7 +5,7 @@ import { getCurrentAdminStaff, requireAdminAccess } from "@/lib/admin-auth";
 import { canManageMenu } from "@/lib/permissions";
 import {
   businessClosureSettingKey, businessHolidaySettingKey, businessHoursError, businessHoursSettingKey, businessSpecialSettingKey,
-  dateRangeError, isBusinessDate, QR_BUSINESS_CLOSURE_PREFIX, QR_BUSINESS_HOLIDAY_PREFIX, QR_BUSINESS_MODE_KEY,
+  dateRangeError, isBusinessDate, QR_BUSINESS_CLOSURE_PREFIX, QR_BUSINESS_HOLIDAY_PREFIX, QR_BUSINESS_MODE_KEY, QR_BUSINESS_PUBLIC_HOLIDAY_KEY,
   QR_BUSINESS_SPECIAL_PREFIX, serializeBusinessHours, type BusinessDateClosure, type BusinessHolidayRule,
   type BusinessHours, type BusinessHoursMode, type SpecialBusinessHours,
 } from "@/lib/qr-business-hours";
@@ -36,7 +36,7 @@ export async function PUT(request: Request) {
   const auth = await authorize();
   if (auth.error) return auth.error;
   try {
-    const body = await request.json() as { weekly?: unknown; specialHours?: unknown; businessHoursMode?: unknown; closedDates?: unknown; holidayRules?: unknown };
+    const body = await request.json() as { weekly?: unknown; holidayHours?: unknown; specialHours?: unknown; businessHoursMode?: unknown; closedDates?: unknown; holidayRules?: unknown };
     const mode = body.businessHoursMode as BusinessHoursMode;
     if (!(mode === "DAILY" || mode === "WEEKEND" || mode === "WEEKLY") ||
       !Array.isArray(body.weekly) || body.weekly.length !== 7 || body.weekly.some(value => !value || typeof value !== "object") ||
@@ -49,6 +49,9 @@ export async function PUT(request: Request) {
     for (const hours of weekly) {
       const error = businessHoursError(hours);
       if (error) return Response.json({ success: false, message: error }, { status: 400 });
+    }
+    if (body.holidayHours !== undefined && businessHoursError(body.holidayHours as BusinessHours)) {
+      return Response.json({ success: false, message: "공휴일 영업시간 입력을 확인해 주세요." }, { status: 400 });
     }
     const specials = body.specialHours as SpecialBusinessHours[];
     if (specials.some(item => !item || !isBusinessDate(item.date) || !item.hours || businessHoursError(item.hours, true)) ||
@@ -81,6 +84,12 @@ export async function PUT(request: Request) {
     await db.transaction(async tx => {
       await tx.insert(systemSettings).values({ settingKey: QR_BUSINESS_MODE_KEY, settingValue: mode, updatedByStaffId: auth.staff.staffId })
         .onDuplicateKeyUpdate({ set: { settingValue: mode, updatedByStaffId: auth.staff.staffId, updatedAt: new Date() } });
+
+      if (body.holidayHours !== undefined) {
+        const holidayValue = serializeBusinessHours(body.holidayHours as BusinessHours);
+        await tx.insert(systemSettings).values({ settingKey: QR_BUSINESS_PUBLIC_HOLIDAY_KEY, settingValue: holidayValue, updatedByStaffId: auth.staff.staffId })
+          .onDuplicateKeyUpdate({ set: { settingValue: holidayValue, updatedByStaffId: auth.staff.staffId, updatedAt: new Date() } });
+      }
 
       for (let day = 0; day < 7; day++) {
         const key = businessHoursSettingKey(day);

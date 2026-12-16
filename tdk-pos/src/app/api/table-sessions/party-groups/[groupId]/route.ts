@@ -1,6 +1,7 @@
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 
 import { db } from "@/db";
+import { lockOrderVisits, OrderVisitScopeChanged } from "@/lib/order-visit-lock";
 import { auditLogs, customers, diningTables, partyGroups, tableSessions } from "@/db/schema";
 import { getCurrentStaff } from "@/lib/auth";
 import { preparePartyMembershipChange, readPartyGroup } from "@/lib/party-group-store";
@@ -14,11 +15,11 @@ const validId = (value: unknown): value is number => typeof value === "number" &
 const validCustomerId = (value: unknown): value is number | null => value === null || validId(value);
 
 async function loadParty(tx: Tx, groupId: number, lock: boolean) {
-  // Match checkout's session-before-group order. Do not lock dining tables here.
+  if (lock) await lockOrderVisits(tx, { groupIds: [groupId] });
   const sessionQuery = () => tx.select({ sessionId: tableSessions.sessionId, tableId: tableSessions.tableId })
     .from(tableSessions).where(and(eq(tableSessions.groupId, groupId), eq(tableSessions.status, "OPEN"),
       eq(tableSessions.sessionKind, "DINE_IN"))).orderBy(asc(tableSessions.sessionId));
-  const sessions = await (lock ? sessionQuery().for("update") : sessionQuery());
+  const sessions = await sessionQuery();
   const group = await readPartyGroup(tx, groupId, lock);
   const currentSessions = lock ? await sessionQuery() : sessions;
   const consistent = sessions.length === currentSessions.length && sessions.every((session, index) =>
@@ -97,6 +98,7 @@ async function manage(request: Request, { params }: Context) {
       return Response.json({ success: true, party: { groupId, sessionIds: party.sessionIds, customerId: assignedId, customerName: customer?.name.trim() || null } }, { headers });
     }, { isolationLevel: action === "GET" ? "repeatable read" : "read committed" });
   } catch (error) {
+    if (error instanceof OrderVisitScopeChanged) return changed();
     const cause = error as { code?: string; cause?: { code?: string } };
     const code = cause.cause?.code ?? cause.code;
     if (code === "ER_LOCK_DEADLOCK" || code === "ER_LOCK_WAIT_TIMEOUT") return changed();

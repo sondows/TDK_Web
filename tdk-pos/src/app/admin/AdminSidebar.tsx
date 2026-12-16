@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { adminNavigationGroups, getAdminNavigationItems, groupContainsPath, isNavigationGroup, linkIsActive } from "@/lib/admin-navigation";
@@ -9,9 +9,10 @@ import styles from "./admin.module.css";
 
 const navigationGroups = adminNavigationGroups();
 
-export default function AdminSidebar({ menuOnly = false, mobileDrawer = false, canAccessSecurity, canManageHosLayout, canManageMenu, onNavigate }: { menuOnly?: boolean; mobileDrawer?: boolean; canAccessSecurity: boolean; canManageHosLayout: boolean; canManageMenu: boolean; onNavigate?: () => void }) {
+export default function AdminSidebar({ menuOnly = false, mobileDrawer = false, canAccessSecurity, canManageHosLayout, canManageMenu, canManageWebtoon, onNavigate }: { menuOnly?: boolean; mobileDrawer?: boolean; canAccessSecurity: boolean; canManageHosLayout: boolean; canManageMenu: boolean; canManageWebtoon: boolean; onNavigate?: () => void }) {
   const pathname = usePathname();
   const [expandedGroups, setExpandedGroups] = useState<string[]>([]);
+  const sidebarRef = useRef<HTMLElement>(null);
   // /tdkadm is rewritten to /admin, so the server and browser pathname can differ during hydration.
   const [pathnameReady, setPathnameReady] = useState(false);
 
@@ -24,15 +25,30 @@ export default function AdminSidebar({ menuOnly = false, mobileDrawer = false, c
     return () => window.clearTimeout(timer);
   }, [pathname]);
 
+  useEffect(() => {
+    if (!pathnameReady) return;
+    const timer = window.setTimeout(() => {
+      const sidebar = sidebarRef.current;
+      const active = sidebar?.querySelector<HTMLElement>('[aria-current="page"]');
+      if (!sidebar || !active) return;
+      const sidebarBounds = sidebar.getBoundingClientRect();
+      const activeBounds = active.getBoundingClientRect();
+      if (activeBounds.top < sidebarBounds.top || activeBounds.bottom > sidebarBounds.bottom) {
+        active.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [pathname, pathnameReady]);
+
   const toggleGroup = (groupId: string) => {
     setExpandedGroups(current => current.includes(groupId)
       ? current.filter(id => id !== groupId)
       : [...current, groupId]);
   };
 
-  const items: NavigationItem[] = getAdminNavigationItems({ menuOnly, canAccessSecurity, canManageHosLayout, canManageMenu });
+  const items: NavigationItem[] = getAdminNavigationItems({ menuOnly, canAccessSecurity, canManageHosLayout, canManageMenu, canManageWebtoon });
 
-  return <aside className={`${styles.sidebar}${mobileDrawer ? ` ${styles.mobileDrawerSidebar}` : ""}`}>
+  return <aside ref={sidebarRef} className={`${styles.sidebar}${mobileDrawer ? ` ${styles.mobileDrawerSidebar}` : ""}`}>
     <nav aria-label="관리센터 메뉴" className={styles.navigation}>
       {items.map(item => {
         if (isNavigationGroup(item)) {

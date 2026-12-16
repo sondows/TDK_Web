@@ -1,6 +1,7 @@
 export const QR_BUSINESS_HOURS_PREFIX = "qr_business_hours_";
 export const QR_BUSINESS_SPECIAL_PREFIX = "qr_business_special_";
 export const QR_BUSINESS_MODE_KEY = "qr_business_hours_mode";
+export const QR_BUSINESS_PUBLIC_HOLIDAY_KEY = "qr_business_hours_public_holiday";
 export const QR_BUSINESS_CLOSURE_PREFIX = "qr_business_closure_";
 export const QR_BUSINESS_HOLIDAY_PREFIX = "qr_business_holiday_";
 export const QR_BUSINESS_TODAY_OVERRIDE_KEY = "qr_business_today_override";
@@ -34,6 +35,15 @@ export type BusinessHoursStatus = {
 };
 
 export const EMPTY_BUSINESS_HOURS: BusinessHours = { closed: false, openTime: "", closeTime: "", breakStart: "", breakEnd: "", allDay: false };
+export function effectiveHolidayRules(holidays: readonly { date: string; name?: string }[], rules: readonly BusinessHolidayRule[], publicHolidayHours: BusinessHours): BusinessHolidayRule[] {
+  const result = [...rules];
+  for (const holiday of holidays) {
+    if (holiday.name && holiday.name.split(" · ").every(name => name.trim() === "일요일")) continue;
+    if (!isBusinessDate(holiday.date) || result.some(rule => holiday.date >= rule.startDate && holiday.date <= rule.endDate)) continue;
+    result.push({ id: `kasi-${holiday.date}`, startDate: holiday.date, endDate: holiday.date, mode: "CUSTOM", hours: { ...publicHolidayHours } });
+  }
+  return result.sort((a, b) => a.startDate.localeCompare(b.startDate));
+}
 export const QR_WEEKDAY_LABELS = ["일요일", "월요일", "화요일", "수요일", "목요일", "금요일", "토요일"] as const;
 export const QR_BUSINESS_MINUTE_OPTIONS = ["00", "10", "20", "30", "40", "50"] as const;
 const TIME_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)$/;

@@ -1,0 +1,15 @@
+import { resolve as baseResolve, load } from "./ai-model-management-test-loader.mjs";
+export { load };
+export async function resolve(specifier, context, nextResolve) {
+  if (specifier === "@/db" && (context.parentURL?.endsWith("/ai-cost-reservation.ts") || context.parentURL?.endsWith("/ai-dispatch-claim.ts") || context.parentURL?.endsWith("/ai-cost-settlement.ts") || context.parentURL?.endsWith("/ai-execution-evidence.ts"))) {
+    const settlement = context.parentURL.endsWith("/ai-cost-settlement.ts"), evidence = context.parentURL.endsWith("/ai-execution-evidence.ts");
+    const source = `export const db={select:(...args)=>globalThis.__costActualDb.select(...args),transaction:async fn=>{const result=await globalThis.__costActualDb.transaction(async tx=>{let updates=0;const wrapped=new Proxy(tx,{get(target,key){if(key==='insert')return table=>({values:async value=>{const result=await target.insert(table).values(value);if(globalThis.__costFixture.fail==='afterInsert')throw new Error('TEST_FAILURE_AFTER_INSERT');return result}});if(key==='update')return table=>({set:value=>({where:async condition=>{if(${evidence}&&globalThis.__costFixture.fail==='evidenceBeforeUpdate')throw new Error('TEST_EVIDENCE_FAILURE');const result=await target.update(table).set(value).where(condition);updates++;if(${settlement}&&(globalThis.__costFixture.fail==='settlementAfterFirstUpdate'&&updates===1||globalThis.__costFixture.fail==='settlementAfter'+updates))throw new Error('TEST_SETTLEMENT_FAILURE');if(globalThis.__costFixture.fail==='afterFirstUpdate'&&updates===1)throw new Error('TEST_FAILURE_AFTER_FIRST_UPDATE');if(globalThis.__costFixture.fail==='afterSecondUpdate'&&updates===2)throw new Error('TEST_FAILURE_AFTER_SECOND_UPDATE');if(globalThis.__costFixture.fail==='afterThirdUpdate'&&updates===3)throw new Error('TEST_FAILURE_AFTER_THIRD_UPDATE');if(globalThis.__costFixture.fail==='afterFourthUpdate'&&updates===4)throw new Error('TEST_FAILURE_AFTER_FOURTH_UPDATE');return result}})});const value=Reflect.get(target,key,target);return typeof value==='function'?value.bind(target):value}});return fn(wrapped)});if(globalThis.__costFixture.fail==='afterCommit'||(${settlement}&&globalThis.__costFixture.fail==='settlementAfterCommit'))throw new Error('TEST_FAILURE_AFTER_COMMIT');return result}}`;
+    return { url: `data:text/javascript,${encodeURIComponent(source)}`, shortCircuit: true };
+  }
+  if (specifier === "@/lib/ai-budget-clock") return { url: "data:text/javascript,export%20function%20currentAiBudgetPeriod()%7Breturn%20globalThis.__costFixture.period%7D", shortCircuit: true };
+  if (specifier === "@/lib/ai-cost-reservation-context") {
+    const source = "export async function getCustomerCostContext(tx){return globalThis.__claimPolicy ? globalThis.__claimPolicy(tx) : globalThis.__costFixture.context};export async function getAdminCostContext(tx){return globalThis.__claimPolicy ? globalThis.__claimPolicy(tx) : globalThis.__costFixture.context}";
+    return { url: `data:text/javascript,${encodeURIComponent(source)}`, shortCircuit: true };
+  }
+  return baseResolve(specifier, context, nextResolve);
+}

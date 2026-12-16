@@ -1,6 +1,7 @@
 import { and, DrizzleQueryError, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 
 import { db } from "@/db";
+import { lockOrderVisits } from "@/lib/order-visit-lock";
 import { diningTables, orderItemCancellations, orderItems, orders, qrOrders, qrSessionInvites, qrSessions, staff, tableSessionMerges, tableSessions } from "@/db/schema";
 import { getCurrentStaff, verifyEmployeePin } from "@/lib/auth";
 import { getPosLoginMode } from "@/lib/pos-login-mode";
@@ -84,20 +85,20 @@ export async function POST(request: Request) {
       if (!checker?.employeePinHash || !(await verifyEmployeePin(pin, checker.employeePinHash))) throw new Error("직원 ID 또는 PIN이 올바르지 않습니다.");
 
       // Recalculate under locks; preview values are never trusted for execution.
+      await lockOrderVisits(tx, { tableIds: [tableId] });
       const base = await tx.select({ sessionId: tableSessions.sessionId, groupId: tableSessions.groupId })
-        .from(tableSessions).where(and(eq(tableSessions.tableId, tableId), eq(tableSessions.status, "OPEN"))).for("update").limit(1);
+        .from(tableSessions).where(and(eq(tableSessions.tableId, tableId), eq(tableSessions.status, "OPEN"))).limit(1);
       const selected = base[0];
       if (!selected) throw new Error("테이블 상태가 변경되었습니다. 다시 확인해 주세요.");
       const partySessions = await tx.select({ sessionId: tableSessions.sessionId })
         .from(tableSessions)
-        .where(selected.groupId === null ? and(eq(tableSessions.sessionId, selected.sessionId), eq(tableSessions.status, "OPEN")) : and(eq(tableSessions.groupId, selected.groupId), eq(tableSessions.status, "OPEN")))
-        .for("update");
+        .where(selected.groupId === null ? and(eq(tableSessions.sessionId, selected.sessionId), eq(tableSessions.status, "OPEN")) : and(eq(tableSessions.groupId, selected.groupId), eq(tableSessions.status, "OPEN")));
       const partySessionIds = partySessions.map(session => session.sessionId);
       const merges = partySessionIds.length ? await tx.select({ mergeId: tableSessionMerges.mergeId, sourceSessionId: tableSessionMerges.sourceSessionId })
-        .from(tableSessionMerges).where(and(eq(tableSessionMerges.status, "ACTIVE"), inArray(tableSessionMerges.destinationSessionId, partySessionIds))).for("update") : [];
+        .from(tableSessionMerges).where(and(eq(tableSessionMerges.status, "ACTIVE"), inArray(tableSessionMerges.destinationSessionId, partySessionIds))) : [];
       const sessionIds = [...new Set([...partySessionIds, ...merges.map(merge => merge.sourceSessionId)])];
       const sessions = await tx.select({ sessionId: tableSessions.sessionId, status: tableSessions.status, tableId: tableSessions.tableId, tableNo: diningTables.tableNo })
-        .from(tableSessions).innerJoin(diningTables, eq(tableSessions.tableId, diningTables.tableId)).where(inArray(tableSessions.sessionId, sessionIds)).for("update");
+        .from(tableSessions).innerJoin(diningTables, eq(tableSessions.tableId, diningTables.tableId)).where(inArray(tableSessions.sessionId, sessionIds));
       if (sessions.length !== sessionIds.length || sessions.some(session => session.status !== "OPEN")) throw new Error("테이블 상태가 변경되었습니다. 다시 확인해 주세요.");
       if ((await readVisitSettlement(tx, new Map(sessionIds.map(id => [id, 0])))).coupon.face > 0)
         throw new Error("계산 화면에서 선불쿠폰 등록을 취소한 뒤 테이블을 취소해 주세요.");

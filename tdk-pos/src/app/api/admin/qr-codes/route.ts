@@ -50,7 +50,7 @@ export async function GET() {
     let outsideBusinessHours = false;
     if (hoursSettings && row.createdAt instanceof Date) {
       const state = getBusinessHoursStatus(hoursSettings.weekly, hoursSettings.specialHours, row.createdAt,
-        hoursSettings.closedDates, hoursSettings.holidayRules, hoursSettings.todayOverride).state;
+        hoursSettings.closedDates, hoursSettings.effectiveHolidayRules, hoursSettings.todayOverride).state;
       outsideBusinessHours = state !== "OPEN" && state !== "NO_HOURS";
     }
     const id = Number(row.entityId);

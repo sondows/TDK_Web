@@ -3,6 +3,9 @@ import { and, asc, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { orders, qrWaitOrderItems, qrWaitOrders, tableSessions } from "@/db/schema";
 import { loadQrMenuCatalog } from "@/lib/qr-menu-catalog";
+import { captureQrOrderOptions, QrOptionChanged } from "@/lib/qr-order-option-capture";
+import { publicQrWaitOptions } from "@/lib/qr-wait-option-public";
+import { qrWaitQuantityOnly } from "@/lib/qr-wait-quantity-only";
 import { configuredQrVisitTtlDays, enrichQrCatalog, QR_WAIT_ORDER_COOKIE_PATH, qrWaitOrderDisplayId, validateQrWaitCart } from "@/lib/qr-wait-order-data";
 import { isSameOriginQrRequest, qrCookieAttributes, readRequestCookie, resolveQrVisitor } from "@/lib/qr-visit-session";
 import { canCancelQrWaitOrder, canEditQrWaitOrder, qrWaitOrderIsExpired } from "@/lib/qr-wait-order-policy";
@@ -42,7 +45,10 @@ export async function GET(request: Request, { params }: Context) {
       .from(qrWaitOrderItems).where(eq(qrWaitOrderItems.waitOrderId, auth.order.waitOrderId))
       .orderBy(asc(qrWaitOrderItems.sortOrder), asc(qrWaitOrderItems.waitOrderItemId));
     return Response.json({ success: true, order: auth.order,
-      items: items.map(item => ({ ...item, options: JSON.parse(item.optionIdsJson) as unknown })) }, { headers: { "Cache-Control": "no-store" } });
+      items: items.map(item => {
+        const options = publicQrWaitOptions(JSON.parse(item.optionIdsJson));
+        return { ...item, optionIdsJson: JSON.stringify(options), options };
+      }) }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     console.error("QR wait order lookup failed", { code: (error as { code?: string }).code });
     return Response.json({ success: false }, { status: 503, headers: { "Cache-Control": "no-store" } });
@@ -58,7 +64,6 @@ export async function PATCH(request: Request, { params }: Context) {
     if (!body || !Number.isSafeInteger(body.version) || !Array.isArray(body.cart)) return Response.json({ success: false }, { status: 400 });
     const catalog = enrichQrCatalog(await loadQrMenuCatalog());
     const lines = validateQrWaitCart(body.cart, catalog);
-    if (!lines?.length) return Response.json({ success: false, message: "장바구니 메뉴와 옵션을 다시 확인해 주세요." }, { status: 409 });
     const now = new Date();
     const ttlMs = configuredQrVisitTtlDays() * 24 * 60 * 60 * 1000;
     const result = await db.transaction(async tx => {
@@ -70,19 +75,38 @@ export async function PATCH(request: Request, { params }: Context) {
       const [locked] = await tx.select({ status: qrWaitOrders.status, version: qrWaitOrders.version })
         .from(qrWaitOrders).where(eq(qrWaitOrders.waitOrderId, auth.order.waitOrderId)).for("update").limit(1);
       if (!locked || !canEditQrWaitOrder(locked.status) || locked.version !== body.version) return "CONFLICT" as const;
+      const previous = await tx.select({ id: qrWaitOrderItems.waitOrderItemId, menuId: qrWaitOrderItems.menuId, quantity: qrWaitOrderItems.quantity,
+        optionIdsJson: qrWaitOrderItems.optionIdsJson, optionSnapshotVersion: qrWaitOrderItems.optionSnapshotVersion, estimatedUnitPrice: qrWaitOrderItems.estimatedUnitPrice, estimatedLineTotal: qrWaitOrderItems.estimatedLineTotal })
+        .from(qrWaitOrderItems).where(eq(qrWaitOrderItems.waitOrderId, auth.order.waitOrderId)).for("update");
+      const quantityOnly = qrWaitQuantityOnly(previous, body.cart);
+      if (quantityOnly) {
+        for (const row of quantityOnly.updates) await tx.update(qrWaitOrderItems).set({ quantity: row.quantity, estimatedLineTotal: row.lineTotal })
+          .where(and(eq(qrWaitOrderItems.waitOrderItemId, row.id), eq(qrWaitOrderItems.waitOrderId, auth.order.waitOrderId)));
+        await tx.update(qrWaitOrders).set({ estimatedTotal: quantityOnly.total, version: locked.version + 1, updatedAt: now })
+          .where(eq(qrWaitOrders.waitOrderId, auth.order.waitOrderId));
+        return "UPDATED" as const;
+      }
+      if (!lines?.length) return "OPTIONS_CHANGED" as const;
+      const signature = (options: Array<{modifierOptionId:number;qty:number}>) => JSON.stringify(options.map(option => [option.modifierOptionId, option.qty]).sort((a,b) => a[0]-b[0]));
+      const prior = lines.map(entry => previous.find(row => row.menuId === entry.line.menuId && signature(JSON.parse(row.optionIdsJson)) === signature(entry.line.options)));
+      if (prior.some((row,index) => row && Number(row.estimatedUnitPrice) !== lines[index].unitPrice)) throw new QrOptionChanged();
+      const changedLines = lines.filter((_,index) => !prior[index]);
+      const captured = await captureQrOrderOptions(tx, changedLines, catalog);
       await tx.delete(qrWaitOrderItems).where(eq(qrWaitOrderItems.waitOrderId, auth.order.waitOrderId));
       await tx.insert(qrWaitOrderItems).values(lines.map((entry, sortOrder) => ({ waitOrderId: auth.order.waitOrderId,
-        menuId: entry.line.menuId, itemName: entry.itemName, quantity: entry.line.qty,
-        optionIdsJson: JSON.stringify(entry.optionSnapshots), estimatedUnitPrice: entry.unitPrice.toFixed(2),
+        menuId: entry.line.menuId, itemName: entry.itemName, quantity: entry.line.qty, optionSnapshotVersion: prior[sortOrder] ? prior[sortOrder].optionSnapshotVersion : 1,
+        optionIdsJson: prior[sortOrder]?.optionIdsJson ?? JSON.stringify(entry.optionSnapshots.map(option => ({ ...option, snapshot: captured.get(`${entry.line.menuId}:${option.modifierOptionId}`) }))), estimatedUnitPrice: entry.unitPrice.toFixed(2),
         estimatedLineTotal: entry.lineTotal.toFixed(2), sortOrder })));
       await tx.update(qrWaitOrders).set({ estimatedTotal: lines.reduce((sum, line) => sum + line.lineTotal, 0).toFixed(2),
         version: locked.version + 1, updatedAt: now }).where(eq(qrWaitOrders.waitOrderId, auth.order.waitOrderId));
       return "UPDATED" as const;
     });
     if (result === "DENIED" || result === "MISSING") return Response.json({ success: false }, { status: 404 });
+    if (result === "OPTIONS_CHANGED") return Response.json({ success: false, code: "OPTION_CHANGED", message: "장바구니 메뉴와 옵션을 다시 확인해 주세요." }, { status: 409 });
     if (result === "CONFLICT") return Response.json({ success: false, message: "대기 주문 상태가 바뀌었습니다. 새로고침해 주세요." }, { status: 409 });
     return Response.json({ success: true }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
+    if (error instanceof QrOptionChanged) return Response.json({ success: false, code: "OPTION_CHANGED", message: "메뉴 또는 옵션이 변경되었습니다. 장바구니를 확인해 주세요." }, { status: 409 });
     console.error("QR wait order update failed", { code: (error as { code?: string }).code });
     return Response.json({ success: false, message: "대기 주문을 수정하지 못했습니다." }, { status: 503 });
   }

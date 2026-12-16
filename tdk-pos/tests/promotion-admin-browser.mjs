@@ -81,6 +81,7 @@ export async function withPromotionChrome({ base, cookie, viewport }, verify) {
     })()`), true);
     await send("Runtime.enable");
     await send("Network.enable");
+    await send("Page.addScriptToEvaluateOnNewDocument", { source: `window.__codexBrowserErrors=[]; window.addEventListener('error',e=>window.__codexBrowserErrors.push(String(e.message))); window.addEventListener('unhandledrejection',e=>window.__codexBrowserErrors.push(String(e.reason?.stack || e.reason)));` });
     if (viewport) await send("Emulation.setDeviceMetricsOverride", viewport);
     const cookies = cookie.split("; ").map(pair => {
       const [name, value] = pair.split("=");

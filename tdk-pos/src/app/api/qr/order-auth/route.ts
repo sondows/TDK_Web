@@ -35,7 +35,7 @@ export async function GET(request: Request) {
     const visitKey = visits.length === 0 ? "new" : visits.length === 1 ? String(visits[0].session_id) : "conflict";
     const visitorInputAllowed = visits.length === 0 || (visits.length === 1 && visits[0].people_count_source === "UNSET");
     const status = (representativeState: string) => Response.json({ success: true, ...policy, representativeState,
-      visitorInputAllowed: representativeState === "NO_REPRESENTATIVE" && visitorInputAllowed, visitKey }, { headers });
+      visitorInputAllowed: representativeState === "NO_REPRESENTATIVE" && visitorInputAllowed, visitKey, tableId: member.tableId, qrSessionId: member.qrSessionId }, { headers });
     if (!policy.availability.allowed || policy.authUnavailable) return status("UNKNOWN");
     const claim = await readQrTableOrderClaimStatus(member.tableId);
     if (!claim) return status("NO_REPRESENTATIVE");

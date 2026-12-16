@@ -51,6 +51,7 @@ export type QrPublicTitleSettings = {
   storeName: string;
   subtitle: string;
   weekly: import("@/lib/qr-business-hours").BusinessHours[];
+  holidayHours?: import("@/lib/qr-business-hours").BusinessHours;
   specialHours: import("@/lib/qr-business-hours").SpecialBusinessHours[];
   businessHoursMode: import("@/lib/qr-business-hours").BusinessHoursMode;
   closedDates: import("@/lib/qr-business-hours").BusinessDateClosure[];

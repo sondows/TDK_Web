@@ -1,7 +1,7 @@
 "use client";
 
 import { useLayoutEffect, useRef } from "react";
-import { decodeQrOriginDocument, encodeQrOriginDocument, type QrOriginDocument } from "@/lib/qr-menu-description-model";
+import { decodeQrOriginDocument, encodeQrOriginDocument, parseQrOriginMarkdown, type QrOriginDocument } from "@/lib/qr-menu-description-model";
 
 function renderDocument(root: HTMLElement, document: QrOriginDocument) {
   const fragment = window.document.createDocumentFragment();
@@ -35,7 +35,8 @@ function readDocument(root: HTMLElement): QrOriginDocument {
   const visit = (node: Node) => {
     if (node.nodeType === Node.TEXT_NODE) {
       const textNode = node as Text;
-      appendText(textNode.data, Boolean(textNode.parentElement?.closest("strong,b")));
+      const parent=textNode.parentElement;
+      appendText(textNode.data, Boolean(parent?.closest("strong,b")) || Boolean(parent?.closest('[style*="font-weight: bold"], [style*="font-weight: 700"], [style*="font-weight:bold"], [style*="font-weight:700"]')));
       return;
     }
     if (node.nodeType !== Node.ELEMENT_NODE) return;
@@ -85,6 +86,7 @@ export default function OriginDescriptionEditor({ value, onChange, disabled }: {
   const editorRef = useRef<HTMLDivElement>(null);
   const lastValidDocumentRef = useRef<QrOriginDocument>(decodeQrOriginDocument(value));
   const savedSelectionRef = useRef<Range | null>(null);
+  const invalidStoredDocument = value.startsWith("\u001eTDKON_ORIGIN_RICH_V1:") && lastValidDocumentRef.current.text === value;
 
   useLayoutEffect(() => {
     const editor = editorRef.current;
@@ -119,6 +121,17 @@ export default function OriginDescriptionEditor({ value, onChange, disabled }: {
     selection.addRange(range);
     savedSelectionRef.current = null;
     reportChange();
+  };
+
+  const insertDocument = (document: QrOriginDocument) => {
+    const editor=editorRef.current,selection=window.getSelection();
+    if(!editor || !selection?.rangeCount)return;
+    const range=selection.getRangeAt(0);if(!selectionBelongsTo(editor,range))return;
+    const holder=window.document.createElement("div");renderDocument(holder,document);
+    const fragment=window.document.createDocumentFragment();while(holder.firstChild)fragment.append(holder.firstChild);
+    const last=fragment.lastChild;range.deleteContents();range.insertNode(fragment);
+    if(last){range.setStartAfter(last);range.collapse(true);selection.removeAllRanges();selection.addRange(range);}
+    savedSelectionRef.current=null;reportChange();
   };
 
   const saveSelection = () => {
@@ -160,6 +173,7 @@ export default function OriginDescriptionEditor({ value, onChange, disabled }: {
     reportChange();
   };
 
+  if (invalidStoredDocument) return <p role="alert" className="text-sm text-red-700">원산지 서식을 읽을 수 없습니다. 기존 내용을 보존하고 관리자에게 확인해 주세요.</p>;
   return <div className="overflow-hidden rounded-xl border border-slate-300 bg-white focus-within:border-blue-500 focus-within:ring-2 focus-within:ring-blue-100">
     <div aria-label="원산지 글자 서식" className="flex h-11 items-center border-b border-slate-200 px-2">
       <button aria-label="선택한 글자 굵게" className="grid h-8 w-8 place-items-center rounded-md text-sm font-black text-slate-700 hover:bg-slate-100 disabled:opacity-40" disabled={disabled} onClick={toggleBold} onMouseDown={event => event.preventDefault()} onPointerDown={saveSelection} type="button">B</button>
@@ -180,7 +194,9 @@ export default function OriginDescriptionEditor({ value, onChange, disabled }: {
       }
     }} onKeyUp={saveSelection} onPaste={event => {
       event.preventDefault();
-      insertPlainText(event.clipboardData.getData("text/plain"));
+      const plain=event.clipboardData.getData("text/plain"),html=event.clipboardData.getData("text/html");
+      const rich=html ? readDocument(new DOMParser().parseFromString(html,"text/html").body) : null;
+      insertDocument(rich?.boldRanges.length ? rich : parseQrOriginMarkdown(plain));
     }} onPointerUp={saveSelection} ref={editorRef} role="textbox" suppressContentEditableWarning />
   </div>;
 }

@@ -58,7 +58,7 @@ function expectedSurface(pathname) {
     || pathname.startsWith("/api/tdktv/")
     || pathname.startsWith("/api/customers") || pathname.startsWith("/api/pos-settings/")
     || pathname.startsWith("/api/program-trust/")) return "ADM";
-  if (pathname.startsWith("/api/qr/") || pathname.startsWith("/api/menu-images/")) return "QRS";
+  if (pathname.startsWith("/api/qr/") || pathname.startsWith("/api/menu-images/") || pathname.startsWith("/api/webtoons")) return "QRS";
   return "shared";
 }
 

@@ -1,12 +1,13 @@
 import type { QrMenuAddonDisplayEntry } from "@/lib/qr-menu-addon-model";
 
-export type QrLocale = "ko" | "en" | "zh-CN" | "ja";
+export { QR_SUPPORTED_LOCALES, qrLocaleFromPreferences } from "./qr-customer-language";
+export type { QrLocale } from "./qr-customer-language";
 export type QrOption = { modifierOptionId: number; optionName: string; qrDescription?: string; priceDelta: string; optionSortOrder: number };
 export type QrModifierGroup = { modifierGroupId: number; name: string; minSelect: number; maxSelect: number;
   isRequired: boolean; defaultOptionId: number | null; source: "MENU_ADDON" | "OPTION"; options: QrOption[] };
-export type QrMenu = { menuId: number; categoryId: number | null; categoryName?: string; name: string; price: string; imageUrl: string | null; qrTitleLabelDisplay?: { text: string; color: string }; kdsKind?: "NONE" | "POT" | "ADDON" | "SOLO"; qrCartOnly?: boolean; detailImages?: string[]; detailDescription?: string | null; originDescription?: string | null; shortDescription?: string | null; addonDisplayEntries?: QrMenuAddonDisplayEntry[]; groups: QrModifierGroup[] };
+export type QrMenu = { menuId: number; categoryId: number | null; categoryName?: string; name: string; price: string; imageUrl: string | null; optionRevision?: string; qrTitleLabelDisplay?: { text: string; color: string }; kdsKind?: "NONE" | "POT" | "ADDON" | "SOLO"; qrCartOnly?: boolean; detailImages?: string[]; detailDescription?: string | null; originDescription?: string | null; shortDescription?: string | null; addonDisplayEntries?: QrMenuAddonDisplayEntry[]; groups: QrModifierGroup[] };
 export type QrCartOption = { modifierOptionId: number; qty: number };
-export type QrCartLine = { menuId: number; qty: number; options: QrCartOption[] };
+export type QrCartLine = { menuId: number; qty: number; options: QrCartOption[]; optionRevision?: string };
 export type QrCatalog = { categories: Array<{ categoryId: number; name: string; tabColor: string | null }>; menus: QrMenu[]; ageGuidance?: { adult: string; child: string } };
 
 /** Use the persisted KDS classification, never a menu's display name. */
@@ -15,8 +16,9 @@ export function qrCartPotServingCount(cart: readonly QrCartLine[], menus: readon
   return cart.reduce((total, line) => total + (potIds.has(line.menuId) && Number.isSafeInteger(line.qty) && line.qty > 0 ? line.qty : 0), 0);
 }
 
-export function formatQrCartPrice(value: number): string {
+export function formatQrCartPrice(value: number, locale: import("./qr-customer-language").QrLocale = "ko"): string {
   const amount = Number.isFinite(value) ? Math.round(value) : 0;
+  if (locale !== "ko") return new Intl.NumberFormat(locale, { style: "currency", currency: "KRW", maximumFractionDigits: 0 }).format(amount);
   return `${new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 0 }).format(amount)}원`;
 }
 
@@ -39,18 +41,6 @@ export function qrMenusForCategory(catalog: QrCatalog | null, categoryId: number
 
 export const QR_CART_STORAGE_KEY = "tdkon:qr-cart:v1";
 export const QR_LOCALE_STORAGE_KEY = "tdkon:qr-locale:v1";
-export const QR_SUPPORTED_LOCALES: QrLocale[] = ["ko", "en", "zh-CN", "ja"];
-
-export function qrLocaleFromPreferences(languages: readonly string[]): QrLocale {
-  for (const raw of languages) {
-    const language = raw.toLowerCase();
-    if (language.startsWith("zh")) return "zh-CN";
-    if (language.startsWith("ja")) return "ja";
-    if (language.startsWith("en")) return "en";
-    if (language.startsWith("ko")) return "ko";
-  }
-  return "ko";
-}
 
 export function groupQrModifiers(rows: Array<{ menuId: number; modifierGroupId: number; name: string; minSelect: number;
   maxSelect: number; isRequired: boolean; defaultOptionId: number | null; modifierOptionId: number; optionName: string; qrDescription?: string | null;
@@ -111,6 +101,7 @@ export function qrImmediateAddLine(menu: QrMenu, defaults: Record<number, number
   return {
     menuId: menu.menuId,
     qty: 1,
+    ...(menu.optionRevision ? { optionRevision: menu.optionRevision } : {}),
     options: selectedQrOptions(menu.groups, selections).filter(selected =>
       menu.groups.some(group => group.source !== "MENU_ADDON" && group.options.some(option => option.modifierOptionId === selected.modifierOptionId))),
   };
@@ -175,7 +166,8 @@ export function normalizeQrCart(input: unknown, catalog: QrCatalog): QrCartLine[
       options.filter(option => group.options.some(candidateOption => candidateOption.modifierOptionId === option.modifierOptionId))
         .map(option => option.modifierOptionId)]));
     if (!validQrSelections(menu.groups, selections)) continue;
-    lines.push({ menuId: menu.menuId, qty, options: options.sort((a, b) => a.modifierOptionId - b.modifierOptionId) });
+    lines.push({ menuId: menu.menuId, qty, options: options.sort((a, b) => a.modifierOptionId - b.modifierOptionId),
+      ...(typeof raw.optionRevision === "string" && /^[a-f0-9]{64}$/.test(raw.optionRevision) ? { optionRevision: raw.optionRevision } : {}) });
   }
   return lines;
 }
@@ -186,7 +178,7 @@ export function addQrCartLine(lines: QrCartLine[], line: QrCartLine, menu?: QrMe
   const signature = (item: QrCartLine) => JSON.stringify(item.options.map(option => [
     option.modifierOptionId, isAddon(option.modifierOptionId) ? null : option.qty,
   ]));
-  const existing = lines.find(item => item.menuId === line.menuId && signature(item) === signature(line));
+  const existing = lines.find(item => item.menuId === line.menuId && item.optionRevision === line.optionRevision && signature(item) === signature(line));
   if (!existing) return [...lines, line];
   return lines.map(item => item === existing ? {
     ...item,
@@ -223,7 +215,7 @@ export function splitQrCartAddonLines(lines: QrCartLine[], catalog: QrCatalog): 
       }
       addonLines.push({ menuId: addonMenu.menuId, qty: selected.qty, options: [] });
     }
-    let next = addQrCartLine(result, { menuId: line.menuId, qty: line.qty, options: baseOptions }, parent);
+    let next = addQrCartLine(result, { menuId: line.menuId, qty: line.qty, options: baseOptions, ...(line.optionRevision ? {optionRevision: line.optionRevision} : {}) }, parent);
     for (const addonLine of addonLines) {
       const addonMenu = catalog.menus.find(menu => menu.menuId === addonLine.menuId);
       next = addQrCartLine(next, addonLine, addonMenu);

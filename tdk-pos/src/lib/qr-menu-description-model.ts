@@ -8,6 +8,22 @@ const QR_ORIGIN_DOCUMENT_PREFIX = "\u001eTDKON_ORIGIN_RICH_V1:";
 export type QrOriginBoldRange = [start: number, end: number];
 export type QrOriginDocument = { text: string; boldRanges: QrOriginBoldRange[] };
 
+/** Interpret paired Markdown bold delimiters without treating pasted text as HTML. */
+export function parseQrOriginMarkdown(value: string): QrOriginDocument {
+  let text="";
+  const boldRanges:QrOriginBoldRange[]=[];
+  let offset=0;
+  while(offset<value.length){
+    const start=value.indexOf("**",offset);
+    if(start<0){text+=value.slice(offset);break;}
+    const end=value.indexOf("**",start+2);
+    if(end<0 || end===start+2){text+=value.slice(offset,start+2);offset=start+2;continue;}
+    text+=value.slice(offset,start);
+    const from=text.length;text+=value.slice(start+2,end);boldRanges.push([from,text.length]);offset=end+2;
+  }
+  return {text,boldRanges};
+}
+
 function normalizeBoldRanges(text: string, ranges: unknown): QrOriginBoldRange[] {
   if (!Array.isArray(ranges)) return [];
   const valid = ranges.flatMap(range => {

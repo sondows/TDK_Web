@@ -1,6 +1,7 @@
 import { resolve as resolveAlias } from "./tdktv-auth-code-ts-loader.mjs";
 
 export async function resolve(specifier, context, nextResolve) {
+  if (specifier === "next/headers") return nextResolve("next/headers.js", context);
   try {
     return await resolveAlias(specifier, context, nextResolve);
   } catch (error) {

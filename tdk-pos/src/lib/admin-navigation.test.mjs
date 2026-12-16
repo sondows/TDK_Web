@@ -5,8 +5,16 @@ import { adminNavigation, getAdminNavigationItems, groupContainsPath, isNavigati
 const groupIds = items => items.filter(isNavigationGroup).map(item => item.id);
 
 test("OWNER navigation keeps every authorized management group", () => {
-  const items = getAdminNavigationItems({ canAccessSecurity: true, canManageHosLayout: true, canManageMenu: true });
+  const items = getAdminNavigationItems({ canAccessSecurity: true, canManageHosLayout: true, canManageMenu: true, canManageWebtoon: true });
   assert.deepEqual(groupIds(items), ["sales", "menus", "qr-settings", "pos-settings", "kds-settings", "hos-settings", "tdktv", "printing", "security"]);
+  assert.ok(items.some(item=>!isNavigationGroup(item)&&item.label==="AI 안내 정보"&&item.href==="/tdkadm/store-guide"));
+  assert.ok(items.some(item=>!isNavigationGroup(item)&&item.label==="매장웹툰 관리"&&item.href==="/tdkadm/webtoons"));
+  assert.equal(items.some(item=>isNavigationGroup(item)&&["localization","information"].includes(item.id)),false);
+  assert.equal(items.find(item=>item.id==="menus").children.some(child=>child.href==="/tdkadm/information/menu"),true);
+  const security = items.find(item => item.id === "security");
+  assert.deepEqual(security.children.slice(1, 4).map(child => child.href), ["/tdkadm/security/api", "/tdkadm/ai/settings", "/tdkadm/ai/models"]);
+  assert.ok(groupContainsPath(security, "/tdkadm/ai/settings"));
+  assert.ok(groupContainsPath(security, "/tdkadm/ai/models"));
   const hos = items.find(item => item.id === "hos-settings");
   assert.deepEqual(hos.children.map(child => child.href), ["/tdkadm/hos/table-layout", "/tdkadm/hos/person-settings"]);
   assert.ok(items.find(item => item.id === "security").children.some(child => child.href === "/tdkadm/security/devices"));
@@ -15,8 +23,10 @@ test("OWNER navigation keeps every authorized management group", () => {
 
 test("ordinary staff retain allowed menus and cannot see restricted management groups", () => {
   const items = getAdminNavigationItems({});
-  assert.deepEqual(items.filter(item => !isNavigationGroup(item)).map(item => item.label), ["대시보드", "고객 관리"]);
-  assert.deepEqual(groupIds(items), ["sales", "pos-settings", "kds-settings", "tdktv", "printing"]);
+  assert.deepEqual(items.filter(item => !isNavigationGroup(item)).map(item => item.label), ["대시보드", "고객 관리", "AI 안내 정보"]);
+  assert.deepEqual(groupIds(items), ["sales", "menus", "pos-settings", "kds-settings", "tdktv", "printing"]);
+  assert.deepEqual(items.find(item=>item.id==="menus").children.map(child=>child.href),["/tdkadm/information/menu"]);
+  assert.ok(!groupIds(items).includes("security"));
   assert.ok(!items.some(item => !isNavigationGroup(item) && item.href === "/tdkadm/business-hours"));
 });
 
@@ -29,12 +39,17 @@ test("OWNER can open fan management under QR at its existing URL without designa
   assert.ok(!groupIds(items).includes("security"));
 });
 
-test("MANAGER receives menu and QR access without OWNER-only HOS or security", () => {
-  const items = getAdminNavigationItems({ canManageMenu: true });
+test("MANAGER receives menu, QR, and webtoon access without OWNER-only HOS or security", () => {
+  const items = getAdminNavigationItems({ canManageMenu: true, canManageWebtoon: true });
   assert.deepEqual(groupIds(items), ["sales", "menus", "qr-settings", "pos-settings", "kds-settings", "tdktv", "printing"]);
   const qr = items.find(item => item.id === "qr-settings");
   assert.deepEqual(qr.children.map(child => child.href), ["/tdkadm/qr/title", "/tdkadm/qr/notices", "/tdkadm/qr/order-settings", "/tdkadm/qr-codes", "/tdkadm/qr/auth-guide"]);
   assert.ok(items.some(item => !isNavigationGroup(item) && item.href === "/tdkadm/business-hours"));
+});
+
+test("webtoon link is limited to menu managers", () => {
+  assert.equal(getAdminNavigationItems({ canManageMenu: true }).some(item => !isNavigationGroup(item) && item.href === "/tdkadm/webtoons"), false);
+  assert.equal(getAdminNavigationItems({ canManageWebtoon: true }).some(item => !isNavigationGroup(item) && item.href === "/tdkadm/webtoons"), true);
 });
 
 test("menu-only navigation reuses the canonical menu group and child routes", () => {

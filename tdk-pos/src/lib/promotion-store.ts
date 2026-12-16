@@ -3,6 +3,7 @@ import "server-only";
 import { and, asc, eq, inArray, like, sql } from "drizzle-orm";
 import type { db } from "@/db";
 import { menus, orderItemCancellations, orderItems, orders, promotionEvents, promotions, tableSessions } from "@/db/schema";
+import { lockOrderVisits, OrderVisitScopeChanged } from "@/lib/order-visit-lock";
 import { promotionAvailability } from "@/lib/promotion-admin-model";
 import { calculatePromotion, type PromotionLine, type PromotionRule } from "@/lib/promotion-engine";
 
@@ -35,12 +36,15 @@ export async function lockOrderMenus(tx: PromotionTx, menuIds: number[]) {
 }
 
 export async function lockOrderItemSessions(tx: PromotionTx, itemIds: number[], currentSessionId?: number) {
-  const sources = await tx.selectDistinct({ id: orders.sessionId }).from(orderItems)
-    .innerJoin(orders, eq(orders.orderId, orderItems.orderId)).where(inArray(orderItems.orderItemId, itemIds));
-  const ids = sources.map(row => row.id);
-  if (currentSessionId) ids.push(currentSessionId);
-  if (ids.length) await tx.select({ id: tableSessions.sessionId }).from(tableSessions)
-    .where(inArray(tableSessions.sessionId, ids)).orderBy(asc(tableSessions.sessionId)).for("update");
+  const readSources = () => tx.select({ itemId: orderItems.orderItemId, sessionId: orders.sessionId }).from(orderItems)
+    .innerJoin(orders, eq(orders.orderId, orderItems.orderId)).where(inArray(orderItems.orderItemId, itemIds))
+    .orderBy(orderItems.orderItemId);
+  const before = await readSources();
+  const sessionIds = before.map(row => row.sessionId);
+  if (currentSessionId) sessionIds.push(currentSessionId);
+  await lockOrderVisits(tx, { sessionIds });
+  const after = await readSources();
+  if (JSON.stringify(before) !== JSON.stringify(after)) throw new OrderVisitScopeChanged();
 }
 
 export async function findOpenPromotionSession(tx: PromotionTx, tableId: number, sessionId: number | null) {
@@ -188,8 +192,8 @@ export async function readSessionPromotionSummary(tx: PromotionTx, sessionId: nu
       recorded.every(({ event, snapshot }) => event.eventType === "APPLY" && snapshot.adjustmentDelta === 0 &&
         snapshot.additionalDiscount >= 0 && event.discountDelta === snapshot.additionalDiscount) &&
       recorded.reduce((sum, entry) => sum + entry.snapshot.additionalDiscount, 0) === result.discount;
-    const allocations = attributed ? recorded.filter(entry => entry.snapshot.additionalDiscount > 0).map(({ snapshot }) => ({
-      orderId: snapshot.orderId, orderItemIds: snapshot.orderItemIds, amount: snapshot.additionalDiscount,
+    const allocations = attributed ? recorded.filter(entry => entry.snapshot.additionalDiscount > 0).map(({ event, snapshot }) => ({
+      eventId: event.eventId, orderId: snapshot.orderId, orderItemIds: snapshot.orderItemIds, amount: snapshot.additionalDiscount,
     })) : [];
     return { name: bucket.rule.name, promotionId: bucket.rule.id, menuId: bucket.rule.menuId,
       revision: bucket.rule.revision, unitPrice: bucket.unitPrice, allocations,

@@ -1,8 +1,10 @@
 .shell {
   display: flex;
-  min-height: 100vh;
+  height: 100dvh;
+  min-height: 0;
   flex: 1;
   flex-direction: column;
+  overflow: hidden;
   background: #f5f7f9;
   color: #25343b;
   font-family: Arial, Helvetica, sans-serif;
@@ -163,18 +165,32 @@
   display: grid;
   min-height: 0;
   flex: 1;
+  overflow: hidden;
   grid-template-columns: 224px minmax(0, 1fr);
 }
 
 .sidebar {
+  box-sizing: border-box;
+  height: 100%;
+  min-width: 0;
   min-height: 0;
-  max-height: calc(100dvh - 64px);
+  max-height: none;
   overflow-y: auto;
+  overflow-x: hidden;
   overscroll-behavior: contain;
+  scrollbar-color: #cbd5da transparent;
+  scrollbar-width: thin;
   border-right: 1px solid #dce3e7;
   background: #fff;
   padding: 24px 12px;
 }
+
+.sidebar::-webkit-scrollbar,
+.mobileDrawerSidebar::-webkit-scrollbar { width: 6px; }
+.sidebar::-webkit-scrollbar-thumb,
+.mobileDrawerSidebar::-webkit-scrollbar-thumb { border-radius: 999px; background: #cbd5da; }
+.sidebar::-webkit-scrollbar-track,
+.mobileDrawerSidebar::-webkit-scrollbar-track { background: transparent; }
 
 .navigation {
   display: flex;
@@ -235,7 +251,15 @@
 .navLinkChild { min-height: 38px; padding-left: 12px; font-size: 13px; }
 
 .main {
+  box-sizing: border-box;
+  height: 100%;
+  min-height: 0;
   min-width: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-color: #cbd5da transparent;
+  scrollbar-width: thin;
   padding: 36px 40px 64px;
 }
 
@@ -1169,7 +1193,12 @@
 }
 
 @media (max-width: 767px) {
+  .shell { height: auto; min-height: 100dvh; overflow: visible; }
+
   .header {
+    position: sticky;
+    z-index: 20;
+    top: 0;
     box-sizing: border-box;
     height: auto;
     min-height: calc(56px + env(safe-area-inset-top, 0px));
@@ -1202,9 +1231,9 @@
   .userName { max-width: min(22vw, 112px); overflow: hidden; text-overflow: ellipsis; }
   .exitButton { width: 40px; height: 40px; flex-basis: 40px; }
 
-  .workspace { display: block; min-height: 0; width: 100%; }
+  .workspace { display: block; min-height: 0; width: 100%; overflow: visible; }
   .workspace > .sidebar { display: none; }
-  .main { box-sizing: border-box; width: 100%; min-width: 0; padding: 22px 12px calc(36px + env(safe-area-inset-bottom, 0px)); }
+  .main { box-sizing: border-box; width: 100%; height: auto; min-height: 0; min-width: 0; overflow: visible; padding: 22px 12px calc(36px + env(safe-area-inset-bottom, 0px)); }
   .content { min-width: 0; }
 
   .mobileOverlay {
@@ -1238,7 +1267,7 @@
   .mobileDrawerHeader strong { font-size: 16px; }
   .mobileDrawerClose { width: 44px; height: 44px; border: 0; border-radius: 6px; background: transparent; color: #52636c; font-size: 28px; line-height: 1; cursor: pointer; }
   .mobileDrawerClose:hover { background: #f2f5f6; }
-  .mobileDrawerSidebar { min-height: 0; max-height: none; flex: 1; overflow-y: auto; overscroll-behavior: contain; border: 0; padding: 12px; }
+  .mobileDrawerSidebar { box-sizing: border-box; height: auto; min-height: 0; max-height: none; flex: 1; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; border: 0; padding: 12px; }
   .mobileDrawerSidebar .navLink { min-height: 48px; }
 
   .dashboardSummary { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 16px; }
