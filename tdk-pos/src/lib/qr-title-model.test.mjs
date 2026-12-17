@@ -5,6 +5,8 @@ import {
   normalizeQrTitleSubtitle, QR_TITLE_ASPECT_RATIO, QR_TITLE_AUTOPLAY_MS, QR_TITLE_SUBTITLE_MAX_LENGTH,
   qrTitleHeroOverlap, qrTitleInitialCardTop, qrTitleInitialScroll, serializeQrTitlePhoto,
   defaultQrTitleScreenSettings, normalizeQrTitleScreenSettings, qrTitleScreenSettingKey,
+  qrTitleBackdropLocalTop, qrTitleElasticOffset,
+  qrTitleInitialDocumentScroll,
 } from "./qr-title-model.ts";
 
 const photoId = "19d237a0-7bfc-4f87-9674-11fd42520f12";
@@ -77,4 +79,26 @@ test("QR initial position aligns the title card to the exact half-height point",
     assert.ok(Math.abs(initialScroll - (photoHeight * 0.5 - overlap)) < 1e-9);
     assert.ok(initialScroll > 0);
   }
+});
+
+test("title backdrop stays at the hero bottom for the first half-title movement, then follows the title center", () => {
+  const heroBottom = 300;
+  const titleHeight = 80;
+  assert.equal(qrTitleBackdropLocalTop(heroBottom, 300, titleHeight, 300), 0);
+  assert.equal(qrTitleBackdropLocalTop(heroBottom, 260, titleHeight, 260), 40);
+  assert.equal(qrTitleBackdropLocalTop(heroBottom, 240, titleHeight, 240), 40);
+  assert.equal(qrTitleBackdropLocalTop(heroBottom, 0, titleHeight, -200), 240);
+  assert.equal(qrTitleBackdropLocalTop(heroBottom, 0, titleHeight, heroBottom), -260);
+});
+
+test("elastic title pull is bounded, monotonic, and returns no offset for upward movement", () => {
+  assert.equal(qrTitleElasticOffset(-10), 0);
+  assert.ok(qrTitleElasticOffset(100) > qrTitleElasticOffset(20));
+  assert.ok(qrTitleElasticOffset(10000) <= 72);
+});
+
+test("initial QR title position leaves one-third of the hero height above the title", () => {
+  assert.equal(qrTitleInitialDocumentScroll(300), 200);
+  assert.equal(300 - qrTitleInitialDocumentScroll(300), 100);
+  assert.equal(qrTitleInitialDocumentScroll(0), 0);
 });

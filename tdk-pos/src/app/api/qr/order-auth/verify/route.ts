@@ -5,6 +5,7 @@ import { getQrOrderingStatus, qrOrderAuthChangedResponse, qrOrderingError } from
 import { qrOrderAuthModeLock, qrOrderAuthModeMatches } from "@/lib/qr-order-settings";
 import { isSameOriginQrRequest } from "@/lib/qr-visit-session";
 import { nextQrOrderAuthFailure, validQrOrderAuthCode } from "@/lib/qr-order-auth-attempt-policy";
+import { clearTvQrAuthCodeIfNoPendingInTransaction, lockTvQrAuthCodeStateInTransaction } from "@/lib/tdktv-qr-auth-code";
 
 export const dynamic = "force-dynamic";
 const headers = { "Cache-Control": "no-store" };
@@ -54,6 +55,7 @@ export async function POST(request: Request) {
       await connection.rollback();
       return Response.json({ success: false, message: "고객 세션이 만료되었거나 테이블 QR이 변경되었습니다." }, { status: 409, headers });
     }
+    await lockTvQrAuthCodeStateInTransaction(connection);
     const [notice] = await connection.query<RowDataPacket[]>("SELECT is_active AS isActive FROM tv_business_notice WHERE notice_id=1 FOR UPDATE");
     if (Number(notice[0]?.isActive ?? 0) === 1) {
       await connection.rollback();
@@ -72,7 +74,8 @@ export async function POST(request: Request) {
     const expiresAtMs = Number(attempt.requestExpiresAtMs);
     const nowMs = Number(attempt.serverNowMs);
     if (expiresAtMs <= nowMs) {
-      await connection.query("UPDATE qr_order_auth_attempts SET state='EXPIRED' WHERE attempt_id=? AND state IN ('PENDING','VERIFIED')", [attempt.attemptId]);
+      const [expired] = await connection.query<ResultSetHeader>("UPDATE qr_order_auth_attempts SET state='EXPIRED' WHERE attempt_id=? AND state='PENDING'", [attempt.attemptId]);
+      if (expired.affectedRows === 1) await clearTvQrAuthCodeIfNoPendingInTransaction(connection, attempt.issuanceId);
       await connection.commit();
       return Response.json({ success: false, code: "ATTEMPT_EXPIRED", message: "인증 시간이 만료되었습니다. 새 인증을 요청해 주세요." }, { status: 409, headers });
     }
@@ -93,7 +96,8 @@ export async function POST(request: Request) {
       FROM tv_qr_auth_code_state WHERE state_id=1 FOR UPDATE`);
     const currentCode = codeRows[0];
     if (!currentCode || Number(currentCode.isActive) !== 1 || currentCode.issuanceId !== attempt.issuanceId) {
-      await connection.query("UPDATE qr_order_auth_attempts SET state='EXPIRED' WHERE attempt_id=? AND state='PENDING'", [attempt.attemptId]);
+      const [expired] = await connection.query<ResultSetHeader>("UPDATE qr_order_auth_attempts SET state='EXPIRED' WHERE attempt_id=? AND state='PENDING'", [attempt.attemptId]);
+      if (expired.affectedRows === 1) await clearTvQrAuthCodeIfNoPendingInTransaction(connection, attempt.issuanceId);
       await connection.commit();
       return Response.json({ success: false, code: "CODE_EXPIRED", message: "매장 인증번호가 만료되었습니다. 새 인증번호를 요청해 주세요." }, { status: 409, headers });
     }
@@ -102,6 +106,7 @@ export async function POST(request: Request) {
       const next = nextQrOrderAuthFailure(Number(attempt.failedAttempts));
       await connection.query(`UPDATE qr_order_auth_attempts SET failed_attempts=?,state=?
         WHERE attempt_id=? AND state='PENDING'`, [next.failedAttempts, next.blocked ? "BLOCKED" : "PENDING", attempt.attemptId]);
+      if (next.blocked) await clearTvQrAuthCodeIfNoPendingInTransaction(connection, attempt.issuanceId);
       await connection.commit();
       return Response.json({ success: false, code: next.blocked ? "ATTEMPTS_BLOCKED" : "CODE_MISMATCH",
         attemptsRemaining: Math.max(0, 3 - next.failedAttempts), message: next.blocked
@@ -115,6 +120,7 @@ export async function POST(request: Request) {
       await connection.rollback();
       return Response.json({ success: false, message: "인증 상태가 변경되었습니다. 다시 확인해 주세요." }, { status: 409, headers });
     }
+    await clearTvQrAuthCodeIfNoPendingInTransaction(connection, attempt.issuanceId);
     await connection.commit();
     return Response.json({ success: true, verified: true, duplicate: false, attemptId: attempt.attemptId,
       requestExpiresAtMs: expiresAtMs, codeExpiresAtMs: rowTimestamp(currentCode.codeExpiresAtMs), serverNowMs: rowTimestamp(currentCode.serverNowMs) }, { headers });

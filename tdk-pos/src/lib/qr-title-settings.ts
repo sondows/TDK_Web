@@ -13,6 +13,22 @@ import {
 import { getStoreInfo } from "@/lib/store-info";
 import { listKasiHolidays } from "@/lib/kasi-holiday-service";
 
+export const QR_HISTORY_AI_DISPLAY_KEY = "qr_order_history_ai_display";
+export const QR_ORDER_AI_DISPLAY_KEY = "qr_order_menu_ai_display";
+
+export async function getQrHistoryAiDisplay() {
+  const [row] = await db.select({ settingValue: systemSettings.settingValue }).from(systemSettings)
+    .where(eq(systemSettings.settingKey, QR_HISTORY_AI_DISPLAY_KEY)).limit(1);
+  return row?.settingValue === "1";
+}
+
+/** Preserve the QR order screen's former always-visible assistant placeholder when no preference exists. */
+export async function getQrOrderAiDisplay() {
+  const [row] = await db.select({ settingValue: systemSettings.settingValue }).from(systemSettings)
+    .where(eq(systemSettings.settingKey, QR_ORDER_AI_DISPLAY_KEY)).limit(1);
+  return row ? row.settingValue === "1" : true;
+}
+
 export async function listQrTitlePhotos(executor: typeof db = db): Promise<QrTitlePhoto[]> {
   const rows = await executor.select({ settingKey: systemSettings.settingKey, settingValue: systemSettings.settingValue })
     .from(systemSettings)

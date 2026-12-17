@@ -12,9 +12,9 @@ test("the lowest stop aligns with the image while staying above fixed navigation
   assert.equal(geometry.baseTop + geometry.offsets[2], 360);
 });
 
-test("an image taller than the usable viewport is clamped above fixed navigation", () => {
+test("the initial panel stop remains aligned to the fixed image bottom on short viewports", () => {
   const geometry = getQrOrderPanelGeometry({ viewportHeight: 500, heroHeight: 480, titleHeight: 68, bottomReserved: 96 });
-  assert.equal(geometry.baseTop + geometry.offsets[2], 404);
+  assert.equal(geometry.baseTop + geometry.offsets[2], 480);
 });
 
 test("image tap and vertical swipes move between bounded panel stops", () => {

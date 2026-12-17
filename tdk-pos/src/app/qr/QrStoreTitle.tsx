@@ -1,7 +1,7 @@
 "use client";
 import { readJsonResponse } from "@/lib/api-response";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import Image from "next/image";
 import QrTitleCarousel from "./QrTitleCarousel";
 import { EMPTY_BUSINESS_HOURS, getBusinessHoursStatus, getBusinessOperatingDate, getBusinessScheduleForDate, QR_STORE_TIME_ZONE, QR_WEEKDAY_LABELS, type BusinessHours } from "@/lib/qr-business-hours";
@@ -20,14 +20,14 @@ const QR_SHEET_DRAG_THRESHOLD_PX = 96;
 const QR_SHEET_DRAG_HEIGHT_RATIO = 0.22;
 const QR_SHEET_CLOSE_ANIMATION_MS = 240;
 const QR_SHEET_TRANSITION = "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)";
-const QR_ORDER_TOP_SNAP_TARGET_PX = 6;
+const QR_ORDER_TOP_SNAP_TARGET_PX = 0;
 
-function measureQrTitleSnapGeometry(titleBox: HTMLElement, upperTargetTop: number): QrTitleSnapGeometry | null {
+function measureQrTitleSnapGeometry(titleBox: HTMLElement, upperTargetTop: number, alignHeroBottom = false): QrTitleSnapGeometry | null {
   const hero = document.querySelector<HTMLElement>("[data-qr-fixed-hero]");
   if (!hero) return null;
   const rect = titleBox.getBoundingClientRect();
   const heroRect = hero.getBoundingClientRect();
-  const lowerTop = heroRect.height - qrTitleHeroOverlap(heroRect.width);
+  const lowerTop = alignHeroBottom ? heroRect.height : heroRect.height - qrTitleHeroOverlap(heroRect.width);
   const transform = window.getComputedStyle(titleBox).transform;
   const renderedOffset = transform === "none" ? 0 : new DOMMatrixReadOnly(transform).m42;
   const layoutTop = rect.top - renderedOffset;
@@ -52,7 +52,7 @@ function TableNumber({ tableNo, locale }: { tableNo: string; locale: QrLocale })
   </span>;
 }
 
-export default function QrStoreTitle({ settings, screenSettings, previewMode = false, previewTableNo, photoHeightPx, photoViewportHeightPx, fixedHero = false, snapEnabled = false, notices = [], menuOrderHeader = false, tableOrderMode = false, orderHistoryHeader = false, onShareTableQr, locale = "ko" }: { settings: QrPublicTitleSettings; screenSettings?: QrTitleScreenSettings; previewMode?: boolean; previewTableNo?: string; photoHeightPx?: number; photoViewportHeightPx?: number; fixedHero?: boolean; snapEnabled?: boolean; notices?: readonly QrTitleNotice[]; menuOrderHeader?: boolean; tableOrderMode?: boolean; orderHistoryHeader?: boolean; onShareTableQr?: () => void; locale?: QrLocale }) {
+export default function QrStoreTitle({ settings, screenSettings, previewMode = false, previewTableNo, historyTableNo, photoHeightPx, photoViewportHeightPx, fixedHero = false, snapEnabled = false, notices = [], menuOrderHeader = false, tableOrderMode = false, orderHistoryHeader = false, showOrderHistoryAiAssistant = false, showMenuOrderAiAssistant = true, suppressLegacyNotices = false, historyTopContent, menuOrderTopContent, onShareTableQr, locale = "ko" }: { settings: QrPublicTitleSettings; screenSettings?: QrTitleScreenSettings; previewMode?: boolean; previewTableNo?: string; historyTableNo?: string | null; photoHeightPx?: number; photoViewportHeightPx?: number; fixedHero?: boolean; snapEnabled?: boolean; notices?: readonly QrTitleNotice[]; menuOrderHeader?: boolean; tableOrderMode?: boolean; orderHistoryHeader?: boolean; showOrderHistoryAiAssistant?: boolean; showMenuOrderAiAssistant?: boolean; suppressLegacyNotices?: boolean; historyTopContent?: ReactNode; menuOrderTopContent?: ReactNode; onShareTableQr?: () => void; locale?: QrLocale }) {
   const [nowMs, setNowMs] = useState(() => Date.parse(settings.serverNow));
   const [tableNo, setTableNo] = useState<string | null>(previewMode ? previewTableNo ?? null : null);
   const [open, setOpen] = useState(false);
@@ -100,7 +100,7 @@ export default function QrStoreTitle({ settings, screenSettings, previewMode = f
     if (!snapEnabled || !fixedHero || !settings.photos.length || event.pointerType !== "mouse" || event.button !== 0 ||
       (event.target as HTMLElement).closest("button, a, input, select, textarea")) return;
     const titleBox = event.currentTarget;
-    const geometry = measureQrTitleSnapGeometry(titleBox, tableOrderMode ? QR_ORDER_TOP_SNAP_TARGET_PX : 0);
+    const geometry = measureQrTitleSnapGeometry(titleBox, tableOrderMode ? QR_ORDER_TOP_SNAP_TARGET_PX : 0, tableOrderMode);
     if (!geometry) return;
     const { rect, currentOffset, minOffset, maxOffset, lowerTargetTop } = geometry;
     if (rect.top < -32 || rect.top > lowerTargetTop + 32) return;
@@ -183,7 +183,7 @@ export default function QrStoreTitle({ settings, screenSettings, previewMode = f
     setTitleSnapDragging(false);
     if (targetPosition === "top" || targetPosition === "menu") {
       const titleBox = document.querySelector<HTMLElement>('[data-qr-menu-background-anchor="title"]');
-      const geometry = titleBox ? measureQrTitleSnapGeometry(titleBox, tableOrderMode ? QR_ORDER_TOP_SNAP_TARGET_PX : 0) : null;
+      const geometry = titleBox ? measureQrTitleSnapGeometry(titleBox, tableOrderMode ? QR_ORDER_TOP_SNAP_TARGET_PX : 0, tableOrderMode) : null;
       const settledMenuScrollTarget = drag.menuScrollTarget === null
         ? null
         : Math.max(0, drag.menuScrollTarget + targetOffset - drag.startOffset);
@@ -504,6 +504,7 @@ export default function QrStoreTitle({ settings, screenSettings, previewMode = f
   const hasFutureSpecial = settings.specialHours.some(item => item.date >= todayDate);
   const hasBox = Boolean(screenSettings) || menuOrderHeader || Boolean(settings.storeName.trim()) || settings.weekly.some(item => item.closed || item.openTime || item.closeTime) || hasFutureSpecial;
   const compactScreenHeader = tableOrderMode || Boolean(screenSettings);
+  const stickyTitle = orderHistoryHeader || (tableOrderMode && fixedHero && settings.photos.length > 0);
   const visibleNotices = displayableQrNotices(notices);
   const businessStateKey = status.state === "OPEN" ? "openNow" : status.state === "BREAK" ? "breakNow" : status.state === "BEFORE" ? "beforeOpen" : status.state === "NO_HOURS" ? "hoursUnknown" : "closedNow";
   const nextChangeDate = status.nextChangeAt ? new Date(status.nextChangeAt) : null;
@@ -521,9 +522,9 @@ export default function QrStoreTitle({ settings, screenSettings, previewMode = f
   const exceptionDateLabel = (date: string) => new Intl.DateTimeFormat("sv-SE", { timeZone: QR_STORE_TIME_ZONE, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(`${date}T12:00:00+09:00`));
 
   return <>
-    <div className={orderHistoryHeader ? "contents" : "w-full"} data-qr-title-stack>
+    <div className={stickyTitle ? "contents" : "w-full"} data-qr-title-stack>
       {settings.photos.length > 0 && !fixedHero && <QrTitleCarousel key={settings.photos.map(photo => photo.id).join("|")} locale={locale} photos={settings.photos} photoHeightPx={photoHeightPx} viewportHeightPx={photoViewportHeightPx} />}
-      {hasBox && <section className={`relative z-10 mx-auto w-[92%] max-w-2xl rounded-2xl bg-white text-center shadow-[0_4px_16px_rgba(0,0,0,0.12)] ${fixedHero && settings.photos.length || photoViewportHeightPx !== undefined ? "mt-0" : settings.photos.length ? "-mt-9" : "mt-4"}`} data-qr-menu-background-anchor="title" data-qr-title-snap-offset={snapEnabled ? titleSnapOffset : undefined} data-qr-title-snap-position={snapEnabled ? titleSnapPosition : undefined} onPointerCancel={snapEnabled ? event => finishTitleSnapDrag(event, true) : undefined} onPointerDown={snapEnabled ? startTitleSnapDrag : undefined} onPointerMove={snapEnabled ? moveTitleSnapDrag : undefined} onPointerUp={snapEnabled ? event => finishTitleSnapDrag(event) : undefined} style={snapEnabled ? { transform: `translateY(${titleSnapOffset}px)`, marginBottom: titleSnapOffset, transition: titleSnapDragging ? "none" : "transform 300ms cubic-bezier(0.22, 1, 0.36, 1), margin-bottom 300ms cubic-bezier(0.22, 1, 0.36, 1)", touchAction: "pan-y pinch-zoom" } : orderHistoryHeader ? { touchAction: "none" } : undefined}>
+      {hasBox && <section className={`${stickyTitle ? "sticky top-0" : "relative"} z-10 mx-auto w-[92%] max-w-2xl rounded-2xl bg-white text-center shadow-[0_4px_16px_rgba(0,0,0,0.12)] ${fixedHero && settings.photos.length || photoViewportHeightPx !== undefined ? "mt-0" : settings.photos.length ? "-mt-9" : "mt-4"}`} data-qr-menu-background-anchor="title" data-qr-title-snap-offset={snapEnabled ? titleSnapOffset : undefined} data-qr-title-snap-position={snapEnabled ? titleSnapPosition : undefined} onPointerCancel={snapEnabled ? event => finishTitleSnapDrag(event, true) : undefined} onPointerDown={snapEnabled ? startTitleSnapDrag : undefined} onPointerMove={snapEnabled ? moveTitleSnapDrag : undefined} onPointerUp={snapEnabled ? event => finishTitleSnapDrag(event) : undefined} style={snapEnabled ? { transform: `translateY(${titleSnapOffset}px)`, marginBottom: titleSnapOffset, transition: titleSnapDragging ? "none" : "transform 300ms cubic-bezier(0.22, 1, 0.36, 1), margin-bottom 300ms cubic-bezier(0.22, 1, 0.36, 1)", touchAction: "pan-y pinch-zoom" } : orderHistoryHeader ? { touchAction: "none" } : undefined}>
         <div className={`px-3 ${compactScreenHeader ? "py-0.5" : "py-1"}`}>
           {screenSettings
             ? <div className={`grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1 ${compactScreenHeader ? "py-0.5" : "py-1"}`}>
@@ -536,8 +537,10 @@ export default function QrStoreTitle({ settings, screenSettings, previewMode = f
                     ? <span className="min-w-0 truncate text-left text-[clamp(0.55rem,2.7vw,0.7rem)] font-medium leading-tight text-slate-900">{screenSettings.leftText}</span>
                     : <span aria-hidden="true" />}
                 <h2 className="min-h-8 min-w-0 break-words px-1 text-center text-[clamp(1.375rem,6vw,1.75rem)] font-extrabold leading-tight text-slate-900">{tableOrderMode && screenSettings.title === "주문하기" ? qrText(locale, "order") : orderHistoryHeader && screenSettings.title === "주문내역" ? qrText(locale, "orderHistory") : screenSettings.title}</h2>
-                {tableOrderMode && tableNo
-                  ? <TableNumber locale={locale} tableNo={tableNo} />
+                {(tableOrderMode && tableNo) || (orderHistoryHeader && historyTableNo?.trim())
+                  ? <TableNumber locale={locale} tableNo={(orderHistoryHeader ? historyTableNo?.trim() : tableNo) || ""} />
+                  : orderHistoryHeader && screenSettings.rightMode === "TABLE_NO"
+                  ? <span aria-hidden="true" />
                   : screenSettings.rightMode === "TABLE_NO"
                   ? tableNo ? <span aria-label={qrText(locale, "tableNumber", { number: tableNo })} className="min-w-0 truncate text-right text-[clamp(0.55rem,2.7vw,0.7rem)] font-normal leading-tight text-[#1F2937]">No.{tableNo}</span> : <span aria-hidden="true" />
                   : screenSettings.rightMode === "TEXT"
@@ -545,7 +548,9 @@ export default function QrStoreTitle({ settings, screenSettings, previewMode = f
                     : <span aria-hidden="true" />}
               </div>
             : orderHistoryHeader
-            ? <h2 className="py-1 text-center text-lg font-extrabold leading-tight text-slate-900">{settings.storeName.trim() || "탑동김치찌개"}</h2>
+            ? historyTableNo?.trim()
+              ? <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1 py-1"><span aria-hidden="true" /><h2 className="min-w-0 break-words px-1 text-center text-lg font-extrabold leading-tight text-slate-900">{settings.storeName.trim() || "탑동김치찌개"}</h2><TableNumber locale={locale} tableNo={historyTableNo.trim()} /></div>
+              : <h2 className="py-1 text-center text-lg font-extrabold leading-tight text-slate-900">{settings.storeName.trim() || "탑동김치찌개"}</h2>
             : menuOrderHeader
             ? <div className={`grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1 ${tableOrderMode ? "py-0.5" : "py-1"}`}>
                 {tableOrderMode && tableNo
@@ -576,12 +581,14 @@ export default function QrStoreTitle({ settings, screenSettings, previewMode = f
           </div>
         </div>
       </section>}
-      {!orderHistoryHeader && visibleNotices.length > 0 && <section aria-label={qrText(locale, "storeNotice")} className="relative z-10 mx-auto w-full max-w-2xl bg-transparent py-1">
+      {orderHistoryHeader && historyTopContent}
+      {!orderHistoryHeader && !suppressLegacyNotices && visibleNotices.length > 0 && <section aria-label={qrText(locale, "storeNotice")} className="relative z-10 mx-auto w-full max-w-2xl bg-transparent py-1">
         {visibleNotices.map(notice => <button className="flex w-full items-center justify-center px-3 py-1 text-center text-[17px] font-semibold text-slate-700" key={notice.id} onClick={() => openNotice(notice)} type="button">
           <span className="inline-flex min-w-0 max-w-full items-center justify-center gap-1.5"><span className="whitespace-pre-line break-words">{notice.title}</span><svg aria-hidden="true" className="h-4 w-4 shrink-0 text-slate-400" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6" /></svg></span>
         </button>)}
       </section>}
-      {!orderHistoryHeader && <section aria-label={qrText(locale, "aiAssistant")} className="relative z-10 mx-auto w-full max-w-2xl border-b border-slate-200 bg-transparent py-1">
+      {menuOrderHeader && menuOrderTopContent}
+      {(orderHistoryHeader ? showOrderHistoryAiAssistant : menuOrderHeader && tableOrderMode ? showMenuOrderAiAssistant : true) && <section aria-label={qrText(locale, "aiAssistant")} className="relative z-10 mx-auto w-full max-w-2xl border-b border-slate-200 bg-transparent py-1">
         <button className="flex min-h-10 w-full items-center justify-center px-3 py-1 text-center text-[17px] font-semibold text-slate-700" onClick={showAssistantPreparingToast} type="button">
           <span className="inline-flex min-w-0 max-w-full items-center justify-center gap-1.5">
             <svg aria-hidden="true" className="h-4 w-4 shrink-0 text-blue-600" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 24 24"><path d="M12 3v2m-7 4h14v9H5zM9 12h.01M15 12h.01M9 16h6M5 9 3.5 7.5M19 9l1.5-1.5" /></svg>
@@ -590,7 +597,7 @@ export default function QrStoreTitle({ settings, screenSettings, previewMode = f
           </span>
         </button>
       </section>}
-      {!orderHistoryHeader && showAssistantToast && <div aria-live="polite" className="pointer-events-none fixed bottom-[calc(5.5rem+env(safe-area-inset-bottom))] left-1/2 z-[80] max-w-[90vw] -translate-x-1/2 rounded-full bg-slate-900 px-4 py-2 text-center text-sm font-medium text-white shadow-lg">{qrText(locale, "aiPreparing")}</div>}
+      {(orderHistoryHeader ? showOrderHistoryAiAssistant : menuOrderHeader && tableOrderMode ? showMenuOrderAiAssistant : true) && showAssistantToast && <div aria-live="polite" className="pointer-events-none fixed bottom-[calc(5.5rem+env(safe-area-inset-bottom))] left-1/2 z-[80] max-w-[90vw] -translate-x-1/2 rounded-full bg-slate-900 px-4 py-2 text-center text-sm font-medium text-white shadow-lg">{qrText(locale, "aiPreparing")}</div>}
     </div>
 
     {open && <div className="fixed inset-0 z-[70] flex items-end justify-center bg-slate-950/45 p-0 sm:items-center sm:p-4" onClick={closeBusinessHours}>

@@ -19,12 +19,18 @@ export default function AdminWorkspaceShell({ children, userName, menuOnly = fal
     };
     const previousOverflow = document.body.style.overflow;
     const menuButton = menuButtonRef.current;
+    const desktopViewport = window.matchMedia("(min-width: 768px)");
+    const closeOnDesktopResize = (event: MediaQueryListEvent) => {
+      if (event.matches) setDrawerOpen(false);
+    };
     document.body.style.overflow = "hidden";
     window.addEventListener("keydown", closeOnEscape);
+    desktopViewport.addEventListener("change", closeOnDesktopResize);
     drawerRef.current?.querySelector<HTMLButtonElement>("button")?.focus();
     return () => {
       document.body.style.overflow = previousOverflow;
       window.removeEventListener("keydown", closeOnEscape);
+      desktopViewport.removeEventListener("change", closeOnDesktopResize);
       menuButton?.focus();
     };
   }, [drawerOpen]);

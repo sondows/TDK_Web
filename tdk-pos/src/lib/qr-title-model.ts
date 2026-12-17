@@ -31,8 +31,25 @@ export function qrTitleInitialCardTop(heroHeightPx: number): number {
   return Math.max(0, heroHeightPx * 0.5);
 }
 
+/** Start QR title screens with the title one-third of the hero height below the viewport top. */
+export function qrTitleInitialDocumentScroll(heroHeightPx: number): number {
+  return Math.max(0, heroHeightPx - heroHeightPx / 3);
+}
+
 export function qrTitleInitialScroll(heroHeightPx: number, overlapPx: number, cardTopPx = heroHeightPx / 2): number {
   return Math.max(0, heroHeightPx - overlapPx - cardTopPx);
+}
+
+/** Convert the requested viewport-space title/background rule to a local content coordinate. */
+export function qrTitleBackdropLocalTop(heroBottomPx: number, titleTopPx: number, titleHeightPx: number, contentTopPx: number): number {
+  const screenTop = Math.min(heroBottomPx, titleTopPx + titleHeightPx / 2);
+  return screenTop - contentTopPx;
+}
+
+/** A bounded rubber-band displacement used only while pulling down at scroll origin. */
+export function qrTitleElasticOffset(pullDistancePx: number, maxOffsetPx = 72): number {
+  const distance = Math.max(0, pullDistancePx);
+  return Math.min(maxOffsetPx, maxOffsetPx * (1 - Math.exp(-distance / 120)));
 }
 
 export type QrTitleCrop = { x: number; y: number; width: number; height: number; sourceWidth: number; sourceHeight: number };

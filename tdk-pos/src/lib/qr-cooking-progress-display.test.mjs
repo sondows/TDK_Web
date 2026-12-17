@@ -17,6 +17,10 @@ test("QR cooking progress uses a shared five-column grid and merges the side com
     assert.notEqual(qrText(locale, "tableBoil"), qrText(locale, "cookDone"), locale);
   }
   assert.match(progressComponent, /span === 3 \? "col-span-3"/);
+  assert.match(progressComponent, /current \? "h-\[6px\]" : "h-\[2px\]"/);
+  assert.match(progressComponent, /segmentActive \? "h-\[6px\] bg-red-500" : "h-\[2px\] bg-slate-200"/);
+  assert.match(progressComponent, /flex h-\[6px\] items-center/);
+  assert.match(progressComponent, /grid h-\[6px\] items-center/);
   assert.match(source, /<QrCookingProgressLine kdsKind=\{item\.kdsKind\} progress=\{progress\} \/>/);
 });
 

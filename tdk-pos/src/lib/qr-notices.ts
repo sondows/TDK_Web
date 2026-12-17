@@ -45,5 +45,5 @@ export async function getQrNoticeRecord(noticeId: number) {
   const [row] = await db.select().from(qrNotices).where(eq(qrNotices.noticeId, noticeId)).limit(1);
   if (!row) return null;
   const translations = parseQrNoticeTranslations(row.translationsJson);
-  return translations ? { noticeId: row.noticeId, translations, isActive: row.isActive === 1, sortOrder: row.sortOrder, createdAt: row.createdAt, updatedAt: row.updatedAt } satisfies QrNoticeRecord : null;
+  return translations ? { noticeId: row.noticeId, translations, translationsRaw: row.translationsJson, isActive: row.isActive === 1, sortOrder: row.sortOrder, createdAt: row.createdAt, updatedAt: row.updatedAt } : null;
 }

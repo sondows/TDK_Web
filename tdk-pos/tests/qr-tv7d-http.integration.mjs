@@ -141,16 +141,61 @@ try {
   const cart = [{ menuId: Number(menu.menuId), qty: 1, options: [] }];
   const requestIds = [randomUUID(), randomUUID()];
   assert.equal((await order(cookies[0], requestIds[0], cart)).body.code, "AUTH_REQUIRED");
-  const auths = await Promise.all(cookies.map((cookie, index) => call("/api/qr/order-auth", {
-    method: "POST", cookie, body: { requestId: requestIds[index], cart } })));
+  const auths = [];
+  for (let index = 0; index < cookies.length; index++) {
+    const auth = await call("/api/qr/order-auth", { method: "POST", cookie: cookies[index], body: { requestId: requestIds[index], cart } });
+    auths.push(auth);
+    if (auth.status === 201) codeTouched = true;
+    if (index === 0) await new Promise(resolve => setTimeout(resolve, 50));
+  }
   for (const auth of auths) assert.equal(auth.status, 201, JSON.stringify(auth.body));
-  codeTouched = true;
   fixture.attempts.push(...auths.map(auth => auth.body.attemptId));
+  const afterNewAttempts = await one("SELECT issuance_id,expires_at,state_version FROM tv_qr_auth_code_state WHERE state_id=1");
+  assert.ok(new Date(afterNewAttempts.expires_at).getTime() > auths[0].body.codeExpiresAtMs,
+    "A new valid customer attempt extends the shared deadline");
+  assert.ok(auths.every(auth => auth.body.codeExpiresAtMs <= new Date(afterNewAttempts.expires_at).getTime() + 1000),
+    "Each new attempt returns the shared issuance deadline");
+  const attemptStatus = await call(`/api/qr/order-auth?attemptId=${encodeURIComponent(auths[0].body.attemptId)}`, { cookie: cookies[0] });
+  assert.equal(attemptStatus.status, 200, JSON.stringify(attemptStatus.body));
+  assert.equal(attemptStatus.body.state, "PENDING");
+  assert.ok(attemptStatus.body.codeExpiresAtMs >= auths[0].body.codeExpiresAtMs,
+    "The existing customer attempt sees the renewed shared deadline");
   assert.equal((await call("/api/qr/order-auth", { method: "POST", cookie: cookies[0], body: { requestId: requestIds[0], cart } })).body.duplicate, true);
+  const afterDuplicate = await one("SELECT expires_at,state_version FROM tv_qr_auth_code_state WHERE state_id=1");
+  assert.equal(new Date(afterDuplicate.expires_at).getTime(), new Date(afterNewAttempts.expires_at).getTime(),
+    "Duplicate retries must not extend the shared validity");
+  assert.equal(Number(afterDuplicate.state_version), Number(afterNewAttempts.state_version),
+    "Duplicate retries must not advance the shared issue state");
   const current = await one("SELECT code FROM tv_qr_auth_code_state WHERE state_id=1");
-  const verified = await Promise.all(cookies.map((cookie, index) => call("/api/qr/order-auth/verify", {
-    method: "POST", cookie, body: { attemptId: auths[index].body.attemptId, code: current.code } })));
-  for (const result of verified) assert.equal(result.status, 200, JSON.stringify(result.body));
+  assert.equal((await call("/api/tdktv/qr-auth-code")).body.code, current.code,
+    "The TV endpoint displays a code while PENDING customer attempts remain");
+  const firstVerified = await call("/api/qr/order-auth/verify", { method: "POST", cookie: cookies[0],
+    body: { attemptId: auths[0].body.attemptId, code: current.code } });
+  assert.equal(firstVerified.status, 200, JSON.stringify(firstVerified.body));
+  assert.equal((await one("SELECT code FROM tv_qr_auth_code_state WHERE state_id=1")).code, current.code,
+    "A remaining customer attempt keeps the shared code visible");
+  const secondVerified = await call("/api/qr/order-auth/verify", { method: "POST", cookie: cookies[1],
+    body: { attemptId: auths[1].body.attemptId, code: current.code } });
+  assert.equal(secondVerified.status, 200, JSON.stringify(secondVerified.body));
+  assert.equal((await one("SELECT code FROM tv_qr_auth_code_state WHERE state_id=1")).code, null,
+    "The last successful attempt clears the shared TV code immediately");
+  assert.equal((await call("/api/tdktv/qr-auth-code")).body.code, null,
+    "The TV endpoint hides the code after the final successful attempt");
+  const freshAuth = await call("/api/qr/order-auth", { method: "POST", cookie: cookies[0],
+    body: { requestId: randomUUID(), cart } });
+  assert.equal(freshAuth.status, 201, JSON.stringify(freshAuth.body));
+  fixture.attempts.push(freshAuth.body.attemptId);
+  const freshIssuance = await one("SELECT issuance_id FROM tv_qr_auth_code_state WHERE state_id=1");
+  assert.notEqual(freshIssuance.issuance_id, afterDuplicate.issuance_id,
+    "A new attempt after all previous attempts ended receives a fresh issuance");
+  const cancelled = await call("/api/qr/order-auth", { method: "DELETE", cookie: cookies[0], body: { attemptId: freshAuth.body.attemptId } });
+  assert.equal(cancelled.status, 200); assert.equal(cancelled.body.invalidated, true);
+  assert.equal((await one("SELECT code FROM tv_qr_auth_code_state WHERE state_id=1")).code, null,
+    "Cancelling the final PENDING attempt hides the shared code");
+  assert.equal((await call("/api/tdktv/qr-auth-code")).body.code, null,
+    "The TV endpoint hides a cancelled final attempt");
+  const cancelledStatus = await call(`/api/qr/order-auth?attemptId=${encodeURIComponent(freshAuth.body.attemptId)}`, { cookie: cookies[0] });
+  assert.equal(cancelledStatus.body.state, "BLOCKED");
   assert.equal((await order(cookies[0], requestIds[0], [{ ...cart[0], qty: 2 }], auths[0].body.attemptId)).body.code,
     "AUTH_REQUIRED", "Changing the cart invalidates the proof");
   assert.equal((await order(cookies[1], requestIds[0], cart, auths[0].body.attemptId)).body.code,

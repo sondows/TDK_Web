@@ -14,15 +14,14 @@ export function getQrOrderPanelGeometry({
   bottomReserved?: number;
   minPanelHeight?: number;
 }): QrOrderPanelGeometry {
-  const topTarget = 6;
+  const topTarget = heroHeight === null ? 6 : 0;
   if (heroHeight === null) {
     const bottomTop = Math.max(topTarget, Math.min(viewportHeight - bottomReserved - minPanelHeight, viewportHeight * 0.62));
     const middleTop = (topTarget + bottomTop) / 2;
     return { baseTop: middleTop, offsets: [topTarget - middleTop, 0, bottomTop - middleTop] };
   }
 
-  const maxPanelTop = Math.max(topTarget, viewportHeight - bottomReserved);
-  const bottomTop = Math.max(topTarget, Math.min(heroHeight, maxPanelTop));
+  const bottomTop = Math.max(0, heroHeight);
   const middleTop = Math.max(topTarget, Math.min(heroHeight / 2 - titleHeight / 2, bottomTop - 48));
   return { baseTop: middleTop, offsets: [topTarget - middleTop, 0, bottomTop - middleTop] };
 }

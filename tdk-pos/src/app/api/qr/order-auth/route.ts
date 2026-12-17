@@ -13,7 +13,7 @@ import { getCurrentQrTableOrderClaim, readQrTableOrderClaimStatus } from "@/lib/
 import { QR_ORDER_AUTH_ATTEMPT_TTL_MS, QR_ORDER_AUTH_MAX_FAILURES, QR_ORDER_AUTH_MAX_NEW_ATTEMPTS_PER_SESSION,
   QR_ORDER_AUTH_MAX_NEW_ATTEMPTS_PER_TABLE, QR_ORDER_AUTH_RATE_WINDOW_MS,
   qrOrderAuthCartFingerprint } from "@/lib/qr-order-auth-attempt-policy";
-import { issueTvQrAuthCodeInTransaction } from "@/lib/tdktv-qr-auth-code";
+import { clearTvQrAuthCodeIfNoPendingInTransaction, issueTvQrAuthCodeInTransaction, lockTvQrAuthCodeStateInTransaction } from "@/lib/tdktv-qr-auth-code";
 
 export const dynamic = "force-dynamic";
 const headers = { "Cache-Control": "no-store" };
@@ -28,8 +28,28 @@ function attemptResponse(row: RowDataPacket, duplicate: boolean) {
 
 export async function GET(request: Request) {
   try {
-    const member = await resolveQrOrderRequest(request);
+    const attemptId = new URL(request.url).searchParams.get("attemptId");
+    const member = await resolveQrOrderRequest(request, attemptId === null);
     if (!member) return Response.json({ success: false }, { status: 401, headers });
+    if (attemptId !== null) {
+      if (!uuidPattern.test(attemptId)) return Response.json({ success: false }, { status: 400, headers });
+      const [rows] = await pool.query<RowDataPacket[]>(`SELECT attempt.state,
+        CAST(UNIX_TIMESTAMP(attempt.expires_at)*1000 AS UNSIGNED) AS requestExpiresAtMs,
+        CAST(UNIX_TIMESTAMP(code.expires_at)*1000 AS UNSIGNED) AS codeExpiresAtMs,
+        CAST(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000 AS UNSIGNED) AS serverNowMs,
+        (code.issuance_id = attempt.issuance_id AND code.expires_at > CURRENT_TIMESTAMP(3)) AS codeActive
+        FROM qr_order_auth_attempts attempt
+        LEFT JOIN tv_qr_auth_code_state code ON code.state_id=1
+        WHERE attempt.attempt_id=? AND attempt.qr_session_id=? AND attempt.table_id=? LIMIT 1`,
+      [attemptId, member.qrSessionId, member.tableId]);
+      const row = rows[0];
+      if (!row) return Response.json({ success: false }, { status: 404, headers });
+      const serverNowMs = Number(row.serverNowMs);
+      const requestExpiresAtMs = Number(row.requestExpiresAtMs);
+      const state = row.state === "PENDING" && (requestExpiresAtMs <= serverNowMs || Number(row.codeActive) !== 1) ? "EXPIRED" : row.state;
+      return Response.json({ success: true, attemptId, state, requestExpiresAtMs,
+        codeExpiresAtMs: Number(row.codeActive) === 1 ? Number(row.codeExpiresAtMs) : null, serverNowMs }, { headers });
+    }
     const policy = await getQrOrderingStatus();
     const [visits] = await pool.query<RowDataPacket[]>("SELECT session_id, people_count_source FROM table_sessions WHERE table_id=? AND status='OPEN' AND session_kind='DINE_IN' LIMIT 2", [member.tableId]);
     const visitKey = visits.length === 0 ? "new" : visits.length === 1 ? String(visits[0].session_id) : "conflict";
@@ -114,6 +134,9 @@ export async function POST(request: Request) {
       return Response.json({ success: false, code: "TV_NOTICE_ACTIVE", message: "매장 안내가 표시 중이라 인증번호를 사용할 수 없습니다. 안내 종료 후 다시 시도해 주세요." }, { status: 409, headers });
     }
 
+    // Keep all customer issue/terminal paths on the same singleton -> attempt lock order.
+    await lockTvQrAuthCodeStateInTransaction(connection);
+
     const [existingRows] = await connection.query<RowDataPacket[]>(`SELECT attempt_id AS attemptId,qr_session_id AS qrSessionId,table_id AS tableId,
       cart_fingerprint AS cartFingerprint,issuance_id AS issuanceId,state,failed_attempts AS failedAttempts,
       CAST(UNIX_TIMESTAMP(expires_at)*1000 AS UNSIGNED) AS requestExpiresAtMs,
@@ -126,7 +149,11 @@ export async function POST(request: Request) {
         return Response.json({ success: false, message: "같은 주문 시도 ID에 다른 장바구니가 연결되었습니다. 새로 다시 시도해 주세요." }, { status: 409, headers });
       }
       if (!["PENDING", "VERIFIED"].includes(existing.state) || Number(existing.requestExpiresAtMs) <= Number(existing.serverNowMs)) {
-        await connection.rollback();
+        if (existing.state === "PENDING") {
+          await connection.query("UPDATE qr_order_auth_attempts SET state='EXPIRED' WHERE attempt_id=? AND state='PENDING'", [existing.attemptId]);
+          await clearTvQrAuthCodeIfNoPendingInTransaction(connection, String(existing.issuanceId));
+          await connection.commit();
+        } else await connection.rollback();
         return Response.json({ success: false, code: "ATTEMPT_NOT_REUSABLE", message: "이 인증 시도는 만료되었거나 이미 종료되었습니다. 새 인증을 요청해 주세요." }, { status: 409, headers });
       }
       const [codeRows] = await connection.query<RowDataPacket[]>(`SELECT issuance_id AS issuanceId,
@@ -136,6 +163,7 @@ export async function POST(request: Request) {
       const status = codeRows[0];
       if (existing.state === "PENDING" && (!status || status.issuanceId !== existing.issuanceId || Number(status.codeExpiresAtMs) <= Number(status.serverNowMs))) {
         await connection.query("UPDATE qr_order_auth_attempts SET state='EXPIRED' WHERE attempt_id=? AND state='PENDING'", [existing.attemptId]);
+        await clearTvQrAuthCodeIfNoPendingInTransaction(connection, String(existing.issuanceId));
         await connection.commit();
         return Response.json({ success: false, code: "CODE_EXPIRED", message: "인증번호가 만료되었습니다. 새 인증번호를 요청해 주세요." }, { status: 409, headers });
       }
@@ -182,13 +210,27 @@ export async function DELETE(request: Request) {
   if (!member) return Response.json({ success: false }, { status: 401, headers });
   const body = await request.json().catch(() => null) as { attemptId?: unknown } | null;
   if (!body || typeof body.attemptId !== "string" || !uuidPattern.test(body.attemptId)) return Response.json({ success: false }, { status: 400, headers });
+  let connection: PoolConnection | null = null;
   try {
-    const [result] = await pool.query<ResultSetHeader>(`UPDATE qr_order_auth_attempts SET state='BLOCKED'
-      WHERE attempt_id=? AND qr_session_id=? AND table_id=? AND state IN ('PENDING','VERIFIED')`,
-    [body.attemptId, member.qrSessionId, member.tableId]);
-    return Response.json({ success: true, invalidated: result.affectedRows === 1 }, { headers });
+    connection = await pool.getConnection();
+    await connection.beginTransaction();
+    await connection.query(qrOrderAuthModeLock.query, qrOrderAuthModeLock.params);
+    await lockTvQrAuthCodeStateInTransaction(connection);
+    const [attemptRows] = await connection.query<RowDataPacket[]>(`SELECT issuance_id AS issuanceId,state FROM qr_order_auth_attempts
+      WHERE attempt_id=? AND qr_session_id=? AND table_id=? FOR UPDATE`, [body.attemptId, member.qrSessionId, member.tableId]);
+    const attempt = attemptRows[0];
+    let invalidated = false;
+    if (attempt && ["PENDING", "VERIFIED"].includes(String(attempt.state))) {
+      const [result] = await connection.query<ResultSetHeader>(`UPDATE qr_order_auth_attempts SET state='BLOCKED'
+        WHERE attempt_id=? AND state IN ('PENDING','VERIFIED')`, [body.attemptId]);
+      invalidated = result.affectedRows === 1;
+      if (invalidated && attempt.state === "PENDING") await clearTvQrAuthCodeIfNoPendingInTransaction(connection, String(attempt.issuanceId));
+    }
+    await connection.commit();
+    return Response.json({ success: true, invalidated }, { headers });
   } catch (error) {
+    await connection?.rollback().catch(() => undefined);
     console.error("QR order auth cancellation failed", error);
     return Response.json({ success: false }, { status: 503, headers });
-  }
+  } finally { connection?.release(); }
 }

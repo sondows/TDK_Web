@@ -1630,6 +1630,31 @@ export const qrNotices = mysqlTable("qr_notices", {
   updatedByStaffId: bigint("updated_by_staff_id", { mode: "number", unsigned: true }),
 }, (table) => [index("idx_qr_notices_active_order").on(table.isActive, table.sortOrder, table.noticeId)]);
 
+/** Ordered, screen-scoped QR text and webtoon links. Legacy qr_notices remain independent. */
+export const qrContentItems = mysqlTable("qr_content_items", {
+  contentItemId: bigint("content_item_id", { mode: "number", unsigned: true }).autoincrement().primaryKey(),
+  screenCode: mysqlEnum("screen_code", ["order_history", "order"]).notNull(),
+  positionCode: mysqlEnum("position_code", ["top", "bottom"]).notNull(),
+  contentType: mysqlEnum("content_type", ["text", "webtoon", "notice"]).notNull(),
+  translationsJson: longtext("translations_json"),
+  webtoonId: bigint("webtoon_id", { mode: "number", unsigned: true }).references(() => webtoons.webtoonId, { onDelete: "cascade" }),
+  noticeId: bigint("notice_id", { mode: "number", unsigned: true }).references(() => qrNotices.noticeId, { onDelete: "restrict" }),
+  isActive: tinyint("is_active").notNull().default(0),
+  sortOrder: int("sort_order", { unsigned: true }).notNull().default(0),
+  revision: bigint("revision", { mode: "number", unsigned: true }).notNull().default(1),
+  createdByStaffId: bigint("created_by_staff_id", { mode: "number", unsigned: true }).references(() => staff.staffId, { onDelete: "set null" }),
+  updatedByStaffId: bigint("updated_by_staff_id", { mode: "number", unsigned: true }).references(() => staff.staffId, { onDelete: "set null" }),
+  createdAt: datetime("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  updatedAt: datetime("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+}, table => [
+  index("idx_qr_content_items_area_order").on(table.screenCode, table.positionCode, table.sortOrder, table.contentItemId),
+  index("idx_qr_content_items_webtoon").on(table.webtoonId),
+  index("idx_qr_content_items_notice").on(table.noticeId),
+  check("ck_qr_content_items_active", sql`${table.isActive} IN (0, 1)`),
+  check("ck_qr_content_items_translations_json", sql`${table.translationsJson} IS NULL OR JSON_VALID(${table.translationsJson})`),
+  check("ck_qr_content_items_target", sql`(${table.contentType} = 'text' AND ${table.translationsJson} IS NOT NULL AND ${table.webtoonId} IS NULL AND ${table.noticeId} IS NULL) OR (${table.contentType} = 'webtoon' AND ${table.translationsJson} IS NULL AND ${table.webtoonId} IS NOT NULL AND ${table.noticeId} IS NULL) OR (${table.contentType} = 'notice' AND ${table.translationsJson} IS NULL AND ${table.webtoonId} IS NULL AND ${table.noticeId} IS NOT NULL AND NOT (${table.screenCode} = 'order' AND ${table.positionCode} = 'bottom'))`),
+]);
+
 /** Per-menu QR copy is stored independently by language. */
 export const qrMenuDescriptions = mysqlTable("qr_menu_descriptions", {
   menuId: bigint("menu_id", { mode: "number", unsigned: true }).notNull().references(() => menus.menuId, { onDelete: "cascade" }),

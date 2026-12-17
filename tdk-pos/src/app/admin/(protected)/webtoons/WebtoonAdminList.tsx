@@ -8,18 +8,23 @@ import WebtoonAdminImage from "./WebtoonAdminImage";
 type Row = { id: string; titleKo: string; thumbnailUrl: string | null; qrEnabled: boolean; publicEnabled: boolean; revision: number };
 type Settings = { titleKo: string; columns: 1 | 2; revision: number; translations: Record<string, { text: string; sourceHash: string | null }> };
 type Drag = { from: number; to: number; pointerId: number; startY: number; active: boolean };
+function brandedSettings(settings: Settings): Settings {
+  return settings.titleKo === "웹툰 이야기" || settings.titleKo === "매장웹툰"
+    ? { ...settings, titleKo: "TDK 웹툰" }
+    : settings;
+}
 function moveItem<T>(items: readonly T[], from: number, to: number): T[] {
   const next = [...items]; const [item] = next.splice(from, 1); next.splice(to, 0, item); return next;
 }
 export default function WebtoonAdminList({ initialItems, initialSettings, initialError = "" }: { initialItems: Row[]; initialSettings: Settings | null; initialError?: string }) {
   const router = useRouter();
   const [items, setItems] = useState<Row[]>(initialItems); const [error, setError] = useState(initialError); const [busy, setBusy] = useState(false);
-  const [settings, setSettings] = useState<Settings | null>(initialSettings);
+  const [settings, setSettings] = useState<Settings | null>(initialSettings ? brandedSettings(initialSettings) : null);
   const [dragTarget, setDragTarget] = useState<number | null>(null); const drag = useRef<Drag | null>(null);
   const reload = useCallback(async () => {
     const path = "/api/admin/webtoons"; const response = await fetch(path, { cache: "no-store" });
     const data = await readJsonResponse<{ message?: string; webtoons: Row[]; settings: Settings }>(response, path, "webtoon-list");
-    if (!response.ok) throw new Error(data.message || "목록을 불러오지 못했습니다."); setItems(data.webtoons); setSettings(data.settings);
+    if (!response.ok) throw new Error(data.message || "목록을 불러오지 못했습니다."); setItems(data.webtoons); setSettings(brandedSettings(data.settings));
   }, []);
   useEffect(() => { const timer = window.setTimeout(() => { void reload().catch(cause => setError(cause.message)); }, 0); return () => window.clearTimeout(timer); }, [reload]);
   const reorder = async (from: number, to: number) => {
@@ -56,7 +61,7 @@ export default function WebtoonAdminList({ initialItems, initialSettings, initia
     finally { setBusy(false); }
   };
   return <main className="mx-auto max-w-5xl p-4 sm:p-6">
-    <header className="mb-5 flex items-center justify-between gap-3"><h1 className="text-2xl font-bold">매장웹툰 관리</h1><button className="rounded-lg bg-blue-700 px-4 py-2 font-semibold text-white disabled:opacity-50" disabled={busy} onClick={() => void create()} type="button">+ 웹툰 등록</button></header>
+    <header className="mb-5 flex items-center justify-between gap-3"><h1 className="text-2xl font-bold">TDK 웹툰 관리</h1><button className="rounded-lg bg-blue-700 px-4 py-2 font-semibold text-white disabled:opacity-50" disabled={busy} onClick={() => void create()} type="button">+ TDK 웹툰 등록</button></header>
     {error && <p className="mb-3 rounded-lg bg-red-50 p-3 text-sm text-red-700" role="alert">{error}</p>}
     {settings && <div className="mb-4 flex flex-wrap items-center gap-2 text-sm"><label className="font-semibold" htmlFor="webtoon-list-title">고객 표시 제목</label><input id="webtoon-list-title" className="min-w-32 flex-1 rounded border px-2 py-1.5" value={settings.titleKo} onChange={event => setSettings({ ...settings, titleKo: event.target.value })} /><select aria-label="고객 웹툰 열 수" className="rounded border px-2 py-1.5" value={settings.columns} onChange={event => setSettings({ ...settings, columns: Number(event.target.value) as 1 | 2 })}><option value={1}>1열</option><option value={2}>2열</option></select><button className="rounded border px-3 py-1.5" disabled={busy} onClick={() => void saveSettings()} type="button">저장</button></div>}
     <div className="overflow-x-auto"><div className="min-w-[500px]">

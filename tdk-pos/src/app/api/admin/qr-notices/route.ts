@@ -21,11 +21,12 @@ async function hasValidImages(translations: NonNullable<ReturnType<typeof normal
   return found.every(Boolean);
 }
 
-export async function GET() {
+export async function GET(request: Request) {
   const auth = await requireQrNoticeManager();
   if ("error" in auth) return auth.error;
   try {
-    return Response.json({ success: true, notices: (await listQrNotices()).map(adminNotice) }, { headers: { "Cache-Control": "no-store" } });
+    const query = new URL(request.url).searchParams.get("q")?.trim().toLocaleLowerCase() ?? "";
+    return Response.json({ success: true, notices: (await listQrNotices()).map(adminNotice).filter(notice => notice.title.toLocaleLowerCase().includes(query)) }, { headers: { "Cache-Control": "no-store" } });
   } catch {
     return Response.json({ success: false, message: "안내문 목록을 불러오지 못했습니다." }, { status: 500 });
   }

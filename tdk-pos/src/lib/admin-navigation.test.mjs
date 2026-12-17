@@ -8,7 +8,7 @@ test("OWNER navigation keeps every authorized management group", () => {
   const items = getAdminNavigationItems({ canAccessSecurity: true, canManageHosLayout: true, canManageMenu: true, canManageWebtoon: true });
   assert.deepEqual(groupIds(items), ["sales", "menus", "qr-settings", "pos-settings", "kds-settings", "hos-settings", "tdktv", "printing", "security"]);
   assert.ok(items.some(item=>!isNavigationGroup(item)&&item.label==="AI 안내 정보"&&item.href==="/tdkadm/store-guide"));
-  assert.ok(items.some(item=>!isNavigationGroup(item)&&item.label==="매장웹툰 관리"&&item.href==="/tdkadm/webtoons"));
+  assert.ok(items.some(item=>!isNavigationGroup(item)&&item.label==="TDK 웹툰 관리"&&item.href==="/tdkadm/webtoons"));
   assert.equal(items.some(item=>isNavigationGroup(item)&&["localization","information"].includes(item.id)),false);
   assert.equal(items.find(item=>item.id==="menus").children.some(child=>child.href==="/tdkadm/information/menu"),true);
   const security = items.find(item => item.id === "security");
@@ -33,7 +33,7 @@ test("ordinary staff retain allowed menus and cannot see restricted management g
 test("OWNER can open fan management under QR at its existing URL without designated security-owner access", () => {
   const items = getAdminNavigationItems({ canManageHosLayout: true, canManageMenu: true });
   const qr = items.find(item => item.id === "qr-settings");
-  assert.deepEqual(qr.children.map(child => child.label), ["타이틀설정", "안내문", "QR 주문 설정", "QR 발행·관리", "선풍기관리", "인증버튼"]);
+  assert.deepEqual(qr.children.map(child => child.label), ["QR 홈 설정", "QR 주문 설정", "안내문", "QR 주문 운영 설정", "QR 발행·관리", "선풍기관리", "인증버튼"]);
   assert.deepEqual(items.filter(isNavigationGroup).filter(item => groupContainsPath(item, "/tdkadm/fans")), [qr]);
   assert.deepEqual(qr.children.filter(child => linkIsActive("/tdkadm/fans", child.href)), [{ label: "선풍기관리", href: "/tdkadm/fans" }]);
   assert.ok(!groupIds(items).includes("security"));
@@ -43,7 +43,8 @@ test("MANAGER receives menu, QR, and webtoon access without OWNER-only HOS or se
   const items = getAdminNavigationItems({ canManageMenu: true, canManageWebtoon: true });
   assert.deepEqual(groupIds(items), ["sales", "menus", "qr-settings", "pos-settings", "kds-settings", "tdktv", "printing"]);
   const qr = items.find(item => item.id === "qr-settings");
-  assert.deepEqual(qr.children.map(child => child.href), ["/tdkadm/qr/title", "/tdkadm/qr/notices", "/tdkadm/qr/order-settings", "/tdkadm/qr-codes", "/tdkadm/qr/auth-guide"]);
+  assert.deepEqual(qr.children.map(child => child.href), ["/tdkadm/qr/title", "/tdkadm/qr/order-title", "/tdkadm/qr/notices", "/tdkadm/qr/order-settings", "/tdkadm/qr-codes", "/tdkadm/qr/auth-guide"]);
+  assert.deepEqual(qr.children.filter(child => linkIsActive("/tdkadm/qr/order-title", child.href)).map(child => child.label), ["QR 주문 설정"]);
   assert.ok(items.some(item => !isNavigationGroup(item) && item.href === "/tdkadm/business-hours"));
 });
 

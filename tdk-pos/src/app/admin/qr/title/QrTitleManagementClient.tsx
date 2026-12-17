@@ -7,7 +7,13 @@ import { useCallback, useMemo, useRef, useState } from "react";
 import type { Area } from "react-easy-crop";
 import { QR_TITLE_ASPECT_RATIO, type QrPublicTitleSettings, type QrTitleCrop, type QrTitleScreenId, type QrTitleScreenSettings } from "@/lib/qr-title-model";
 import type { QrPublicNotice } from "@/lib/qr-notice-model";
+import type { QrContentItemRecord } from "@/lib/qr-content";
+import { toQrContentPreviewItems, type QrContentPreviewItem } from "@/lib/qr-content-preview-model";
 import QrStoreTitle from "@/app/qr/QrStoreTitle";
+import QrNoticeBlocks from "@/app/qr/QrNoticeBlocks";
+import QrWebtoonCard from "@/app/qrorder/QrWebtoonCard";
+import QrContentAreaManager, { type WebtoonChoice } from "./QrContentAreaManager";
+import QrHistoryAiDisplayControl from "./QrHistoryAiDisplayControl";
 
 export type QrTitleAdminPhoto = {
   photoId: string;
@@ -19,7 +25,34 @@ export type QrTitleAdminPhoto = {
   sourceUrl: string;
 };
 
-type Props = { screenId: QrTitleScreenId; screenLabel: string; initialSettings: QrTitleScreenSettings; initialPhotos: QrTitleAdminPhoto[]; initialError: string; previewNotices: QrPublicNotice[]; previewSettings: QrPublicTitleSettings };
+type Props = {
+  screenId: QrTitleScreenId;
+  screenLabel: string;
+  initialSettings: QrTitleScreenSettings;
+  initialPhotos: QrTitleAdminPhoto[];
+  initialError: string;
+  previewNotices: QrPublicNotice[];
+  previewSettings: QrPublicTitleSettings;
+  initialAiDisplay: boolean;
+  initialTopItems: QrContentItemRecord[];
+  initialBottomItems: QrContentItemRecord[];
+  initialWebtoons: WebtoonChoice[];
+  contentLoadError: string;
+};
+
+function AdminPreviewContent({ items, position }: { items: QrContentPreviewItem[]; position: "top" | "bottom" }) {
+  if (!items.length) return null;
+  if (position === "top") return <section aria-label="상단 안내문 미리보기" className="mx-auto flex w-full max-w-2xl flex-col items-center px-4 py-1 text-center">
+    {items.map(item => item.type === "notice" ? item.blocks && <QrNoticeBlocks blocks={item.blocks} key={item.id} /> : item.type === "text"
+      ? <p className="w-full whitespace-pre-line break-words py-1 text-center" key={item.id}>{item.text}</p>
+      : item.title && <p className="w-full break-words py-1 text-center font-semibold" key={item.id}>{item.title}</p>)}
+  </section>;
+  return <section aria-label="하단 안내문 미리보기" className="mx-auto mt-[50px] flex w-full max-w-2xl flex-col gap-3 px-4 pb-4">
+    {items.map(item => item.type === "notice" ? item.blocks && <QrNoticeBlocks blocks={item.blocks} key={item.id} /> : item.type === "text"
+      ? <p className="whitespace-pre-line break-words py-1 text-center" key={item.id}>{item.text}</p>
+      : item.webtoonId && item.title && <QrWebtoonCard card={{ id: item.webtoonId, title: item.title, thumbnailUrl: item.thumbnailUrl ?? null }} key={item.id} onOpen={() => undefined} />)}
+  </section>;
+}
 
 function imageDimensions(file: Blob) {
   return new Promise<{ width: number; height: number }>((resolve, reject) => {
@@ -44,11 +77,16 @@ async function cropToWebp(imageUrl: string, crop: Area) {
   return new Promise<Blob>((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error("편집한 사진을 만들 수 없습니다.")), "image/webp", 0.94));
 }
 
-export default function QrTitleManagementClient({ screenId, screenLabel, initialSettings, initialPhotos, initialError, previewNotices, previewSettings }: Props) {
+export default function QrTitleManagementClient({ screenId, screenLabel, initialSettings, initialPhotos, initialError, previewNotices, previewSettings, initialAiDisplay, initialTopItems, initialBottomItems, initialWebtoons, contentLoadError }: Props) {
   const [photos, setPhotos] = useState(initialPhotos);
   const [pendingFiles, setPendingFiles] = useState<File[]>([]);
   const [error, setError] = useState(initialError);
   const [settings, setSettings] = useState(initialSettings);
+  const [aiDisplay, setAiDisplay] = useState(initialAiDisplay);
+  const [previewContent, setPreviewContent] = useState(() => ({
+    top: toQrContentPreviewItems(initialTopItems, initialWebtoons),
+    bottom: toQrContentPreviewItems(initialBottomItems, initialWebtoons),
+  }));
   const [settingsMessage, setSettingsMessage] = useState("");
   const [settingsBusy, setSettingsBusy] = useState(false);
   const [settingsSaved, setSettingsSaved] = useState(false);
@@ -61,6 +99,12 @@ export default function QrTitleManagementClient({ screenId, screenLabel, initial
   const [pixels, setPixels] = useState<Area | null>(null);
   const picker = useRef<HTMLInputElement>(null);
   const activePhotos = useMemo(() => photos.filter(photo => photo.isActive), [photos]);
+  const onTopItemsChange = useCallback((items: QrContentItemRecord[], webtoons: WebtoonChoice[]) => {
+    setPreviewContent(current => ({ ...current, top: toQrContentPreviewItems(items, webtoons) }));
+  }, []);
+  const onBottomItemsChange = useCallback((items: QrContentItemRecord[], webtoons: WebtoonChoice[]) => {
+    setPreviewContent(current => ({ ...current, bottom: toQrContentPreviewItems(items, webtoons) }));
+  }, []);
   const virtualSettings = useMemo(() => ({
     ...previewSettings,
     screenSettings: settings,
@@ -161,7 +205,8 @@ export default function QrTitleManagementClient({ screenId, screenLabel, initial
     finally { setBusy(false); }
   };
 
-  return <div className="space-y-4">
+  return <div className="space-y-6">
+    <div className="space-y-4">
     <section className="rounded-2xl border border-slate-200 bg-white p-4">
       <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-lg font-extrabold text-slate-900">{screenLabel}</h2><a className="rounded-lg bg-slate-100 px-3 py-2 text-sm font-semibold text-slate-700" href="/tdkadm/business-hours">영업시간설정</a></div>
       <div className="mt-4 space-y-4">
@@ -181,11 +226,18 @@ export default function QrTitleManagementClient({ screenId, screenLabel, initial
       <div className="mt-4 flex justify-end"><button className="min-h-11 rounded-xl bg-blue-700 px-6 font-bold text-white disabled:opacity-50" disabled={settingsBusy} onClick={() => void saveSettings()} type="button">{settingsBusy ? "저장 중…" : "설정 저장"}</button></div>
     </section>
     {error && <p className="rounded-xl bg-red-50 p-3 text-sm font-semibold text-red-700" role="alert">{error}</p>}
+    </div>
+    <div className="space-y-6">
+      <QrContentAreaManager screen={screenId} position="top" initialItems={initialTopItems} initialWebtoons={initialWebtoons} initialError={contentLoadError} onItemsChange={onTopItemsChange} />
+      <QrHistoryAiDisplayControl initialValue={initialAiDisplay} onEnabledChange={setAiDisplay} screenId={screenId} />
+      {screenId === "order_history" && <QrContentAreaManager screen="order_history" position="bottom" initialItems={initialBottomItems} initialWebtoons={initialWebtoons} initialError={contentLoadError} onItemsChange={onBottomItemsChange} />}
+    </div>
     <section className="mx-auto w-full max-w-[390px] overflow-hidden rounded-[2rem] border-[8px] border-slate-800 bg-slate-50 shadow-xl">
-      <div className="bg-slate-900 px-4 py-2 text-center text-xs text-white">모바일 타이틀 미리보기 · 기기 390 × 800</div>
+      <div className="bg-slate-900 px-4 py-2 text-center text-xs text-white">모바일 화면 미리보기 (390 × 800)</div>
       <div className="h-[800px] overflow-y-auto bg-white">
-        <QrStoreTitle menuOrderHeader={screenId === "order"} orderHistoryHeader={screenId === "order_history"} photoHeightPx={374 * 0.75} photoViewportHeightPx={374 * 0.375} previewMode previewTableNo="1" notices={previewNotices} screenSettings={settings} settings={virtualSettings} tableOrderMode={screenId === "order"} />
+        <QrStoreTitle historyTopContent={screenId === "order_history" ? <AdminPreviewContent items={previewContent.top} position="top" /> : undefined} menuOrderTopContent={screenId === "order" ? <AdminPreviewContent items={previewContent.top} position="top" /> : undefined} menuOrderHeader={screenId === "order"} orderHistoryHeader={screenId === "order_history"} photoHeightPx={374 * 0.75} photoViewportHeightPx={374 * 0.375} previewMode previewTableNo="1" notices={previewNotices} screenSettings={settings} settings={virtualSettings} showMenuOrderAiAssistant={screenId === "order" && aiDisplay} showOrderHistoryAiAssistant={screenId === "order_history" && aiDisplay} suppressLegacyNotices={screenId === "order"} tableOrderMode={screenId === "order"} />
         <div className="space-y-3 p-4"><p className="text-sm font-bold text-slate-700">{screenId === "order" ? "QR 메뉴" : "주문내역"} 미리보기</p><div className="h-20 rounded-xl bg-slate-100" /><div className="h-20 rounded-xl bg-slate-100" /></div>
+        {screenId === "order_history" && <AdminPreviewContent items={previewContent.bottom} position="bottom" />}
       </div>
     </section>
     {cropSource && <div aria-label="사진 자르기" aria-modal="true" className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/70 p-3" role="dialog"><div className="flex max-h-[95dvh] w-full max-w-xl flex-col overflow-hidden rounded-2xl bg-white"><div className="flex items-center justify-between p-4"><h2 className="font-extrabold">사진 자르기</h2><button className="rounded-lg px-3 py-2 text-sm font-semibold" onClick={() => { setPendingFiles([]); closeCropper(); }} type="button">취소</button></div><div className="relative h-[min(62dvh,560px)] min-h-64 bg-slate-950"><Cropper aspect={QR_TITLE_ASPECT_RATIO} crop={crop} image={cropSource} onCropChange={setCrop} onCropComplete={(_, area) => setPixels(area)} onZoomChange={setZoom} zoom={zoom} /></div><label className="flex items-center gap-3 px-4 py-4 text-sm">확대/축소<input className="w-full accent-blue-700" max="3" min="1" onChange={event => setZoom(Number(event.target.value))} step="0.01" type="range" value={zoom} /></label><div className="px-4 pb-4"><p className="mb-3 text-xs text-slate-500">화면에서 보이는 영역이 QR 타이틀 사진으로 저장됩니다. 드래그하여 초점을 맞추세요.</p><button className="min-h-12 w-full rounded-xl bg-blue-700 font-bold text-white disabled:opacity-50" disabled={busy || !pixels} onClick={() => void saveCrop()} type="button">{busy ? "저장 중…" : "편집 결과 저장"}</button></div></div></div>}

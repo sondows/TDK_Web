@@ -1,4 +1,10 @@
 export const CAPTION_LANGUAGES = ["en", "ja", "zh-CN", "zh-TW"] as const;
+export const CAPTION_LANGUAGE_LABELS: Record<(typeof CAPTION_LANGUAGES)[number], string> = {
+  en: "영어",
+  ja: "일본어",
+  "zh-CN": "중국어 간체",
+  "zh-TW": "중국어 번체",
+};
 
 export type CaptionImportResult<T> = { ok: true; groups: T[] } | { ok: false; message: string };
 

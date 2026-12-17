@@ -18,7 +18,7 @@ export const adminNavigation: NavigationItem[] = [
     ],
   },
   { label: "고객 관리", href: "/tdkadm/customers" },
-  { label: "매장웹툰 관리", href: "/tdkadm/webtoons" },
+  { label: "TDK 웹툰 관리", href: "/tdkadm/webtoons" },
   {
     id: "menus",
     label: "메뉴",
@@ -39,9 +39,10 @@ export const adminNavigation: NavigationItem[] = [
     label: "QR",
     href: "/tdkadm/qr/title",
     children: [
-      { label: "타이틀설정", href: "/tdkadm/qr/title" },
+      { label: "QR 홈 설정", href: "/tdkadm/qr/title" },
+      { label: "QR 주문 설정", href: "/tdkadm/qr/order-title" },
       { label: "안내문", href: "/tdkadm/qr/notices" },
-      { label: "QR 주문 설정", href: "/tdkadm/qr/order-settings" },
+      { label: "QR 주문 운영 설정", href: "/tdkadm/qr/order-settings" },
       { label: "QR 발행·관리", href: "/tdkadm/qr-codes" },
       fanManagementLink,
         { label: "인증버튼", href: "/tdkadm/qr/auth-guide" },

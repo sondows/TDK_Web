@@ -19,7 +19,7 @@ test("table navigation is inside the collapsible cart and inactive while closed"
   assert.match(menuClient, /mode="order" inactive=\{!cartSheetOpen\}/);
   assert.match(menuClient, /cartHeaderVisible = cartSheetOpen \|\| cartHasItems/);
   assert.match(menuClient, /cartPeekHeight = cartHasItems \? 57\.6 : 17\.28/);
-  assert.match(navigation, /mode === "history" \? "fixed inset-x-0 bottom-0 z-50" : "relative shrink-0"/);
+  assert.match(navigation, /mode === "history" \? "fixed inset-x-0 bottom-0 z-50 grid-cols-4" : "relative shrink-0 grid-cols-3"/);
   assert.match(navigation, /inert=\{covered \|\| inactive\}/);
   assert.match(menuClient, /paddingBottom: tableOrderMode \? `calc\(\$\{cartPeekHeight\}px \+ env\(safe-area-inset-bottom\)\)`/);
   assert.match(menuClient, /localStorage\.setItem\(cartStorageKey, JSON\.stringify\(cart\)\)/);

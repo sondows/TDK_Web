@@ -45,18 +45,18 @@ export default function QrOrderSettingsEditor({ initialSettings }: { initialSett
       const response = await fetch("/api/admin/qr-order-settings", {
         method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(parsed.settings),
       });
-      const result = await readJsonResponse(response, response.url, "QR 주문 설정 저장") as {
+      const result = await readJsonResponse(response, response.url, "QR 주문 운영 설정 저장") as {
         settings?: QrOrderSettings; message?: string;
       };
-      if (!response.ok || !result.settings) throw new Error(result.message ?? "QR 주문 설정을 저장하지 못했습니다.");
+      if (!response.ok || !result.settings) throw new Error(result.message ?? "QR 주문 운영 설정을 저장하지 못했습니다.");
       setTimeMode(result.settings.timeMode);
       setManualEnabled(result.settings.manualEnabled);
       setStartTime(result.settings.startTime);
       setEndTime(result.settings.endTime);
       setAuthEnabled(result.settings.authEnabled);
-      setStatus("QR 주문 설정을 저장했습니다.");
+      setStatus("QR 주문 운영 설정을 저장했습니다.");
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "QR 주문 설정을 저장하지 못했습니다.");
+      setError(failure instanceof Error ? failure.message : "QR 주문 운영 설정을 저장하지 못했습니다.");
     } finally {
       setBusy(false);
     }

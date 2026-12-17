@@ -15,10 +15,10 @@ test("summary header formats registered visitor counts without zero entries", ()
 
 test("summary panel drag is clamped and settles at open or collapsed snap points", () => {
   const height = 500;
-  const peek = 68;
-  assert.equal(qrOrderSummaryPanelTranslate(false, height, peek), 432);
+  const peek = 40;
+  assert.equal(qrOrderSummaryPanelTranslate(false, height, peek), 460);
   assert.equal(qrOrderSummaryPanelTranslate(false, height, peek, -500), 0);
-  assert.equal(qrOrderSummaryPanelTranslate(true, height, peek, 500), 432);
+  assert.equal(qrOrderSummaryPanelTranslate(true, height, peek, 500), 460);
   assert.equal(qrOrderSummaryPanelTranslate(true, height, peek, -20), 0);
   assert.equal(qrOrderSummaryPanelIsOpen(100, height, peek), true);
   assert.equal(qrOrderSummaryPanelIsOpen(300, height, peek), false);
@@ -28,6 +28,11 @@ test("order history wires a collapsed, tappable and draggable bottom summary pan
   assert.match(historySource, /function QrOrderSummaryPanel/);
   assert.match(historySource, /const \[open, setOpen\] = useState\(false\)/);
   assert.match(historySource, /aria-expanded=\{open\}/);
+  assert.match(historySource, /const peekHeight = 40/);
+  assert.match(historySource, /h-\[40px\] rounded-t-\[12px\]/);
+  assert.match(historySource, /top-\[5px\] h-\[3px\] w-9/);
+  assert.match(historySource, /h-1 w-10/);
+  assert.match(historySource, /h-\[68px\]/);
   assert.match(historySource, /onClick=\{event =>/);
   assert.match(historySource, /onPointerDown=\{startDrag\}/);
   assert.match(historySource, /onPointerMove=\{moveDrag\}/);
@@ -42,6 +47,6 @@ test("order history wires a collapsed, tappable and draggable bottom summary pan
   assert.match(historySource, /overflow-y-auto overscroll-contain/);
   assert.match(historySource, /id="qr-order-summary-body" inert=\{!open\}/);
   assert.match(historySource, /\{showSummaryPanel && <QrOrderSummaryPanel/);
-  assert.match(historySource, /unifiedRounds\.map\(\(round, index\)/);
+  assert.match(historySource, /unifiedRounds\.map\(round/);
   assert.match(historySource, /bottom: QR_BOTTOM_NAV_HEIGHT/);
 });

@@ -14,6 +14,10 @@ test("each QR copy key has nonempty translations and matching variables in five 
   }
 });
 
+test("webtoon brand name is consistent in all five QR languages", () => {
+  assert.deepEqual(QR_COPY.webtoons, ["TDK 웹툰", "TDK Comics", "TDK マンガ", "TDK 漫画", "TDK 漫畫"]);
+});
+
 test("dynamic values are inserted without changing the selected language", () => {
   assert.equal(qrText("en", "codeProgress", { count:1 }), "1 of 2 verification digits entered");
   assert.match(qrText("zh-TW", "nextChange", { time:"12:30" }), /12:30/);

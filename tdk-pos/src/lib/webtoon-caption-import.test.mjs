@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseForeignCaptions, parseKoreanCaptions } from "./webtoon-caption-import.ts";
+import { CAPTION_LANGUAGE_LABELS, parseForeignCaptions, parseKoreanCaptions } from "./webtoon-caption-import.ts";
+
+test("caption language labels localize codes without changing their keys", () => {
+  assert.deepEqual(Object.entries(CAPTION_LANGUAGE_LABELS), [
+    ["en", "영어"], ["ja", "일본어"], ["zh-CN", "중국어 간체"], ["zh-TW", "중국어 번체"],
+  ]);
+});
 
 test("Korean bulk import maps the first paragraph to the title and the rest to scenes", () => {
   const result = parseKoreanCaptions("라면사리 맛있게 먹으려면~\r\n\r\n김치찌개와 라면사리, 환상의 조합!\r\n\r\n라면사리는 찌개를 조금 드신 후에 넣어주세요!", 2);

@@ -5669,3 +5669,524 @@ The latest release preflight's local checks and TEST QR integration checks passe
 The NAS BuildKit log identified the exact cause: Docker copied only `package.json` and `package-lock.json`, then ran `npm ci`; the declared `postinstall` calls `scripts/patch-next-devtools-pointer-lifecycle.mjs`, which was not copied into `/app` until the later `COPY . .` layer. Added an explicit `COPY` for that script before `npm ci`. This preserves the postinstall patch and its normal dependency checks. Corrected Compose progress option placement to the global form `docker compose --progress plain build ...`, and updated the isolated shell test assertions. NAS reports its Compose version accepts this option position.
 
 Verification: NAS log confirms the previous existing container was not replaced. The shell release helper syntax and isolated success/failure/authentication tests pass; targeted `git diff --check` passes. Docker is unavailable in the local environment, so a full image build has not yet been run. No NAS build, deployment, commit, or push was performed by this session.
+
+### WEBTOON-IMAGE-REPLACE-ICON (PASS)
+
+Replaced the scene image-replacement hatch character with a shared inline SVG photo-plus button in both new and existing webtoon editors. No shared icon package is installed, so the implementation follows the existing inline SVG pattern. The photo icon is 20px; both replacement and delete controls use matching 40px touch targets and vertical alignment, with no added border or background. The replacement button retains the existing file picker callback and exposes the `이미지 변경` tooltip. The red X delete action, scene order, captions, translations, and image storage behavior are unchanged; the top-level add-image button is untouched.
+
+Verification: TypeScript `tsc --noEmit` passed; ESLint passed for the two editor components and shared icon component. Scoped `git diff --check` passed. No database, API, storage logic, build, or deployment changes.
+
+### ADM-MOUSE-WHEEL-SCROLL (BLOCKED: authenticated reproduction required)
+
+Source review: the committed ADM shell already gives `.sidebar` and `.main` separate `overflow-y:auto` scrollports. The current worktree also contains the earlier follow-up CSS adjustment (`grid-template-rows:minmax(0,1fr)` and `height:auto` on both scroll children), but that adjustment is still uncommitted; this repository cannot establish whether it is present on the user's running server. No ADM `wheel` listener, `onWheel`, or wheel `preventDefault` was found. The QR content manager's popup has its own outer and inner vertical scrollers; its `preventDefault` calls are limited to drag-over/drop. It does not lock the document. Therefore the prior CSS fixture's successful scroll does not identify the reported live failure.
+
+One concrete shared-layout lock defect was found and fixed: if the mobile menu is open and the viewport crosses to the desktop breakpoint, CSS hides the drawer/overlay but the React drawer state previously stayed open and left `body.style.overflow='hidden'`. The drawer now closes on that media-query transition, and its effect cleanup restores the prior body overflow and removes both listeners. This addresses the confirmed stale mobile-drawer lock case; it does not prove that it caused the reported desktop `.main`/sidebar wheel failure.
+
+Browser evidence: the available local ADM route `/tdkadm/qr/order-title` redirects to `/tdkadm/login` (HTTP 307), so there is no authenticated local ADM page to inspect. Chrome is running but no DevTools endpoint is listening on ports 9222/9223. Thus no real wheel event, event target, computed style, `scrollHeight/clientHeight/scrollTop`, modal sequence, or touchpad/mobile gesture was measured. The earlier fixture test is not counted as a browser verification of the live ADM page. Do not report the overall issue as resolved until the authenticated screen is measured.
+
+Checks for the source correction: `npx.cmd tsc --noEmit`, ESLint on `AdminWorkspaceShell.tsx`, and scoped `git diff --check` passed (Git emitted only existing LF-to-CRLF notices). No database/API, deployment, server restart, commit, or push was performed. Remaining work: reproduce wheel behavior in an authenticated ADM Chrome session, compare scroll-bar drag with wheel input on sidebar/main and the QR popup, then modify only the confirmed blocking cause.
+
+#### ADM 휠 오류 실제 입력 계측 (BLOCKED)
+
+1. IN_PROGRESS — 워크트리의 공통 레이아웃에 이전 그리드 행 변경과 모바일 메뉴 잠금 해제 코드가 있다. 로컬 `127.0.0.1:3000`의 정적 자산 `src_app_admin_admin_module_138oj5e.css`와 `src_06rijaj._.js`는 각각 변경된 CSS와 드로어 종료 핸들러를 포함하며, 두 요청 모두 HTTP 200 및 `no-cache, must-revalidate`를 반환했다. 이는 로컬에서 해당 파일을 제공한다는 근거다. 장애 탭의 접속 주소, 실행 빌드, 실제 로드된 리소스 및 캐시는 미확인이다.
+2. PASS — 소스에서 안내문 목록의 이벤트 취소는 드래그 오버 및 드롭으로 제한된다. ADM 사이드바의 `scrollIntoView`는 현재 링크가 메뉴 범위 밖에 있을 때 경로 변경 이후 한 차례 실행한다. `react-easy-crop`의 기본 휠 확대는 사진 자르기 컨테이너에 등록되며 컴포넌트가 이를 해제한다. 이 이벤트 경로가 보고된 장애에서 실행되는지는 미확인이다.
+3. PASS — `docs/adm-scroll-diagnostics.js`와 실행 안내 `docs/adm-scroll-diagnostics.md`를 추가했다. 읽기 전용 계측은 신뢰된 휠과 키 입력, 전파, 취소 상태, 실제 포인터 아래 요소, 스크롤 영역 높이, 입력 직전·다음 프레임·450ms 뒤의 스크롤 위치와 자산 정보를 JSON으로 제공한다. 모의 DOM에서 캡처, 이벤트 취소, 샘플 시점 및 리스너 정리를 확인했다. 스크립트 문법, ESLint, TypeScript와 diff 공백 검사 통과.
+4. BLOCKED — 로컬 ADM 설정 두 경로는 미인증 요청에 로그인으로 HTTP 307을 반환한다. 기존 브라우저에서 로컬 9222/9223 연결을 확인하지 못했다. 별도 Chrome 프로필은 디버거 포트를 열었으나 CDP 페이지 세션이 두 차례 런타임 명령에 응답하지 않았다. 인증된 화면에서 수집된 실제 휠 이벤트, 스크롤 위치, 팝업·드래그·모바일 비교값은 없다.
+5. TODO — 사용자의 실제 입력 기록 또는 인증된 TEST Chrome에서 장애를 재현한 뒤 실행 자산과 이벤트 경로를 확인하고 해당 원인만 수정한다. 이번 단계의 변경은 계측 도구, 안내 및 기록으로 제한했다.
+
+#### ADM 휠 오류 상위 레이어 조사 (BLOCKED)
+
+1. PASS — 공통 및 QR 설정의 생성 조건을 추적했다. `AdminWorkspaceShell.tsx`의 메뉴와 배경은 `drawerOpen`일 때만 렌더링되며, `admin.module.css` 기본 규칙은 모바일 요소를 `display: none`으로 숨긴다. 종료 배경은 `AdminExitButton.tsx`의 종료 안내 상태에서 렌더링된다. `QrContentAreaManager.tsx`의 등록·편집 배경과 고정 컨테이너는 같은 `draft` 조건으로 렌더링되고, 닫기·취소·저장 성공 시 그 상태를 비운다. 매장웹툰 선택은 그 팝업 안의 검색 및 기본 select를 사용한다. 안내문 목록의 HTML 드래그 핸들은 별도 DOM 오버레이를 생성하지 않는다.
+2. PASS — QR 설정의 사진 편집 레이어는 `QrTitleManagementClient.tsx`의 `cropSource` 조건에서 열리며, 타이틀 미리보기의 영업시간/기존 안내 시트는 `QrStoreTitle.tsx`의 선택 상태에서만 배경을 만들고 열린 동안 문서를 잠근다. QR 라벨의 인쇄 포털에는 화면에서 인쇄 콘텐츠를 화면 밖에 두는 규칙이 있다. 공통의 투명 직원 스위치 input은 1×1px로 제한된다. 일반 레이아웃과 QR 설정에서 닫힌 전체 화면 차단 요소를 상시 렌더링하는 소스는 찾지 못했다. 실행 중 상태가 남는지와 외부 레이어가 끼는지는 미확인이다.
+3. PASS — `docs/adm-scroll-diagnostics.js`를 보완했다. `elementFromPoint`와 `elementsFromPoint` 순서, 열린 Shadow DOM 내부의 별도 결과, 각 레이어의 사각형과 계산 스타일, 가상 요소 스타일, 본문·메뉴 영역과 실제 이벤트 경로 관계, 후보 오버레이의 렌더링 상태, 스크롤 전후를 나란히 기록한다. `docs/adm-scroll-diagnostics.md`에 빠른 실행과 복사 방법을 추가했다. 문법, 모의 DOM의 투명 레이어·전파·스크롤 계측 및 정리, TypeScript, 변경 JS ESLint, 변경 범위 공백 검사를 통과했다.
+4. BLOCKED — 로컬 ADM은 로그인으로 HTTP 307을 반환하며, 기존 Chrome 디버깅 포트에 연결할 수 없었다. 별도 헤드리스 Chrome은 GPU 프로세스 초기화 실패로 검사 페이지를 실행하기 전에 종료됐다. 인증된 화면에서 실제 레이어 대상, 물리 휠 전후의 스크롤 위치, 팝업·드래그·모바일·가로 스크롤 및 버튼 동작은 미검증이다. 기존 CSS 수정과 메뉴 잠금 해제는 각각 다른 경로를 다뤘으며 현재 증상이 남는 이유나 상위 레이어의 인과관계는 아직 확정할 수 없다.
+5. TODO — 실제 휠 기록에서 차단 요소와 호출 경로를 확인한다. TEST 화면에서 해당 레이어만 일시 비활성화한 전후를 비교해 원인이 확인되면 제품 코드를 수정한다. 이번 변경은 진단 스크립트와 문서에 한정했다.
+
+#### ADM 초기 공통 레이아웃 스크롤 조사 (BLOCKED: 실제 장애 탭 대조 필요)
+
+1. PASS — `011de6d4`(2026-10-03)의 보호 레이아웃이 `.shell > header + .workspace > aside + main`을 직접 렌더링했다. `.shell`은 `min-height:100vh`인 세로 Flex, `.workspace`는 높이 제한 없이 행을 자동 배치하는 Grid였다. 좌측·우측 모두 세로 overflow 지정이 없어 문서가 스크롤했다. 최초 CSS와 DOM을 적용한 Chrome 비교 화면에서 양쪽 모두 휠 입력 `180`을 문서가 소비했다. 별도 Shell로 옮긴 `4d3645b5`의 핵심 높이·overflow 규칙은 같다.
+2. PASS — `6952e91e`(10-17)는 좌측에 `max-height:calc(100dvh - 64px)`, `overflow-y:auto`, `overscroll-behavior:contain`을 도입했다. 짧은 좌측 메뉴는 `586/586px`에서 더 움직일 범위가 없고 문서로도 휠을 넘기지 않아 멈췄다. 긴 메뉴는 `586/1364px`에서 좌측만 `0→180`, 오른쪽은 계속 문서 스크롤이었다. 이때 추가된 모바일 드로어는 데스크톱 폭에서 `display:none`이어도 문서 잠금이 남아 있을 경우 본문 휠을 막을 수 있었다. 이 조건도 별도 비교군에서 재현했으며 드로어가 없고 문서 잠금이 없는 현재 재현과 구분한다. `d9aa496d`(12-16)가 좌우에 각각 `overflow-y:auto`와 `contain`을 적용했고, 현재 워크트리의 이전 변경은 명시 Grid 행과 드로어 닫기 처리를 추가했다.
+3. PASS — 최초와 현재의 공통 레이어 및 이벤트를 추적했다. 최초 공통 헤더는 정상 흐름의 64px Flex 요소이고 상시 전체 화면 배경이 없다. 초기 root에 로드된 `public/pos-touch-probe.js`는 `/pos?touchDebug=1` 조건 밖에서 즉시 종료한다. 현재 ADM 전체 초기 진입의 전역 휠 취소 핸들러는 찾지 못했다. POS 카테고리와 PIN 목록의 가로 스크롤은 각 컨테이너에 연결된다. `AdminSidebar.tsx`의 `scrollIntoView`는 경로 변경 후 활성 항목이 벗어났을 때 실행되며 반복 휠에 연결되지 않는다. Chrome 재현에서 실제 대상은 본문이나 메뉴에 속했고, 휠은 취소되지 않았으며, 다음 프레임부터 그대로 0이어서 위치 초기화나 투명 레이어 없이도 멈춤을 재현했다.
+
+현재 일반 ADM 계층은 `RootLayout → html → body → AdminLayout(래퍼 없음) → ProtectedAdminLayout(인증 후 Shell) → .shell → header + .workspace → aside.sidebar + main.main → 페이지 .content`다. 일부 QR/메뉴 경로는 해당 페이지가 같은 Shell을 직접 사용한다.
+
+| 요소와 소스 | 현재 데스크톱의 선언과 역할 |
+| --- | --- |
+| `html`, `body` · `src/app/layout.tsx:30`, `globals.css:143` | `html`은 `h-full`, `body`는 `min-h-full flex flex-col`이고 확정 `height`는 없다. 팝업 없는 재현에서 둘 다 overflow visible이었다. 브라우저의 문서 스크롤 요소는 `html`이다. |
+| `.shell` · `src/app/admin/admin.module.css:1` | 위치 고정 없이 세로 Flex, `height:100dvh`, `min-height:0`, `flex:1`(Chrome에서 `1 1 0%`), `overflow:hidden`. 고정 높이 선언에도 재현에서 셸의 사용 높이는 1510px이었다. |
+| 헤더 · `admin.module.css:13`, 모바일 `:1199` | 데스크톱은 `flex:0 0 64px`이며 본문 밖에 있다. 모바일에서만 sticky, `top:0`, `z-index:20`이다. 데스크톱 본문을 덮는 고정 레이어는 아니다. |
+| `.workspace` · `admin.module.css:164` | `flex:1`, `min-height:0`, `overflow:hidden`인 2열 Grid. 현재 행은 `minmax(0,1fr)`이지만 이 행은 실제 셸의 남은 높이를 받는다. 자체 세로 스크롤 역할은 없다. |
+| `aside.sidebar`, `main.main` · `admin.module.css:173`, `:254` | `height:auto`, `min-height:0`, `overflow-y:auto`, `overflow-x:hidden`, `overscroll-behavior:contain`으로 각각 독립 스크롤을 맡도록 설계됐다. 현재 재현에서는 둘 다 콘텐츠만큼 늘어 내부 스크롤 범위가 없었다. |
+| `.content` 및 공통 기본값 · `admin.module.css:267` | 본문은 폭과 여백을 정하며 자체 세로 스크롤을 설정하지 않는다. 정상 데스크톱 영역의 pointer events와 touch action은 기본 auto이고, 셸·작업 영역·두 스크롤 영역에 기본 흐름을 바꿀 위치 지정이나 z-index는 없다. 모바일에서는 셸·작업 영역·본문 overflow가 visible로 돌아가고 문서가 스크롤하며, 드로어가 열릴 때만 별도 영역이 생긴다. |
+
+4. PASS — `docs/adm-scroll-history-probe.mjs`는 현재 checkout을 바꾸지 않고 Git CSS와 루트 유틸리티를 읽어 독립 HTML을 생성한다. 기본 문서, CSS 없는 초기 DOM, 역사별 CSS, 드로어, 문서 잠금, 높이 변경 및 스크롤 전달 대조군을 포함한다. 격리 Chrome에서 계산 스타일을 읽고 CDP로 기본 브라우저 휠을 입력했다. 1024×650px에서 현재 셸 1510px, 본문 `clientHeight/scrollHeight = 1446/1446`, 짧은 사이드바 `1446/1446`. 두 영역에서 휠은 대상에 도달하고 `defaultPrevented=false`였지만 입력 전·다음 프레임·입력 이후 문서/메뉴/본문 위치는 모두 0이었다. `contain`만 `auto`로 대조하면 셸 높이와 내부 범위는 그대로이고 문서가 양쪽 포인터에서 `0→180`으로 이동했다. 따라서 내부 범위 부재와 상위 스크롤 전달 제한이 함께 멈춤을 만든다.
+5. PASS — 제품 CSS에는 손대지 않고 독립 대조군에서 데스크톱 `.shell`의 `flex:none`만 적용했다. 기존 `height:100dvh`가 유지돼 셸 650px, 본문 `586/1446`, 긴 좌측 메뉴 `586/1364`가 되었고, 휠마다 해당 영역만 `0→180`이었다. 명시 Grid 행만 변경해도 상위 셸이 콘텐츠 크기로 늘어나는 문제는 해결되지 않는다. 제품 대조에서 같은 수치를 확보하면 수정 범위는 ADM 데스크톱 셸 높이 규칙 한 곳이 적절하다. 실제 수정 후에는 두 독립 영역, 헤더, 좁거나 높은 창, 모바일의 문서·드로어, 팝업과 가로 스크롤을 확인한다.
+6. BLOCKED — 현재 로컬 ADM은 미인증 요청을 로그인으로 HTTP 307 리다이렉트한다. 로컬 CSS와 JS는 HTTP 200으로 각각 Grid 수정과 드로어 종료 코드를 제공하지만 장애 탭에서 로드한 자산·빌드·캐시는 확인하지 못했다. 실제 인증 화면에서 물리 휠, 스크롤바 및 Page Down 비교는 미검증이다. 최초 커밋에서는 동일 장애를 재현하지 못해 사용자가 처음 겪은 증상과 현재 CSS 결함을 동일 원인으로 확정하지 않는다. `docs/adm-scroll-diagnostics.js`는 구버전의 `#admin-main` 계층도 읽으며, 셸 높이와 Flex basis까지 보고한다. 팝업 없이 일반 ADM 본문과 좌측에 한 번씩 휠을 돌린 한 건의 JSON이면 현재 재현과 대조할 수 있다. 제품·DB·API 변경, 버전 전환, 서버 재시작, 배포, 커밋 및 푸시는 수행하지 않았다.
+7. PASS — 재현 생성기와 콘솔 계측기의 문법 및 ESLint, 구버전 DOM 대상 계측 모의 검사, `git diff --check` 및 추가 문서·스크립트 공백 검사 통과. `tdk-pos`에서 `node docs/adm-scroll-history-probe.mjs`로 독립 HTML을 생성할 수 있다.
+
+### QR-AUTH-TV-2 (IN_PROGRESS)
+
+1. Review the shared TV code singleton, customer attempt lifecycle, mode toggle, QR client countdown, TEST-only TV-code endpoint, and existing auth integration tests.
+2. Extend the shared code only when creating a genuinely new valid customer attempt while another unexpired PENDING attempt uses the same issuance. Duplicate request IDs and polling must not extend either deadline; the 120-second attempt TTL remains a hard cap.
+3. Clear the shared display state promptly when a transition leaves no valid PENDING attempt for that issuance. Keep the code visible while any eligible pending attempt remains. Preserve the TEST-only code display behavior.
+4. Expose an authenticated, caller-scoped attempt status and refresh the open customer auth dialog so existing pending customers receive the extended shared deadline without losing entered digits.
+5. Add focused regression coverage, verify only against TDK_POS_TEST, and run requested tests, TypeScript, changed-file ESLint, and `git diff --check`. Record actual results; do not access or mutate production auth state or deploy/restart.
+
+Implementation notes:
+
+- `issueTvQrAuthCodeInTransaction` now reuses and renews the configured shared deadline only when a different, newly created valid customer attempt finds an active PENDING attempt for the same issuance. Existing idempotent requests return the current deadline without changing the shared state. Per-attempt `expires_at` remains the original 120-second cap.
+- TV status reads return a customer code only while a matching unexpired PENDING attempt exists. Successful verification, third invalid entry, explicit cancellation, and request expiry clear the singleton immediately when no other valid pending attempt remains. TV polling continues to use the existing one-second state-version polling and stale-response fence.
+- The TEST admin issue path uses a reserved TEST-only issuance UUID in the existing column; the TV can still display its test code without a customer attempt. No schema change was made.
+- Added an authenticated attempt-status query to the existing QR auth route. The open customer dialog polls it once per second without touching QR last-active state or clearing entered digits, and clamps its local timer to the fixed request expiry.
+- Lock order is mode setting → TV singleton → attempt for issue, verify, and cancellation transitions. Existing auth limits, mode guards, order checks, and the attempt TTL remain intact.
+
+Verification:
+
+- PASS: `/api/qr/order-auth` route unit tests (4/4), including session-scoped attempt status and expired shared-code status.
+- PASS: TV auth-code policy tests (5/5), TypeScript `tsc --noEmit`, changed-file ESLint, integration fixture syntax check, and scoped `git diff --check`.
+- BLOCKED: The TEST DB integration script connected only to `TDK_POS_TEST` but stopped at its safety precondition because the singleton already contains a saved issuance; it made no DB changes. The HTTP integration fixture now covers shared extension, duplicate no-extension, preserving code for another pending customer, clearing after the last verification/cancel, and fresh issuance after all prior attempts end, but could not be run without disturbing that existing TEST state.
+- No browser session was used. Production DB, deployment, server restart, commit, and push were not accessed or performed.
+
+Files changed: `src/lib/tdktv-qr-auth-code.ts`, `src/app/api/qr/order-auth/route.ts`, `src/app/api/qr/order-auth/verify/route.ts`, `src/app/qr/QrMenuClient.tsx`, `src/app/api/qr/order-auth/route.test.mjs`, `tests/qr-tv7d-http.integration.mjs`, and `PLANS.md`.
+
+### QR-ORDER-HISTORY-TABLE-NUMBER
+
+The order history header now passes its existing table number to `QrStoreTitle` and reuses the order screen's `TableNumber` rendering in the same right-hand grid position. The fallback header also shows the number in the right grid when present; a missing table number creates no label. Sharing-dialog text and other instructions remain unchanged. No API or session changes.
+
+Verification: TypeScript `tsc --noEmit`, ESLint for both changed TSX files, and `git diff --check` passed. No actual browser or mobile visual verification was performed.
+
+### QR-UI-SECTION-DIVIDER (IN_PROGRESS)
+
+1. Inspect existing QR history, menu category and webtoon boundaries, keeping functional and item separators intact.
+2. Reuse a common section divider with the requested soft shadow and render exactly one divider at each applicable boundary.
+3. Run TypeScript, changed-file ESLint and git diff --check; record visual verification limits and QR design principles.
+
+Implementation: Added `QrSectionDivider` with a pale upper line, `0 2px 6px rgba(0, 0, 0, 0.18)` shadow and the existing pale 1px lower line in a 16px area. Replaced history order separators and the final history divider, reused it between menu categories, and show a webtoon boundary only when webtoon cards exist and no final order divider already supplies that boundary. Pending request boundaries also use the common component. Item lines, cooking progress, cart and summary controls retain their existing styling. The existing option-editor divider remains scoped to that functional UI.
+
+QR design principles: Use the common section divider between independent content areas. Do not introduce separate dashed lines or new section divider designs. Distinguish functional status lines from content boundaries. Apply the same principles to future QR customer screens.
+
+Verification: TypeScript `tsc --noEmit`, ESLint on the four changed TSX files and `git diff --check` passed. The browser and smartphone layouts, shadow appearance, horizontal overflow, single/multiple order presentation, and before/after screenshots were not verified in a live browser. No DB/API, deployment, server restart, commit or push was performed.
+
+### QR-UI-ORDER-HISTORY-DIVIDER
+
+The existing shared `QrSectionDivider` now supports viewport-width rendering for order history. Each pending request and each confirmed order round has one divider after its contents, including the last order; the separate pending-to-confirmed divider was removed. Webtoon boundary logic reuses the final order divider when present. The shared color and 0 2px 6px / 18% shadow remain unchanged. QR design principle: use this shared component for independent content boundaries; do not add separate dashed or new section divider designs.
+
+Verification: TypeScript, changed-file ESLint and `git diff --check` passed. Actual browser/mobile rendering, order counts, horizontal overflow and screenshots remain unverified; no deployment, server restart, commit or push.
+
+### QR-ORDER-HISTORY-CONTENT-SETTINGS (IN_PROGRESS)
+
+1. PASS: Reviewed existing title, notice, webtoon and AI display paths. The `order` and `order_history` title fields and photos already use separate keys, while their ADM editors share one page. QR notices use the common `qr_notices` table, and QR webtoons use an authenticated API with QR visibility filtering. `system_settings.setting_value` is limited to 255 characters and cannot safely hold arbitrary multilingual ordered content. The existing AI button is explicitly suppressed in the order-history header.
+2. PASS (QR-UI-2): Added isolated storage and protected APIs for four screen/position areas; the existing common `qr_notices`, title settings and rendered webtoon list were not migrated or duplicated. TEST and approved additive production schema are applied and verified.
+3. PASS (QR-UI-3): Renamed the ADM title pages, added the QR Home history top/AI/bottom management layout, and implemented the reusable multilingual text/webtoon manager using the QR-UI-2 APIs. Existing common notices remain untouched.
+4. PASS for implementation and automated/TEST service checks; actual authenticated Chrome/mobile verification is unavailable in this workspace. Connect QR history sections and shared webtoon cards, preserve the existing reader and scroll behavior, and verify 50px spacing, missing content and language fallbacks.
+5. PASS for QR-UI-2 backend validation: TEST schema/transaction and localized QR-query checks, TypeScript, changed-file ESLint and `git diff --check` passed. Actual authenticated ADM/QR browser integration remains for the later UI phases.
+
+The initial investigation did not modify data or schema. Subsequent implementation and verification are recorded in the QR-UI-2 section below. No deployment, server restart, commit or push was performed.
+
+### QR-UI-1 (IN_PROGRESS)
+
+1. Reuse the existing per-screen title and photo storage and split ADM navigation while preserving the shared business-hours and notice management routes.
+2. Save a history-only AI display preference in `system_settings`, default OFF, without connecting it to customer AI runtime in this phase.
+3. Verify permission, per-screen independence, settings persistence on TDK_POS_TEST when possible, TypeScript, ESLint, diff and new files.
+4. Follow-up sequence: QR-UI-2 notice storage/API; QR-UI-3 ADM notice and webtoon editor; QR-UI-4 QR history rendering and integration. These phases are outside QR-UI-1.
+
+QR-UI-1 result: QR navigation now exposes 주문내역 설정 at the existing `/tdkadm/qr/title` and 주문하기 설정 at `/tdkadm/qr/order-title`, each rendering its existing screen-scoped editor, photos and settings. Shared business hours and the existing separate notice management route remain in place. The title editor contains Korean source fields and existing fixed-program translations; it does not currently provide independent five-language title text fields, and none were removed or added in this phase.
+
+History AI display is stored as `qr_order_history_ai_display` in existing `system_settings`, with missing value defaulting to OFF. The existing menu-manager-protected screen API accepts an optional boolean only for history and saves it with title fields in a transaction. Existing clients omitting it do not overwrite it. It is not connected to customer rendering or AI runtime. If settings fail to load, the editor is withheld to prevent saving fallback defaults over existing data. No schema migration is required.
+
+Validation: 14 admin-navigation and QR title-model tests passed; TypeScript and changed-file ESLint passed. TEST DB `SELECT DATABASE()` verified TDK_POS_TEST; ON and OFF values were written/read inside a transaction, rolled back, and the preexisting value was verified preserved. This directly checks the existing storage mechanism, not authenticated HTTP save/reload. `git diff --check` passed; newly created TSX files were also scanned for conflict markers and trailing whitespace. Live authenticated ADM, mobile rendering, saved per-screen photos/title settings and AI preference through HTTP, and customer regression remain unverified. No production DB changes, deployment, server restart, commit or push. QR-UI-2, QR-UI-3 and QR-UI-4 remain future work as listed above.
+
+### QR-UI-2 (PASS: storage and API basis)
+
+1. PASS: Reviewed existing `qr_notices`, title settings, manager authentication, webtoon visibility and image access. The existing common notice data and APIs were left intact.
+2. PASS: Added one additive `qr_content_items` table for the four screen/position areas. It stores one JSON translation map for `ko`, `en`, `ja`, `zh-CN`, `zh-TW`, text/webtoon type, optional linked webtoon ID, OFF-by-default visibility, sort order, per-item revision and staff audit fields. Text uses LONGTEXT-backed JSON and has no legacy 255-character setting limit.
+3. PASS: Added menu-manager-protected list/create/update/delete/order APIs plus a webtoon-choice API. New items default OFF; updates preserve omitted translations and distinguish blank translations; each update/delete checks revision. Reorder validates the exact ID/revision set for one area and commits all rows in one transaction. A notice item never deletes its linked webtoon; deleting the source webtoon removes only its own FK-linked notice entries.
+4. PASS: Added a QR-session-protected read endpoint/service for one requested area. It returns active localized text with Korean fallback and current webtoon title/image metadata from a single join. Webtoon entries require valid existing body data and QR display ON; external-public status is independent. Image URLs use the existing QR-session-protected image route. This endpoint is not connected to customer rendering in this phase.
+5. PASS: Added `20261216_qr_content_items_TEST.sql` and `20261216_qr_content_items_PROPOSED_PRODUCTION.sql`. Applied the TEST migration after asserting `SELECT DATABASE() = TDK_POS_TEST`; temporary DB round-trip fixtures rolled back. Production preflight verified MariaDB 10.11.18, `TDK_POS`, InnoDB and FK key compatibility. Under the previously approved additive-migration scope and the user's confirmation of a recent verified backup, applied the new table only. Read-only post-check confirmed expected columns, enum types, defaults, indexes, checks, foreign keys, InnoDB/collation, and 0 rows. No notice, webtoon, order, title, or operational rows were inserted or changed. Backup path/checksum was not independently re-verified in this task.
+6. PASS: Pure model and customer route tests passed 7/7. TEST DB schema/transaction integration passed; localized customer query integration passed for all five languages, OFF filtering, QR ON with external-public OFF, QR OFF with external-public ON exclusion, live webtoon title/image metadata, and Korean fallback. Synthetic fixtures were removed and cleanup was asserted.
+7. PASS: TypeScript, ESLint on changed source/test files, and `git diff --check` passed. New test/migration files are UTF-8 and were checked for conflict markers/trailing whitespace. Live authenticated ADM/customer browser verification was not performed. Production application code was not deployed; production DB schema is ready for a later release.
+8. Scope boundary: QR-UI-3 ADM screens and QR-UI-4 customer rendering remain TODO. No existing shared notice conversion, AI activation, actual customer display, deployment, server restart, commit or push was performed.
+
+Files added/changed: `src/db/schema.ts`, `src/lib/qr-content-model.ts`, `src/lib/qr-content-model.test.mjs`, `src/lib/qr-content.ts`, `src/app/api/admin/qr-content/route.ts`, `src/app/api/admin/qr-content/[itemId]/route.ts`, `src/app/api/admin/qr-content/webtoons/route.ts`, `src/app/api/qr/content/route.ts`, `src/app/api/qr/content/route.test.mjs`, `db-migrations/20261216_qr_content_items_TEST.sql`, `db-migrations/20261216_qr_content_items_PROPOSED_PRODUCTION.sql`, `tests/qr-content-db.integration.mjs`, `tests/qr-content-service.integration.mjs`, `tests/qr-content-production-migrate.mjs`, and `PLANS.md`.
+
+### QR-UI-3 (PASS: ADM management screens)
+
+1. PASS: Reviewed QR-UI-2 item/revision APIs, title settings and the existing navigation. Kept the original page routes, content API paths, DB keys, permissions, photos, title fields, business-hours route and customer-facing labels.
+2. PASS: Renamed `/tdkadm/qr/title` to QR 홈 설정 and `/tdkadm/qr/order-title` to QR 주문 설정 in the ADM menu and page heading. Renamed the existing separate time/authorization screen to QR 주문 운영 설정 to avoid two different pages sharing the QR 주문 설정 label; its route and settings are unchanged.
+3. PASS: QR 홈 order is now title settings, top content, AI display, bottom content. The QR 주문 page retains its title/photo editor without unused notice controls. The AI switch saves immediately using the existing `system_settings` key and defaults to the stored value/OFF; the title save no longer sends the AI value, preventing unrelated overwrites. The API route accepts an AI-only update and rejects that field for the order screen.
+4. PASS: Added a shared responsive top/bottom manager using QR-UI-2 APIs. It edits five locale text fields, searches/selects existing webtoons with thumbnail and QR ON/OFF status, preserves external/public flags, supports edit/delete/link release, per-item switches, desktop drag and mobile up/down order controls, and revision-based rollback/error messages. Deleting a webtoon link only removes its QR content item; the source is retained.
+5. PASS: Navigation, QR content model/read route and standalone AI-save route tests passed (16/16 total). The TDK_POS_TEST storage round-trip passed with temporary text/webtoon rows rolled back and existing notice/webtoon counts preserved. TypeScript and changed-file ESLint passed without warnings. No schema migration or customer display change was made; no TEST content changes remain.
+6. BLOCKED (environment): Actual authenticated TEST ADM CRUD/browser persistence and mobile visual checks could not be performed because no browser/Chrome-control tool or authenticated TEST browser session was available in this workspace. No screenshot is claimed. The QR-UI-2 API and TEST DB integration coverage remain recorded in the preceding section; they do not substitute for this task's browser verification.
+7. PASS: Scoped `git diff --check` and UTF-8/conflict-marker/trailing-whitespace checks passed. No deployment, server restart, commit or push. QR-UI-4 customer rendering and existing notice conversion were then pending and are implemented in the following section; authenticated browser checks remain unverified.
+
+Files added/changed for QR-UI-3: `src/app/admin/qr/title/QrContentAreaManager.tsx`, `src/app/admin/qr/title/QrHistoryAiDisplayControl.tsx`, `src/app/api/admin/qr-title/screens/[screenId]/route.test.mjs`, `src/app/admin/qr/title/QrTitleManagementClient.tsx`, `src/app/admin/qr/title/QrTitleSettingsPage.tsx`, `src/app/admin/qr/order-settings/page.tsx`, `src/app/admin/qr/order-settings/QrOrderSettingsEditor.tsx`, `src/app/api/admin/qr-title/screens/[screenId]/route.ts`, `src/lib/admin-navigation.ts`, `src/lib/admin-navigation.test.mjs`, and `PLANS.md`.
+
+### QR-UI-4 (PASS: implementation and automated/TEST service checks; browser verification unavailable)
+
+1. PASS: Reviewed the existing order-history title composition, protected `/api/qr/content` and webtoon APIs, five-locale fallback, shared reader/list, legacy notices, AI runtime policy and per-order `QrSectionDivider` placement. The content APIs require the existing QR session and linked webtoons are independently QR-gated; external-public OFF does not suppress valid QR content.
+2. PASS: QR home fetches only the `order_history` top and bottom content areas from the existing protected API, once per selected locale. Requests are not part of the 45-second order/catalog refresh. A failed content request returns an empty area while order history remains available. Empty or all-OFF areas render no wrapper/spacing. Language changes render only matching-locale data while requests refresh, preserving order, authentication, cart and visit state.
+3. PASS: Top text and linked webtoon titles render immediately below the existing title box in sort order; only titles are shown for top links. Bottom content follows the existing order-history flow with one 50px gap before the first available item; mixed text/webtoon order is retained, and the gap disappears when empty. Webtoon cards share `QrWebtoonCard` between the bottom area and independent list, with title above image, 16:10 contained image and full-card tap. A linked title/card dispatches to the existing authenticated detail API and reader. The reader's home/list/language controls remain mounted; the old automatic history webtoon list is hidden to prevent duplicate rendering while its independent list remains reachable. No new divider was added; existing per-order dividers remain.
+4. PASS: Removed the unused legacy shared-notice lookup from `/qrorder`; its original rows and management API remain unchanged and `/qrorder/order` continues to use those notices. Added the QR-home assistant visibility gate: ADM preference AND existing runtime order availability AND `budgetEnforcementReady` must all be true. Current runtime returns unavailable/false, so the home button stays hidden even if its display preference is ON. This does not enable AI or call OpenAI. QR order screen title/button labels and its notice behavior were not changed.
+5. PASS: QR-home visibility policy, QR content model/read route and navigation tests passed (14/14); `npx.cmd tsc --noEmit`, changed-file ESLint, and scoped `git diff --check` passed. New files passed UTF-8, conflict-marker and trailing-whitespace scans. The TEST DB service integration passed all five locales, OFF filtering, QR/public independence, Korean fallback and live webtoon title/image metadata; its UUID fixtures were removed and cleanup assertions passed. No schema migration was needed or applied, and no persistent TEST fixture remains.
+6. BLOCKED (environment): Authenticated ADM/QR Chrome and mobile visual/interaction checks were not possible. Playwright/Puppeteer packages and a Chrome DevTools endpoint are unavailable. `http://127.0.0.1:3000/qrorder` returned HTTP 200, but this is not a browser rendering or authenticated QR verification. The first default integration invocation was blocked by the network sandbox; a subsequent approved TEST run completed with the project's TS loader. No screenshot is claimed. Order/cart/session continuity, rendered spacing/card appearance, title/card clicks and actual reader return remain unverified in a browser. Earlier QR-UI-1 and QR-UI-3 authenticated browser limitations remain as recorded above.
+7. Scope: No DB schema/API contract, production data, QR order functionality, QR order screen design, POS/HOS/KDS/PRINT feature, deployment, server restart, commit or push was changed. Existing uncommitted work outside the QR-home files was left untouched.
+
+Files added/changed: `src/app/qr/QrStoreTitle.tsx`, `src/app/qrorder/QrOrderHistory.tsx`, `src/app/qrorder/QrWebtoonSection.tsx`, `src/app/qrorder/QrHomeContent.tsx`, `src/app/qrorder/QrWebtoonCard.tsx`, `src/app/qrorder/page.tsx`, `src/lib/qr-home-ai-visibility.ts`, `src/lib/qr-home-ai-visibility.test.mjs`, and `PLANS.md`.
+
+### QR-UI-5 (PASS: implementation, automated checks, and TDK_POS_TEST content integration; authenticated browser check unavailable)
+
+1. PASS: Inspected the QR order title editor, shared QR home content manager and protected content API, table-order route, legacy notice lookup, locale/cart persistence, reader events, and AI runtime settings. The existing content schema and `/api/qr/content` already support the `order/top` area and five-language fallback.
+2. PASS: QR order settings now render the existing title/photo editor, the shared `QrContentAreaManager` for `order/top`, then the assistant display control. The QR home manager remains isolated on `order_history`; only the home settings page exposes `order_history/bottom`. Existing title/photo values and shared business-hours settings remain unchanged.
+3. PASS: Added the independent `qr_order_menu_ai_display` system setting through the existing title-screen API and the same ADM switch. Missing preference defaults ON to preserve the former QR-order placeholder visibility policy; the stored QR-home preference is unchanged. Customer display requires this preference, global customer order AI, table QR type, runtime order availability, and budget enforcement readiness. Current runtime reports both availability and budget readiness false, so no order AI button appears. No OpenAI call or AI activation was made.
+4. PASS: Table-order mode fetches only protected `order/top` content for the selected locale. It renders localized text and title-only webtoon links below the existing title and above categories. Empty and OFF items produce no content wrapper. `/qrorder/order` no longer fetches or displays legacy shared notices, and its title preview also omits those notices. `/qr` and `/qr/wait` still use the legacy notices; source rows and management API were retained.
+5. PASS: Linked titles dispatch to the existing protected webtoon detail API and reader. The invisible reader/list host is mounted only on table-order screens and defers list loading until requested; no thumbnails or webtoon cards are rendered in the order layout. Reader Home routes to `/qrorder` per the established policy. Existing table cart localStorage key, customer language provider, QR cookies/session, visitor data, menu state, category layout, bottom navigation, and order submission logic were not changed; the route's existing cart persistence reloads saved items when returning.
+6. PASS: Focused API/model tests passed (9/9); `npx.cmd tsc --noEmit`, ESLint for changed source/tests, and scoped `git diff --check` passed. The TDK_POS_TEST customer-content integration passed for `order/top` and history areas, all five locales, OFF filtering, QR/public independence, and webtoon locale metadata; its synthetic rows/webtoons were removed in `finally` and cleanup assertions passed. No browser automation/authenticated TEST browser was available, so ADM CRUD visuals, actual order-screen spacing, tap-through/return, and cart continuity were not browser-verified. No screenshot is claimed.
+7. PASS: No DB schema/API contract change, production data write, deployment, server restart, commit, or push. QR-UI-6 remains the next phase for whole-screen design unification and field integration checks.
+
+Files changed for QR-UI-5: `src/app/admin/qr/title/QrHistoryAiDisplayControl.tsx`, `src/app/admin/qr/title/QrTitleSettingsPage.tsx`, `src/app/api/admin/qr-title/screens/[screenId]/route.ts`, `src/app/api/admin/qr-title/screens/[screenId]/route.test.mjs`, `src/app/qr/QrMenuClient.tsx`, `src/app/qr/QrStoreTitle.tsx`, `src/app/qrorder/QrWebtoonSection.tsx`, `src/app/qrorder/order/page.tsx`, `src/lib/qr-home-ai-visibility.ts`, `src/lib/qr-home-ai-visibility.test.mjs`, `src/lib/qr-title-settings.ts`, `tests/qr-content-service.integration.mjs`, and `PLANS.md`.
+
+### ADM common layout desktop wheel scroll fix
+
+1. PASS: Applied the previously Chrome-verified desktop-only shell sizing correction in `src/app/admin/admin.module.css`: at `min-width: 768px`, `.shell` uses `flex: none` while retaining `height: 100dvh`. Existing mobile sizing, independent sidebar/main scrollports, `overscroll-behavior`, Grid row, and mobile drawer/body-lock rules remain unchanged.
+2. PASS: Regenerated the isolated fixture with `node docs/adm-scroll-history-probe.mjs` and drove trusted browser wheel input in isolated Chrome against the same 1024×650 viewport. Before the fix, shell measured 1510px and main/sidebar each had no internal range (1446/1446); wheel advanced 0px. After the fix, shell measured 650px; main was 586/1446 and moved 0→180px with document/sidebar fixed at 0; sidebar was 586/1364 and moved 0→180px with document/main fixed at 0. Wheel was not defaultPrevented. Short sidebar remained 586/586 with no unnecessary scroll. With body overflow locked, the main still independently advanced 0→180px.
+3. PASS: The 390×650 mobile fixture retained its content-height document scrolling (`shell 1460px`, main `1404/1404`, document 0→180px); desktop-only media scoping leaves the prior mobile layout policy intact. This fixture did not exercise real touch input.
+4. BLOCKED: No authenticated TEST ADM session was available, so QR Home/Order settings, notice dialogs, webtoon manager, drag interactions, actual physical mouse, real device touch, header visuals, and in-product button/input regression were not tested. The isolated fixture verifies browser layout and browser-generated trusted wheel events, not the user's deployed tab or its loaded asset version. Final confirmation in the actual ADM remains necessary.
+5. PASS: `docs/adm-scroll-history-probe.mjs` and `docs/adm-scroll-diagnostics.js` remain read-only diagnostics; no DB/API, QR/webtoon feature, deployment, server restart, commit, or push was performed.
+
+### ADM 좌측 사이드 메뉴 독립 스크롤 확인
+
+1. PASS: 현재 소스에는 이전 Chrome 검증의 데스크톱 `.shell { flex: none }` 규칙이 `min-width: 768px`에 적용되어 있다. `.workspace`는 한 개의 `minmax(0, 1fr)` 행으로 높이를 제한하고, 데스크톱 `.sidebar`는 `min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain`을 사용한다. 메뉴 펼침 상태는 React 상태로 유지되며, 활성 메뉴가 뷰포트 밖일 때만 `scrollIntoView({ block: "nearest" })`를 호출한다.
+2. PASS (isolated Chrome fixture): 현재 제품 CSS로 1024×650 픽스처의 30개 메뉴 항목을 확인했다. 사이드바는 `clientHeight/scrollHeight=586/1364`, 최하단 위치 `scrollTop=778`이었다. 신뢰된 브라우저 휠 입력 10회로 최하단에 도달했고, 반대 방향 10회로 `scrollTop=0`으로 돌아왔다. wheel은 취소되지 않았으며 본문과 문서 위치는 고정됐다. 본문 휠은 본문만 `scrollTop=860`까지 이동했고 사이드바는 0을 유지했다. 헤더 상단 위치는 0px였다. 짧은 메뉴 케이스는 `586/586`으로 자체 스크롤이 발생하지 않았다.
+3. BLOCKED: 실제 인증 ADM 화면은 로컬 `http://127.0.0.1:3000/tdkadm/qr/title` 요청이 `/tdkadm/login`으로 HTTP 307 리다이렉트되어 접근할 수 없었다. 이 픽스처는 운영에 배포된 자산 버전이나 실제 메뉴 그룹을 확인하지 않는다. 따라서 운영 적용 여부, 실제 모든 하위 그룹 펼침, 상·하단 메뉴 선택 및 메뉴 이동 후 위치 유지, 실제 스크롤바 조작, 모바일 터치, 팝업·드래그 회귀는 미검증이다. 배포나 서버 재시작은 하지 않았다.
+4. PASS: TypeScript 검사, CSS 파싱, 기존 재현 생성기 문법 및 생성, scoped `git diff --check` 통과. ESLint는 CSS에 매칭 설정이 없어 검사 대상에서 제외됐다는 경고를 반환했다. DB/API와 메뉴 구조·권한은 변경하지 않았다.
+
+### ADM 매장웹툰 편집 모드 선택 버튼
+
+1. PASS: 신규 등록기와 기존 웹툰의 장면 편집기에서 실제 `tab` 상태(`ko`/`foreign`)를 기준으로 선택된 탭만 파란색 배경·흰색 글자로 표시한다. 비선택 탭은 흰색 바탕과 기존 테두리·글자 상속을 유지하고, 포커스는 별도 `focus-visible` 외곽선으로 표시한다. 다른 도구 버튼의 표시 조건과 배치는 바꾸지 않았다.
+2. PASS: `CAPTION_LANGUAGE_LABELS`를 기존 언어 코드 목록에 대응시켰다. `en`, `ja`, `zh-CN`, `zh-TW`의 표시 문구는 각각 영어, 일본어, 중국어 간체, 중국어 번체이며 옵션의 내부 value는 기존 코드다. 등록·장면 편집 및 상세 번역 선택 목록은 9rem 너비로 표시한다.
+3. PASS: `webtoon-caption-import.test.mjs` 5/5, `tsc --noEmit`, ESLint on the three changed TSX files and the caption language helper/test, and scoped `git diff --check` passed. No authenticated ADM browser was available, so selected/unselected screenshots, mobile width, hover/focus rendering, and end-to-end save/preview remain visually unverified. No DB/API or translation storage change.
+
+### ADM-SCROLL-1 — 공통 레이아웃 구조 재확인 및 SCROLL-2 route 목록
+
+1. PASS (source): `src/app/layout.tsx` sets `html.h-full` and `body.min-h-full.flex.flex-col`; `src/app/admin/layout.tsx` passes through. Authenticated routes under `(protected)` receive one `AdminWorkspaceShell` from `(protected)/layout.tsx`. Legacy/direct page routes listed below render that same shell once from their own page wrappers. No nested shell was found. The desktop CSS in the current worktree retains `.shell {height:100dvh; flex:none}` at `min-width:768px`, header `flex:0 0 64px`, a single `minmax(0,1fr)` workspace row, and independent `.sidebar`/`.main` `overflow-y:auto` ports with `min-height:0`. No global html/body overflow lock or ADM wheel-cancel handler was found. The mobile breakpoint intentionally returns to document scrolling and hides the desktop sidebar.
+2. PASS (local development asset only): `http://127.0.0.1:3000/tdkadm/login` serves the current hashed `admin.module.css` (HTTP 200); inspected CSS contains the desktop shell `flex:none`, bounded workspace row, and sidebar/main vertical scroll rules. The protected webtoon route returns HTTP 307 to login without a session. This does not identify the asset/version loaded by the customer's browser or prove an operating deployment contains the worktree changes.
+3. PASS (isolated Chrome, not authenticated ADM): At 1024×650 using the actual current CSS and ADM shell/editor nesting, shell=650px, main=`586/4074px`, sidebar=`586/1100px`. Trusted wheel on a long textarea moved its own scrollTop `0→694`, then the parent main `0→180`; wheel on the image area moved main `0→3488` (bottom) and back to 0. The document and opposite scrollport stayed at 0; captured wheel events were not defaultPrevented. The fixture verifies the current source structure only, not the customer's page or loaded bundle.
+4. INCONCLUSIVE (customer report): No source-level root overflow or event interception remains evident, and the controlled Chrome fixture does not reproduce a document scrollbar. The reported live behavior therefore remains unexplained. No speculative CSS or root overflow change was made; actual authenticated DOM/asset measurements are needed before a safe product correction.
+5. BLOCKED: Local protected route requests redirect to `/tdkadm/login`; no authenticated TEST ADM session or production asset inspection is available. Per-route live scroll, browser document scroll, mobile/touch, popup, drag, and scrollbar behavior remain unverified. No deploy, server restart, DB/API change, commit, or push.
+
+#### ADM-SCROLL-2 route coverage inventory
+
+The earlier prose called this a 48-page inventory, but its table contained 46 route rows. A fresh filesystem walk found 56 page.tsx routes: 54 authenticated management routes that render the shared shell, one login route, and one legacy route that redirects to the canonical business-hours page. Eight functional routes and two special routes were missing from the old table; the refreshed inventory below includes all routes. Dynamic routes represent a route pattern, not every possible record.
+
+Route/component source audit: all 54 management pages use one AdminWorkspaceShell, either through (protected)/layout.tsx or a direct page wrapper. The nested security layout is a gate and does not add another shell. The route/component scan found no page-level viewport-height root, extra page-wide vertical scroll owner, or ADM wheel cancellation that conflicts with the shared desktop scrollports. Existing nested scrolls found are bounded lists, text editors, tables, or modal content. The webtoon editor has no own height/overflow restriction; its nested main inherits the shared outer [data-admin-main] scrollport. No route-specific product defect was confirmed from source alone.
+
+| Screen / route label | Route | Layout type | Sidebar scroll | Main scroll | Document scroll | Modified | Result |
+|---|---|---|---|---|---|---|---|
+| /tdkadm | `/tdkadm` | ProtectedAdminLayout -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/ai/models | `/tdkadm/ai/models` | ProtectedAdminLayout -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/ai/settings | `/tdkadm/ai/settings` | ProtectedAdminLayout -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/business-closings | `/tdkadm/business-closings` | ProtectedAdminLayout -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/business-hours | `/tdkadm/business-hours` | Page wrapper -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/customers | `/tdkadm/customers` | ProtectedAdminLayout -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/fans | `/tdkadm/fans` | ProtectedAdminLayout -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/hos/person-settings | `/tdkadm/hos/person-settings` | ProtectedAdminLayout -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/hos/table-layout | `/tdkadm/hos/table-layout` | ProtectedAdminLayout -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/information/[section] | `/tdkadm/information/[section]` | ProtectedAdminLayout -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/information/menu | `/tdkadm/information/menu` | ProtectedAdminLayout -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/item-sales | `/tdkadm/item-sales` | ProtectedAdminLayout -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/legacy-sales | `/tdkadm/legacy-sales` | ProtectedAdminLayout -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/localization/[section] | `/tdkadm/localization/[section]` | ProtectedAdminLayout -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/login | `/tdkadm/login` | Login page (no ADM shell) | N/A | STATIC ONLY | STATIC ONLY | none | STATIC ONLY |
+| /tdkadm/menus | `/tdkadm/menus` | Page wrapper -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/menus/addons | `/tdkadm/menus/addons` | Page wrapper -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/menus/categories | `/tdkadm/menus/categories` | Page wrapper -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/menus/descriptions | `/tdkadm/menus/descriptions` | Page wrapper -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/menus/images | `/tdkadm/menus/images` | Page wrapper -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/menus/options | `/tdkadm/menus/options` | Page wrapper -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/menus/promotions | `/tdkadm/menus/promotions` | Page wrapper -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/qr-codes | `/tdkadm/qr-codes` | ProtectedAdminLayout -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/qr-codes/[qrCodeId]/history | `/tdkadm/qr-codes/[qrCodeId]/history` | ProtectedAdminLayout -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/qr/auth-guide | `/tdkadm/qr/auth-guide` | Page wrapper -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/qr/business-hours | `/tdkadm/qr/business-hours` | Permanent redirect to /tdkadm/business-hours | N/A | N/A | N/A | none | N/A |
+| /tdkadm/qr/notices | `/tdkadm/qr/notices` | Page wrapper -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/qr/order-settings | `/tdkadm/qr/order-settings` | Page wrapper -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/qr/order-title | `/tdkadm/qr/order-title` | Page wrapper -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/qr/title | `/tdkadm/qr/title` | Page wrapper -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/sales-report | `/tdkadm/sales-report` | ProtectedAdminLayout -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/security/api | `/tdkadm/security/api` | ProtectedAdminLayout -> AdminWorkspaceShell (security gate) | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/security/devices | `/tdkadm/security/devices` | ProtectedAdminLayout -> AdminWorkspaceShell (security gate) | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/security/owners | `/tdkadm/security/owners` | ProtectedAdminLayout -> AdminWorkspaceShell (security gate) | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/security/staff | `/tdkadm/security/staff` | ProtectedAdminLayout -> AdminWorkspaceShell (security gate) | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/settings/discounts | `/tdkadm/settings/discounts` | ProtectedAdminLayout -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/settings/other-payments | `/tdkadm/settings/other-payments` | ProtectedAdminLayout -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/settings/pos | `/tdkadm/settings/pos` | ProtectedAdminLayout -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/settings/pos/business-closing | `/tdkadm/settings/pos/business-closing` | ProtectedAdminLayout -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/settings/pos/kds | `/tdkadm/settings/pos/kds` | ProtectedAdminLayout -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/settings/printing | `/tdkadm/settings/printing` | ProtectedAdminLayout -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/settings/printing/nameplate | `/tdkadm/settings/printing/nameplate` | ProtectedAdminLayout -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/settings/store | `/tdkadm/settings/store` | ProtectedAdminLayout -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/settings/takeout | `/tdkadm/settings/takeout` | ProtectedAdminLayout -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/staff | `/tdkadm/staff` | ProtectedAdminLayout -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/store-guide | `/tdkadm/store-guide` | ProtectedAdminLayout -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/store-guide/[section] | `/tdkadm/store-guide/[section]` | ProtectedAdminLayout -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/tables | `/tdkadm/tables` | ProtectedAdminLayout -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/tv | `/tdkadm/tv` | ProtectedAdminLayout -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/tv/events | `/tdkadm/tv/events` | ProtectedAdminLayout -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/tv/images | `/tdkadm/tv/images` | ProtectedAdminLayout -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/tv/notice | `/tdkadm/tv/notice` | ProtectedAdminLayout -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/tv/playback | `/tdkadm/tv/playback` | ProtectedAdminLayout -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/webtoons | `/tdkadm/webtoons` | ProtectedAdminLayout -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/webtoons/[webtoonId] | `/tdkadm/webtoons/[webtoonId]` | ProtectedAdminLayout -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+| /tdkadm/webtoons/new | `/tdkadm/webtoons/new` | ProtectedAdminLayout -> AdminWorkspaceShell | STATIC ONLY | STATIC ONLY | STATIC ONLY | none | BLOCKED |
+
+Status is not inferred from source CSS: STATIC ONLY means only route/layout code was inspected; BLOCKED means live scrolling needs an authenticated browser; N/A is a redirect or absent region. None of the authenticated route rows is marked PASS without live input.
+
+### ADM 매장웹툰 편집 본문 스크롤 조사 (실제 ADM 원인 미확정)
+
+1. PASS (source structure): 신규 등록 route와 상세 수정 route는 각각 `webtoons/new/page.tsx` 및 `webtoons/[webtoonId]/page.tsx`이고, 별도 route layout은 없다. 둘 다 `src/app/admin/(protected)/layout.tsx`의 `ProtectedAdminLayout → AdminWorkspaceShell` 아래에서 렌더링된다. 편집기 안쪽에는 콘텐츠용 `<main>`이 하나 더 있지만 높이·overflow 제한이나 wheel 핸들러는 없다. 실제 데스크톱 스크롤 포트는 셸의 바깥 `.main`이다.
+2. PASS (isolated Chrome structure fixture): 현재 ADM CSS와 동일한 중첩 main 구조, 긴 장면/textarea 콘텐츠를 1024×650으로 재현했다. 셸은 650px, 본문 포트 `clientHeight/scrollHeight=586/4074`, 좌측 메뉴 `586/1100`이었다. 이미지 영역에서 신뢰된 Chrome wheel 입력으로 본문이 최하단 `scrollTop=3488`까지 이동하고, 역방향 입력으로 0에 복귀했다. textarea 위 입력은 textarea 자체 `scrollTop=0→694` 후 본문 `scrollTop=0→180`으로 이어졌다. 모든 기록 이벤트는 `defaultPrevented=false`; 좌측 메뉴와 문서는 움직이지 않았다.
+3. INCONCLUSIVE: 현재 소스에서는 문제를 차단하는 높이·overflow 규칙 또는 wheel 취소 코드를 찾지 못했고, 동일 구조 픽스처에서도 장애가 재현되지 않았다. 따라서 실제 장애의 정확한 원인은 아직 확정되지 않았으며, 근거가 없는 제품 CSS 변경은 하지 않았다. 로컬 `http://127.0.0.1:3000/tdkadm/webtoons/new`는 `/tdkadm/login`으로 HTTP 307 리다이렉트되어 인증된 실제 편집 화면을 계측할 수 없었다. 운영/TEST 배포 자산의 이전 Flex 수정 포함 여부도 확인 불가다.
+4. BLOCKED: 실제 기본/외국어 탭과 언어 전환, 모든 실제 장면, 저장/미리보기, 터치패드/기기 터치, 화면 내 여백·textarea 끝 지점별 실제 ADM 동작은 인증된 브라우저에서 미검증이다. 추가 조사는 해당 화면에서 스크롤 포트와 wheel 전후 위치를 계측해 실제 장애를 재현하는 것부터 이어간다.
+5. PASS: DB/API, 편집 상태 및 공통 셸 코드는 수정하지 않았다. 운영 배포, 서버 재시작, commit, push도 하지 않았다.
+
+
+### ADM-SCROLL-2 - Full route source audit (2026-12-17)
+
+- Inventory: refreshed the route table from the actual admin page files. The earlier table had 46 rows despite its prose saying 48. The source contains 56 page routes: 54 authenticated management routes using AdminWorkspaceShell, one login route, and one legacy redirect. Eight functional routes plus the two special routes were absent from the earlier table. All 56 are now listed.
+- Source findings: protected pages receive the shell once; direct legacy page wrappers also render the shell once. The security nested layout gates access but adds no second shell. Route-level scans found no additional ADM-wide viewport-height root, global wheel cancellation, or page-wide vertical scroll owner that would conflict with the shared desktop scrollports. Existing nested scroll containers are scoped to lists, editors, tables, or modal content. The webtoon editor inherits the outer main scrollport and adds no height/overflow constraint. No new source defect was proven, so no product CSS or component was changed.
+- Runtime check: local development login returned HTTP 200; the protected webtoon editor returned HTTP 307 to login. The served local admin CSS asset returned HTTP 200 and contains the desktop flex:none rule plus overflow-y:auto scrollports. This verifies the local development asset only; it does not identify the customer's TEST/production bundle or cache.
+- Browser coverage: zero authenticated route pages were available for live input. The 54 shell routes are marked BLOCKED, login is STATIC ONLY, and the legacy redirect is N/A in the table. Accordingly, per-route wheel movement, document scrollTop, last-content reachability, modals, mobile touch, and webtoon editor modes are not marked PASS. The existing isolated Chrome fixture is historical evidence, not a substitute for this route survey.
+- Validation: TypeScript tsc --noEmit PASS; admin navigation/access/security owner regression tests 14/14 PASS; AdminWorkspaceShell.tsx and AdminSidebar.tsx ESLint PASS; admin.module.css PostCSS parse PASS; existing diagnostics scripts node --check PASS; git diff --check PASS (only line-ending advisory warnings). A broader ESLint run over all src/app/admin reports three existing errors outside this task in AdminDashboard.tsx, CustomerList.tsx, and OriginDescriptionEditor.tsx, plus one unused-variable warning in CustomerManagement.tsx. Those files were not changed.
+- Safety: no database, API, product source, server, deployment, commit, or push was changed. Actual live browser validation remains required before declaring ADM-SCROLL-2 complete.
+
+
+### ADM-UI - Move QR settings mobile preview to the bottom (2026-12-17)
+
+- Updated the shared QR title settings composition used by QR Home and QR Order. Title/background photo controls remain first, followed by top notice and the AI helper display switch; QR Home additionally shows bottom notice before the existing mobile preview. QR Order has no bottom notice, so its preview follows the AI switch and all available settings.
+- Kept the live preview inside QrTitleManagementClient, after the settings sections supplied through its children slot. The same client instance still owns title/photo state, so changing the preview position does not reset inputs or disconnect live updates. The existing save button stays with the title settings.
+- Preserved the prior settings-load error behavior: the error and notice managers remain available, and the preview remains absent when title settings cannot load. No database, API, customer QR, or ordering logic changed.
+- Validation: TypeScript PASS; ESLint on QrTitleSettingsPage.tsx and QrTitleManagementClient.tsx PASS; QR title model/label tests 10/10 PASS; tracked-file git diff --check PASS; untracked page whitespace check PASS.
+- Browser verification: local unauthenticated QR Home/Order settings access redirects to ADM login; PC/mobile visual placement, save interaction, and live preview refresh were not verified in an authenticated browser. No deployment, server restart, commit, or push.
+
+
+### QR Home customer content refresh and AI display diagnosis (2026-12-17)
+
+- Confirmed the QR Home bottom link in `TDK_POS_TEST`: active `order_history` / `bottom` webtoon content row, linked webtoon has QR display enabled and a thumbnail. A read-only call to `listCustomerQrContent("order_history", "bottom", "ko")` returned that same item with its title and thumbnail URL. External-public status is not used as a QR visibility gate; QR display is the relevant policy.
+- Root cause in the customer client: top and bottom content were fetched only once on mount or locale change. Any transient API/auth/network error was converted silently to an empty list, and the page did not retry on focus, visibility restore, or later settings changes. Updated the fetch lifecycle to refresh on mount, every 45 seconds, browser focus, and visibility restore. Each request is abortable; a failed refresh retains the last successful area rather than erasing it. API remains `no-store` and retains its QR-session authorization check.
+- Fixed the existing QR content service integration test to isolate its uniquely inserted TEST rows. Previously it asserted the first returned item in a database that already contains valid content, so it failed against unrelated existing rows. The test now filters results to the test-created content IDs and cleans up its own synthetic rows.
+- AI helper finding: the ADM preference is stored as ON in TEST, but customer rendering intentionally also requires runtime `orderAvailable` and `budgetEnforcementReady`. `getAiRuntimeSettings()` currently hardcodes both false until provider integration and budget enforcement are implemented. The helper therefore remains hidden even with the display preference ON. This was not bypassed or enabled; paid-call and budget safeguards remain intact.
+- Validation: read-only TEST DB service check PASS; QR content integration PASS (all five locales, active filtering, QR/public independence); AI visibility tests 2/2 PASS; TypeScript `tsc --noEmit` PASS; ESLint on changed component/test and AI visibility test PASS; scoped `git diff --check` PASS.
+- Browser verification: no authenticated QR customer browser/session was available, so actual rendered cards, click-through, ON/OFF changes, ordering, mobile scroll, and the customer API HTTP response were not verified in a live browser. No production DB access/change, OpenAI call, deployment, server restart, commit, or push.
+
+
+### QR Home and QR Order integrated mobile preview (2026-12-17)
+
+- Unified customer-facing AI helper wording in the QR copy catalog across Korean, English, Japanese, Simplified Chinese, and Traditional Chinese. Kept translation keys, API fields, system-setting keys, and runtime checks unchanged.
+- Moved the QR content managers and AI display switch into the same client composition as the 390 × 800 mobile preview. The preview now uses the current local title/photo settings, its own screen's top-content list, and (QR Home only) the bottom-content list. Saved create/edit/delete, active toggle, reorder, and AI switch state updates flow into the preview without a page reload. QR Order remains limited to its own top content and has no bottom-content section.
+- Reused `QrStoreTitle` for title, photos, left/right text, footer, and AI area; reused `QrWebtoonCard` for bottom linked-webtoon cards. Top notices are centered; top webtoon links show only the title. The bottom preview preserves the customer 50px separation and title-above-image card layout. The preview viewport retains 390 × 800 and scrolls internally. When AI display is OFF, `QrStoreTitle` omits the entire AI section so it leaves no reserved gap. Admin preview follows the stored display preference regardless of runtime AI readiness; customer-side AI safety gating was not changed.
+- Added `qr-content-preview-model` to map active content in saved order, suppress QR-disabled webtoon links, and retain the canonical Korean text/title fallback in this preview. Added unit coverage for order, active state, QR visibility, and empty content.
+- Validation: TypeScript PASS; ESLint on changed files PASS; combined QR content preview/model (including five-locale AI naming), QR content model, QR title model, AI gate, and customer content API tests 19/19 PASS; TDK_POS_TEST QR content DB transaction test PASS (synthetic changes rolled back); QR content service integration PASS (five locales, active filtering, QR/public independence, live linked webtoon); scoped `git diff --check` PASS.
+- Browser verification: authenticated ADM browser interaction and visual inspection of both previews were unavailable. Real UI checks for saved content actions, AI toggle reflection, 390 × 800 clipping/scroll, and screen-to-screen isolation remain unverified. No schema/API change, paid AI call, production change, deployment, server restart, commit, or push.
+
+
+### QR order visual separation (2026-12-17)
+
+- Changed both pending-request and accepted/current-round order title strips to `#DFE8F2`; retained existing radius, padding, text colors, and white order-detail surface.
+- Updated the shared `QrSectionDivider` to a 15px `#F4F6F8` area, top line `#C5CDD6` with a soft `0 2px 6px rgba(0, 0, 0, 0.15)` shadow, and bottom line `#DFE4EA`. All existing divider consumers use the same component, including order boundaries and QR menu category separation.
+- No DB/API or order rendering logic changed. Browser visual review on one/multiple orders and mobile was unavailable; static validation recorded after implementation.
+
+
+### QR cooking progress line emphasis (2026-12-17)
+
+- In the shared `QrCookingProgressLine`, fixed every progress track to a 6px-high box and vertically centered the stroke. The current blue stage is 6px; previous and upcoming gray stages are 2px. During the table-boil timer, elapsed red segments are 6px and remaining gray segments are 2px. Segment ratios, rounded track ends, labels, status logic, and order layout remain unchanged; the reserved track height prevents text position from shifting as stages change.
+- Updated the display regression test to assert active/inactive thickness and the shared fixed-height centerline.
+- Validation: QR cooking progress display and status-logic tests, TypeScript, changed-file ESLint, and scoped `git diff --check` PASS. No DB/API or cooking workflow changes.
+- Browser verification: blue/red state appearance and mobile visual stability were not checked in an authenticated customer browser; CSS geometry and source-level regression assertions were checked. No production deployment or server restart.
+
+
+### QR order history option text removal (2026-12-17)
+
+- Removed selected-option labels from both pending QR request rows and accepted/POS order-history rows. The menu, quantity, amount, discounts, and cooking progress remain; the existing centered three-column row layout now has no option-only block or spacing.
+- Kept option labels in the bottom order summary and retained all option data, lookup, price, and cooking logic. Cart/QR ordering and POS/HOS/KDS screens were not changed.
+- Added display regression tests covering both history row paths, consistent item alignment, and retained summary option labels.
+- Validation: QR order-history option display tests, TypeScript, changed-file ESLint, and scoped `git diff --check` PASS. No DB/API change, deployment, or server restart.
+- Browser verification: actual customer mobile rendering with option and non-option items was unavailable; browser visual regression remains unverified.
+
+### QR 주문내역 타이틀 고정 복구 (2026-12-17)
+
+- 원인 확인: `QrStoreTitle`의 주문내역 타이틀 박스에는 현재 `position: sticky`가 없었다. 또한 주문내역 패널/타이틀을 감싼 부모가 주문 목록 직후 닫히고, 하단 안내문과 웹툰은 그 바깥의 `main` 형제 요소로 렌더링됐다. 따라서 sticky만 추가해도 주문 목록 끝에서 고정이 풀리는 구조였다. 현재 Git 기준 소스에도 sticky 클래스가 없어 이전 구현이 언제 제거됐는지는 저장소 변경만으로 특정하지 못했다.
+- 수정: 주문내역 전용 타이틀 박스에만 `sticky top-0`을 적용했다. 주문내역 페이지의 전체 너비 부모를 타이틀부터 하단 안내문·웹툰까지 이어지게 하고, 기존 폭 제한 및 패널 드래그 입력은 주문내역 부분에 유지했다. 주문집계 패널과 하단 메뉴는 기존 위치·동작을 유지한다. DB/API 및 주문 상태 로직은 변경하지 않았다.
+- 회귀 테스트 원칙: QR 공통 레이아웃, 문서 스크롤, 안내문/웹툰 배치 변경 시 아래 항목을 함께 확인한다: 최초 위치에서 타이틀 표시, 타이틀이 viewport 상단에 닿은 뒤 고정, 주문이 없거나 여러 건인 경우 고정, 하단 안내문 및 여러 웹툰 끝까지 고정, 위로 스크롤할 때 원래 흐름으로 복귀, 집계 패널 열기/닫기 및 모바일 스크롤 유지.
+- 검증: `qr-order-panel-geometry.test.mjs` 6/6 PASS, TypeScript PASS, 두 변경 TSX 파일 ESLint PASS, scoped `git diff --check` PASS. 이 기하 테스트는 패널 위치 계산을 검증하며 실제 sticky 렌더링 검증을 대체하지 않는다.
+- 실제 인증된 TEST 고객 브라우저에 접근할 수 없어 화면 최초/상단 고정/웹툰 끝까지 유지/복귀, 주문 0건·다건 및 모바일 검증은 미검증이다. 운영 배포·서버 재시작은 하지 않았다.
+
+### QR 주문집계창 접힘 높이 축소 (2026-12-17)
+
+- 접힌 상태의 표시 높이와 드래그 스냅 기준을 68px에서 40px로 맞췄다. 접힌 헤더는 12px 상단 라운드, 위쪽 중앙의 36×3px 손잡이와 한 줄 정보/금액 표시로 구성했다. 버튼 전체 터치, 위로 밀기, 닫기/펼치기 애니메이션은 유지한다.
+- 펼친 상태의 68px 헤더, 모서리, 본문 및 요약 금액/인원/품목 계산은 바꾸지 않았다. 하단 고정 메뉴와 QR 주문내역 타이틀 sticky 구조도 수정하지 않았다.
+- 요약 패널 모델/표시 및 주문내역 패널 기하 테스트 10/10 PASS, TypeScript PASS, 변경 파일 ESLint PASS. 실제 모바일 브라우저의 물리 높이, 터치 반복, 하단 메뉴 겹침 및 sticky 회귀는 인증된 TEST 화면에 접근할 수 없어 미검증이다. DB/API, 배포, 서버 재시작은 하지 않았다.
+
+### QR 매장웹툰 목록 간소화 (2026-12-17)
+
+- 목록 제목의 기본값 `웹툰 이야기`를 QR 다국어 사전의 `매장웹툰` 명칭으로 표시하고, 기존 ADM 사용자 지정 제목은 유지한다. 제목 왼쪽에 QR 하단 메뉴와 같은 펼친 책 SVG를 두고 1px 연회색 밑줄을 적용했다.
+- 공통 웹툰 카드는 흰 배경, 테두리/그림자/라운드 제거, 제목 중앙 정렬 및 제목 아래 8px 간격, 원본 비율을 보존하는 16:10 `object-contain` 이미지로 정리했다. 목록은 1열 세로 배치와 24px 행 간격을 사용한다. 전체 버튼을 눌러 본문으로 이동한다. QR 홈 하단 안내문 웹툰도 이 카드를 재사용하고 별도 목록 제목은 추가하지 않는다.
+- 고객 표시용 제목/열 배치만 조정했으며 DB/API 및 저장 데이터는 변경하지 않았다. 기존 ADM 제목 설정은 유지되고 고객 목록은 요청에 따라 한 열로 표시한다.
+- 새 카드/목록 표시 회귀 테스트 3/3 PASS, TypeScript PASS, 변경 파일 ESLint PASS, scoped `git diff --check` PASS. 실제 모바일 브라우저의 긴 제목 줄바꿈 및 이미지 크기 시각 확인은 수행하지 못해 미검증이다. 운영 배포·서버 재시작은 하지 않았다.
+
+### QR 매장웹툰 화면 전환 및 하단 메뉴 복구 (2026-12-17)
+
+- 원인: QR 홈 sticky 변경에서 주문내역 영역을 높이기 위해 `QrWebtoonSection`이 `z-20` 조상 stacking context 안으로 이동했다. 웹툰 목록은 `z-60`, 리더는 `z-90`이어도 조상의 `z-20` 경계를 벗어나지 못해 바깥 QR 주문집계(`z-40`)와 하단 메뉴(`z-50`)보다 아래에 표시됐다. 기존 독립 fixed 화면이 자손 stacking context 안에 들어간 것이 홈 UI 잔류의 원인이다.
+- 복구: 목록과 QR 웹툰 리더를 `document.body` Portal로 렌더링해 홈 stacking context 밖에서 각각 `z-80`/`z-90`으로 전환한다. 목록/본문에서 흰 화면 전체가 홈 제목·집계창·선풍기·하단 메뉴를 가리며, 홈 복귀 시 기존 화면 상태를 복원한다. 목록과 리더는 공통 4칸 메뉴 `홈 → 웹툰목록 → 언어선택 → 주문하기`를 사용한다. 리더 메뉴는 기존 손잡이·위로 밀기·숨김 애니메이션을 유지한다. 언어 설정과 QR 주문 경로를 재사용했고 공개 웹툰 화면 메뉴는 변경하지 않았다.
+- QR 홈 하단 웹툰 클릭은 리더 Portal로, 홈 하단 매장웹툰 버튼은 목록 Portal로 이동한다. 목록/본문의 홈 및 목록 전환, 주문 이동과 콘텐츠 스크롤을 유지한다. DB/API/주문 인증은 변경하지 않았다.
+- QR 하단 메뉴 및 웹툰 화면 전환 회귀 테스트 6/6 PASS, TypeScript PASS, 변경 파일 ESLint PASS, scoped `git diff --check` PASS.
+- 실제 TEST 브라우저 검증은 미실시: 로컬 3000 포트의 테스트 서버가 실행 중이지 않았고 인증 브라우저 세션이 없었다. 홈/목록/본문 전환, 실제 layering, 반복 언어 변경, 주문 이동, sticky 및 긴 웹툰 하단 동작은 미검증이다. 운영 배포·서버 재시작은 하지 않았다.
+
+### QR 고객 인증 조기 만료 조사 (2026-12-17)
+
+1. PASS — 소스, 로컬 TEST 서버의 실제 DB 및 응답, 브라우저의 쿠키 보유 여부를 확인했다.
+2. PASS — TEST HTTP에서 일반 QR·초대·ADM 테스트 재사용 조건과 모의 시각을 검증했다. 실제 화면 검증과 장기 실측은 아래 미검증 범위로 남겼다.
+3. PASS — 제보 환경은 TEST 1번 테이블의 ADM ‘테스트창 열기’로 확인됐다. 이 진입점의 별도 30분 인증과 기존 쿠키 재사용을 실제 TEST API로 재현했다. 제보 순간과 일치하는 요청 기록은 발생 시각 미상으로 특정하지 못했다.
+4. BLOCKED — 현재 실행 중인 TEST 화면에서 React 본문과 자동 폴링이 시작되지 않아 실제 화면을 열어 둔 상태의 15·30·60분 비교를 검증하지 못했다.
+
+| 항목 | 현재 소스와 TEST에서 확인한 기준 |
+| --- | --- |
+| 일반 고객 최초 스캔 및 승인 전 | 최초 QR 토큰 DB 생성 시각부터 360분. 스캔 응답의 테이블 인증 쿠키는 `Max-Age=21600`, `Path=/`, `HttpOnly`, `SameSite=Lax`다. HTTPS 조건에서 `Secure`를 붙인다. 같은 유효 세션 재스캔은 쿠키를 재발급하지 않는다. |
+| 첫 QR 주문 승인 후 | 회차의 첫 승인 주문을 `accepted_at` 순으로 선택하지만 만료 덧셈은 해당 QR 토큰의 `created_at`에 360분을 더한다. POS 선주문 회차는 유효 초대의 발급자 또는 가장 이른 활성 QR 토큰 생성 시각이 대체 기준이다. POS 식사 회차 자체는 별도의 OPEN/CLOSED 상태로 관리된다. |
+| 초대 링크·신규 초대 고객 | 회차의 종료 시각까지. 새 초대 쿠키는 초대와 회차의 남은 시간 중 짧은 값으로, 최대 360분이다. 해당 회차가 이미 330분 넘게 진행됐다면 30분 미만도 가능하다. 기존 동일 테이블 토큰을 재사용하는 가입은 쿠키를 재발급하지 않는다. |
+| ADM 개발 테스트 세션 | 30분, 회차에 연결된 경우 남은 회차 시간 이내. 개발 모드와 실제 `TDK_POS_TEST`에서만 인정한다. 일반 실물 QR은 TEST에서도 일반 360분 경로를 사용한다. |
+| 브라우저 저장소 | 테이블 자격 증명은 HttpOnly 쿠키에 있다. localStorage는 장바구니·언어·주문전송 인증 시도의 ID/만료/검증 상태 등을 보존한다. sessionStorage는 주문 화면 이벤트 식별 등에 사용한다. 주문전송용 인증 시도는 2분이며 별개의 흐름이다. 방문 추적용 쿠키도 테이블 권한과 별개다. |
+| 미사용 및 갱신 | 주문내역은 보이는 동안 5초 간격과 창 활성화·네트워크 복구 시 조회한다. 숨김 시 요청을 중단한다. 성공 조회는 DB 활동 시각만 갱신하며 쿠키 및 만료 기한을 연장하지 않는다. 마지막 활동 시각을 기준으로 한 유휴 만료는 없다. |
+
+**같은 안내가 나오는 경로**
+
+- `QrOrderHistory.tsx:557`은 `401`과 `409`를 함께 처리하고 `AUTH_EXPIRED`만 별도 만료 문구로 표시한다. 주문 조회의 `SESSION_CONFLICT`는 미연결 QR로 여러 OPEN 회차를 찾았을 때, `VISIT_ENDED`는 응답 직전 조회 중인 회차의 OPEN 상태를 잃었을 때 발생한다. 두 경우에 화면 데이터가 비워지고 같은 재스캔 문구가 선택된다. Git blame에서 이 화면 분기는 2026-11-21부터 확인되며 최근 웹툰 전환 변경에서 추가된 코드가 아니다.
+- 쿠키 없음·손상·교체·호스트/브라우저 컨텍스트 차이, 일치하는 활성 DB 토큰 없음, 직원 토큰 취소, 테이블 비활성, 연결 회차 종료·취소, 미연결 QR 링크 변경·비활성, 일부 결제 종료는 `401 AUTH_REQUIRED` 경로다. 쿠키를 이미 잃으면 서버는 원래 쿠키가 기한을 넘겼는지 구분할 수 없다. 결제 증거가 있는 종료 회차는 `200 PAYMENT_COMPLETED`로 구분한다. 결제의 미연결 QR에는 이 회차 결제 분류가 적용되지 않을 수 있다.
+- 와이파이 단절·요청 중단·응답 지연·파싱 실패·일반 5xx는 주문내역 갱신에서 별도 조회 오류 경로를 사용한다. QR 주문 페이지의 초기 인증 조회 예외는 별도로 고객 미확인 상태로 표시될 수 있다. 정상 새로고침, 동일 호스트 화면 이동·언어 변경·웹툰 요청, 탭 숨김/복귀, 정상 POS 추가 주문·수정과 개발 HMR에는 테이블 쿠키를 지우는 경로가 없다. POS 전체 취소나 회차 종료는 별개다.
+
+**재현 및 환경**
+
+- TEST 1번 테이블은 24시간 조회에서 열린 식사 회차 1건, 관련 종료·QR 강제 취소 기록 0건이었다. 생성 11:09:32의 미연결 QR 행은 활동 시각을 KST로 환산하면 11:39:28로, 생성 후 29분 56초다. 생성 09:55:16 행도 29분 45초에 마지막 활동이 기록됐다. DB에 개발용 접두사가 해시로 저장되므로 이 두 행을 브라우저의 제보 세션으로 식별하지는 않았다. `last_active_at`에는 Drizzle이 JS Date를 UTC 문자열로 넣고, `created_at`은 DB 기본값 KST로 기록되어 raw 차이가 약 9시간 난다. 현재 만료 비교는 같은 DB의 `created_at`과 `CURRENT_TIMESTAMP`를 사용하므로 이 활동시각 차이가 만료를 앞당기지는 않는다.
+- 실제 `POST /api/admin/qr-codes/test-session`은 신규 인증에 `Max-Age=1800`을 반환했다. 생성 15분 경과를 모의한 기존 개발 쿠키로 테스트 버튼을 다시 열면 응답의 `expiresInSeconds=1800`에도 `Set-Cookie`가 없고, 원래 발급 기준 31분과 60분에는 `401 AUTH_EXPIRED`가 나왔다. 모의 0·5·10·15·29분의 요청은 `200`이었다. 브라우저가 30분 만료 쿠키를 더 이상 보내지 않으면 동일 주문내역 API는 `401 AUTH_REQUIRED`로 분류한다. 사용자가 재개 시점부터 30분을 기대해도 원래 발급 시각의 잔여분만 사용할 수 있는 경로다.
+- `SELECT DATABASE()`와 로컬 HTTP 진단에서 `TDK_POS_TEST`를 확인했다. DB 현재 시각은 KST(+09:00), 로컬 실행 프로세스와 DB epoch 차이는 0~1초였다. 만료 SQL은 DB의 `CURRENT_TIMESTAMP`로 비교하고 브라우저 쿠키에는 상대 `Max-Age`를 사용한다. 운영 예시는 `TDK_POS`이며 일반 TTL은 공통 소스 상수다. 실제 운영 배포 버전, DB/프록시 시각과 브라우저 쿠키 전달 상태는 미확인이다.
+- 실제 TEST HTTP에서 같은 정상 쿠키로 단일 열린 회차 `200`, 합성 회차 2개 `409 SESSION_CONFLICT`, 충돌 해소 후 재스캔 없이 `200`을 확인했다. 충돌 중 QR DB 상태는 ACTIVE였고 응답에 쿠키 삭제·갱신 헤더는 없었다. 운영 제보와 같은 상황인지는 미확정이다. 조사 시작 시 TEST의 기존 중복 OPEN 테이블은 0건이었다.
+- 시간 모의 검증은 합성 QR 토큰의 DB 생성 시각만 조작했다. 정상 스캔 자격은 미연결 및 승인 직후 연결 상태 모두 0·5·10·15·30·60·359분에서 `200`, 361분에서 `401 AUTH_EXPIRED`였다. 승인 시각을 고정해도 스캔 시각으로 만료됐다. 개발 테스트 쿠키는 29분에 `200`, 31분에 `401 AUTH_EXPIRED`였고 유효한 일반 쿠키가 함께 있으면 `200`으로 넘어갔다.
+- TEST에서 최초 스캔 경과 345분의 같은 테이블을 다시 스캔하면 리다이렉트만 반환했고, 신규 일행 초대 고객은 `Max-Age=899`초로 입장해 주문을 조회했다. 새로 입장한 시각과 무관하게 회차 만료가 가까우면 30분 미만인 경우를 실제 HTTP에서 확인했다.
+- 격리 Chrome에서 TEST 승인 회차의 직접 요청은 최초, 5분(실측 300초), 10분(600초), 같은 창의 탭 숨김→복귀 직후에 같은 일반 쿠키로 `200`이었다. 새로고침과 오프라인 후 복귀에 일반 쿠키가 유지된 별도 케이스도 확인했다. 로컬 QR 홈 HTML과 스크립트 응답은 `200`이었으나 React 본문이 렌더링되지 않고 자동 주문내역 요청이 시작되지 않아 브라우저 직접 조회를 10분까지 수행했다. 실제 화면 기준 15·30·60분, 자동 폴링, 재스캔 문구·웹툰 이동·물리적 모바일 잠금은 미검증이다. 정책 단위 테스트 6건 통과.
+- 합성 발급·회차·초대 검증은 이번 조사에서 만든 TEST 행을 정리했다. 1번 테이블의 기존 기록은 읽기 전용으로 조회했다.
+
+**후속 수정 범위**
+
+- ADM 테스트 재사용 응답에서 고정 1,800초 대신 계산한 실제 남은 시간을 제공하고, 개발용으로 제한된 표시에 만료 기준을 안내한다. 개발 테스트 만료와 고객 QR 정책을 나눠 다루고, 쿠키가 사라진 뒤에는 인증 판단에 영향을 주지 않는 방식으로 테스트 종료를 안내할 수 있는지 검토한다.
+- 주문내역 화면에서 명시적 인증 실패, `SESSION_CONFLICT`, `VISIT_ENDED`, 결제 완료를 각각 처리하고 다음 기존 조회에서 자동 복구되는지 검증한다. 회차 충돌 시 어느 회차인지 불명확한 주문을 새로 표시하지 않는다. 로그에는 응답 코드, 회차 종료 이유와 쿠키 유무만 사용한다.
+- 승인 기준 6시간이 확정 정책이면 일반 쿠키, 회차 기한, 미연결 스캔, 초대 및 POS 선주문 대체 기준을 함께 검토한다. 이번 조사에서는 인증 정책·제품 소스·운영 데이터·스키마 변경, 배포, 서버 재시작을 수행하지 않았다.
+
+### QR 홈·QR 주문 이미지/타이틀/흰색 배경 스크롤 연동 (2026-12-17)
+
+- 소스 확인 결과, 홈 화면은 사진이 있는 경우에도 시작 스냅을 중간 상태로 지정했고 사진 높이가 짧은 화면에서 고정 메뉴 위로 제한되어 이미지 하단과 타이틀 시작 위치가 달라질 수 있었다. 흰색 배경 위치도 크기 변경 때만 계산되어 스크롤 중 타이틀 위치를 따라가지 않았다.
+- QR 주문 화면은 사진 아래 여백을 기존 겹침값만큼 줄인 뒤 초기 스크롤을 적용하고 있어, 요청된 사진 하단과 타이틀 상단의 0px 정렬을 시작 상태로 만들지 않았다. 이 화면의 흰색 배경은 타이틀 중앙 기준으로 한 번만 계산되어 스크롤/타이틀 이동 시 갱신되지 않았고, 주문 타이틀에도 기존 sticky가 적용되지 않았다.
+- 두 화면에 공통 계산 함수 `qrTitleBackdropLocalTop(B, T, H, contentTop)`를 추가했다. 실제 화면 좌표에서 배경 경계를 `min(B, T + H/2)`로 계산해 콘텐츠 좌표로 변환하며, 좌표가 콘텐츠 시작보다 위일 때 필요한 음수 위치도 허용한다. QR 홈은 초기 타이틀 상단을 사진 하단으로 맞추고 스크롤·크기 변경 때 배경 위치를 재계산한다. QR 주문 모드도 시작 여백을 사진 높이와 같게 하고 초기 스크롤을 0으로 맞췄으며 타이틀 sticky와 카테고리 바의 타이틀 아래 고정을 적용했다. 일반 QR 메뉴 화면 분기는 기존 초기 겹침 동작을 유지한다.
+- 양 화면에서 사진은 고정 상태로 두고, 터치 아래 당김에는 최대 72px의 점진 저항과 220ms 복귀 전환을 적용했다. 홈은 기존 패널 드래그 흐름, 주문 화면은 QR 주문 콘텐츠에 한정한 터치 처리로 구현했으며 주문/장바구니·인증·API는 변경하지 않았다.
+- 수정 파일: `src/app/qr/QrMenuClient.tsx`, `src/app/qr/QrStoreTitle.tsx`, `src/app/qrorder/QrOrderHistory.tsx`, `src/lib/qr-title-model.ts`, `src/lib/qr-order-panel-geometry.ts` 및 두 모델 테스트.
+- 검증: QR 타이틀 모델 및 패널 geometry 단위 테스트 16/16 PASS, TypeScript PASS, 변경 파일 ESLint PASS, scoped `git diff --check` PASS.
+- 브라우저 검증은 미완료: 이 세션에서 인증된 TDK_POS_TEST 화면에 연결할 수 있는 Chrome 세션이 없었고, 실제 터치 입력/화면 좌표를 측정하지 못했다. 따라서 브라우저에서 이미지 경계, 50% 단계 전환, sticky, 탄성 복귀, QR 홈·주문 화면 회귀 동작은 미검증이며 실제 화면 정상 동작으로 확정하지 않는다. 운영 배포, 서버 재시작, 커밋 및 푸시는 하지 않았다.
+
+#### 회귀 방지 기준
+
+- 매장 이미지 하단을 `B`, 타이틀 화면 상단을 `T`, 실제 타이틀 높이를 `H`로 두며 고정 전 배경 경계는 화면 좌표 `min(B, T + H/2)`를 사용한다.
+- 초기에는 이미지 하단과 타이틀 상단 간격을 0px로 유지한다. 50% 이전에는 배경 경계를 B에 두고, 50% 이후에는 타이틀 중앙을 따라간다. 타이틀이 화면 상단에 닿으면 sticky를 유지하고 콘텐츠만 계속 스크롤한다.
+- 하단 탄성은 터치 중에만 허용하며 해제 시 200–250ms 안에 이미지 하단 기준 위치로 복귀한다. 향후 QR 공통 레이아웃/스크롤 변경 때 QR 홈과 QR 주문을 별도로 회귀 확인한다.
+### QR 화면 최초 시작 위치 변경 (2026-12-17)
+
+- QR 홈과 QR 주문하기의 고정 매장 이미지 높이를 `B`로 두고 최초 타이틀 상단을 `B/3` 위치에 놓도록 했다. 따라서 너비 400px, 이미지 높이 300px일 때 초기 스크롤은 200px이며 타이틀 상단은 화면 상단에서 100px가 된다. 이미지 크기/비율이나 기존 최대 하단 스냅 위치는 바꾸지 않았다.
+- QR 홈에서는 사진이 있는 경우 첫 렌더의 위치를 기존 중간/하단 스냅 계산과 분리해 적용했다. 이후 사진/화면 크기 변경 시 현재 보이는 위치를 비율에 맞춰 보정하며, 주문 갱신·조리 상태 변경은 시작 위치 effect를 다시 실행하지 않는다.
+- QR 주문하기도 최초 위치만 같은 비율로 설정하고, 기존 브라우저 뒤로가기 위치 복원을 존중한다. 최초 위치 적용은 layout effect에서 즉시 스크롤해 시작 위치 이동 애니메이션과 첫 페인트 깜빡임을 줄였다. 흰 배경 계산은 스크롤 적용 직후 동기 갱신해 타이틀 중앙과 맞춘다.
+- 최대 정상 하단 위치, sticky 상단 동작, 콘텐츠 스크롤 및 탄성 복귀 계산은 유지했다. DB/API/주문 로직은 변경하지 않았다.
+- 수정: `src/app/qr/QrMenuClient.tsx`, `src/app/qrorder/QrOrderHistory.tsx`, `src/lib/qr-title-model.ts`, `src/lib/qr-title-model.test.mjs`.
+- 검증: 타이틀 및 패널 geometry 테스트 17/17 PASS, TypeScript PASS, 변경 파일 ESLint PASS. 브라우저 실측은 미검증이다. 현재 세션에 인증 TEST Chrome이 연결되지 않았고 로컬 TEST/Chrome 디버그 포트(3000, 9222, 9223)도 수신 중이지 않아 모바일 최초 위치, 스냅 경계 및 실제 복귀 동작을 눈으로 확인하지 못했다. 운영 배포/서버 재시작은 하지 않았다.
+### QR-NOTICE-1 안내문 관리 (2026-12-17) — IN_PROGRESS
+
+- 기존 `qr_notices.translations_json`은 언어별 제목 및 전체 블록을 저장하고 텍스트와 이미지 블록에 UUID가 있다. 현재 언어 목록은 ko/en/zh/ja이며 번체와 블록별 원문 변경 이력은 표현하지 않는다. 관리자 PATCH는 현재 JSON을 읽고 다시 쓰며 동시 수정 충돌 검사가 없다.
+- 목록의 표시/순서 조작과 상태·날짜를 제거하고 제목/본문 검색과 한 줄 수정·삭제 UI를 적용했다. DB의 기존 표시 및 순서 값은 유지했다.
+- BLOCKED: 블록 ID 기반 네 언어 편집, 부분 번역, 원문 변경 표시, 충돌 방지 및 TEST DB 검증은 아직 구현하지 못했다. 기존 JSON의 `zh`와 간체/번체 호환 및 고객 표시 보존을 다룬 뒤 추가해야 한다. 외국어 등록 버튼도 아직 제공하지 않는다.
+- TypeScript, 변경 파일 ESLint, 해당 파일 git diff --check 통과. 실제 브라우저 및 TEST DB 검증 미실시. 운영 DB·배포·서버 재시작·커밋·푸시 미실시.
+
+### QR-NOTICE-1B 외국어 등록 (2026-12-17) — IN_PROGRESS
+
+- 기존 `qr_notices.translations_json`의 한국어 객체에 수동 번역을 블록 UUID와 언어(en, ja, zh-CN, zh-TW)별로 저장한다. 원문 문자열을 함께 보관해 수정 여부를 표시한다. 기존 언어별 전체 블록 및 `zh` 자료는 유지하며 중국어 문자 체계를 추측해 복제하지 않는다. 이미지 및 배치는 한국어 원본을 그대로 사용한다.
+- 관리자 API에서 인증 후 원본과 revision을 조회하고, SHA-256 revision 확인과 DB 원본 JSON의 원자적 비교로 다른 변경을 덮어쓰지 않도록 했다. 한국어 편집 시 수동 번역 메타데이터를 보존한다. 고객 화면 표시 코드는 변경하지 않았다. 목록에 외국어 등록을 추가하고 이전 작업의 깨진 한글 목록 문구를 복구했다.
+- 단위 테스트 7/7, TypeScript, 변경 파일 ESLint 및 scoped git diff --check 통과. TDK_POS_TEST에서 SELECT DATABASE() 확인 후 합성 안내문을 트랜잭션 안에 생성하여 다국어 JSON 저장, 간체·번체 독립 및 오래된 JSON으로 저장 시 충돌을 확인하고 롤백했다.
+- 미검증: 인증된 실제 ADM 브라우저 입력·재접속, 이미지 추가와 실제 관리 API의 동시 요청 회귀. 실제 관리 API에서 사용하는 ORM SQL은 TEST DB에서 동일한 SQL의 동작만 확인했다. QR-NOTICE-1 완료로 확정하지 않는다. DB 스키마 변경, 운영 DB 변경, 배포 및 재시작은 하지 않았다.
+
+### QR-NOTICE-2 안내문 연결 — IN_PROGRESS (2026-12-17)
+
+- QR-NOTICE-1B는 실제 ADM 브라우저와 API 동시 요청 검증이 남아 있으며 완료 확정하지 않았다.
+- TDK_POS_TEST에서 SELECT DATABASE()로 대상 확인 후 조회한 콘텐츠는 홈 하단 웹툰 ON 1건, 주문 상단 웹툰 OFF 1건, 직접 작성 text 0건, 원본 안내문 1건이었다. 실제 운영 데이터의 직접 작성 여부는 확인하지 않았다.
+- 현재 `qr_content_items.content_type` ENUM은 text/webtoon만 허용하며 `ck_qr_content_items_target`도 두 가지 유형만 허용한다. 원본 ID 참조와 삭제 제한을 안전하게 적용하려면 관련 제약 및 외래키를 고려한 마이그레이션과 기존 조회 코드 호환이 필요하다. 관리 API의 revision/정렬 트랜잭션은 재사용 가능하다.
+- 향후 QR-NOTICE-3 전환 시 기존 자동 안내문은 유지하되 신규 링크는 고객 조회에서 제외하고, 전환 시 기존 직접 작성 text를 안전하게 이전한 뒤 중복 표시 여부를 검증해야 한다.
+- 미완료: 연결 편집기, ID 저장 구조, 원본 삭제 보호, TEST DB 변경 및 기능 검증. 이번 기록은 조사 결과이며 QR-NOTICE-2 구현 완료가 아니다. 운영 DB, 기존 데이터 및 서버는 변경하지 않았다.
+
+### QR-NOTICE-2A (2026-12-17) — IN_PROGRESS
+
+- TEST DB MariaDB 10.11.18의 콘텐츠 ENUM 및 CHECK를 확인했다. notice_id, notice 유형, 위치 CHECK, 원본 삭제 RESTRICT 외래키 및 인덱스를 추가하는 TEST/운영 제안 SQL과 관리자 API를 작성 중이다. DDL은 암묵 커밋되므로 TEST 전후 기존 행 해시를 비교하고 재실행을 검증한다.
+- 단계: ① TEST 구조 변경과 기존 행 보존 ② 관리자 조회·연결·충돌 및 삭제 보호 ③ TEST 통합·정적 검사 ④ 운영 적용 여부 판단. 고객 조회는 새 유형을 QR-NOTICE-3까지 무시한다.
+
+- TEST DB 적용: `20261217_qr_notice_links_TEST.sql`. 최초 실행에서 MariaDB가 외래키 IF NOT EXISTS 구문을 거부해 컬럼·ENUM·CHECK·인덱스까지만 적용되었다. 구문을 수정하여 외래키를 적용했고 수정 SQL을 두 차례 재실행했다. 수정 후 재실행 전후 기존 콘텐츠와 원본 안내문의 주요 필드 해시는 일치했다. 최초 부분 적용 직전의 독립 해시는 보관되지 않았다.
+- 구조: 기존 테이블의 content_type에 notice를 추가하고 nullable notice_id, 인덱스, 원본 RESTRICT FK 및 세 허용 위치에 대한 CHECK를 적용했다. 기존 text/webtoon 행 변환은 없다.
+- 관리자 API에서 안내문 제목 검색, notice 생성·대상 변경·조회·기존 revision/순서/ON-OFF/삭제를 지원하도록 확장했다. 연결된 원본 삭제는 FK로 차단하며 오류에 연결 위치를 반환한다. 기존 고객 조회는 notice를 무시한다.
+- TEST DB 통합 검사: SELECT DATABASE 확인, 재실행 2회, 주요 필드 해시 일치, 합성 원본의 세 위치 연결, 대상 변경, 원본 수정 조회, revision 조건, 참조 중 삭제와 미존재 원본 및 주문 하단 연결 차단, 해제 후 원본 삭제를 트랜잭션에서 확인하고 롤백했다. TypeScript, 관련 단위 테스트 11/11, 변경 파일 ESLint 및 scoped git diff --check 통과.
+- 미검증: 실제 인증 관리 API HTTP 요청, 두 연결의 동시 삭제·등록 경쟁, 웹툰 혼합 정렬/ON-OFF의 API 전체 회귀, 기존 text 합성 DB 회귀, 최초 부분 적용 전 해시, 운영 DB의 실제 데이터와 DB 버전. FK에 의한 동시 참조 무결성은 DB 제약으로 설정됐지만 동시 요청 시험은 수행하지 않았다. 따라서 QR-NOTICE-2A는 IN_PROGRESS이며 완결 판정하지 않는다.
+- 운영용 SQL은 제안 파일로만 작성했다. 운영 DB 적용, 배포, 재시작, 커밋 및 푸시는 하지 않았다. QR-NOTICE-2B와 3은 미착수다.
+
+### TDK 웹툰 타이틀 스크롤 축소 — IN_PROGRESS
+
+- ① 공통 타이틀 및 각 화면 스크롤 컨테이너 확인 ② 0~40px 위치 기반 연속 축소 적용 ③ 모바일 브라우저에서 위치별 크기·스크롤 복원·기존 메뉴와 정적 검사 확인. QR 홈 및 인증·DB·API는 변경하지 않는다.
+- 구현: `WebtoonBrandHeader.tsx`에서 가장 가까운 웹툰 스크롤 영역을 찾고, 공개 목록은 문서 스크롤을 사용한다. passive scroll과 requestAnimationFrame으로 위치를 0~40px 범위로 제한해 높이 44→32px, 아이콘 20→14px, 브랜드 14→12px, 상호 12→10px 및 간격을 연속 계산한다. sticky와 safe-area는 유지하며 언마운트 시 이벤트·예약 프레임·기존 scroll anchoring 설정을 복원한다.
+- 실제 오류 수정: 최초 브라우저 시험에서 타이틀 높이 변화에 대한 브라우저 scroll anchoring이 20px 스크롤을 16px로 변경해 높이 피드백이 발생했다. 해당 스크롤 영역의 anchoring을 타이틀이 있는 동안만 해제한 뒤 재검증했다.
+- PASS: 격리 TEST 서버·합성 웹툰·320px Chrome에서 공개 목록·공개 본문·QR 목록·QR 본문 각각의 0/20/40/150/100/20/0px 위치와 44/38/32/32/32/38/44px 높이, 아이콘·양쪽 글자 크기, sticky 좌표·배경·가로 겹침 여부를 확인했다. 실제 합성 이미지 로딩, 공개 목록 5개 언어, QR 하단 메뉴 및 홈 복귀도 확인했다. 관련 단위 테스트 11건, TypeScript, ESLint 통과. 합성 TEST DB 데이터 및 별도 서버·복사본 정리.
+- 미검증: 실제 모바일 기기와 노치 safe area, 실제 매장 이미지·다국어 자막, 빠른 물리적 터치 스크롤, 기존 QR 홈·주문 화면의 전체 회귀는 별도 확인하지 않았다. 제품 변경 파일은 공통 타이틀 한 개이며 브라우저 테스트와 계획을 갱신했다. 운영 배포·기존 서버 재시작·커밋·푸시는 하지 않았다.
+
+### TDK 웹툰 공통 상단 타이틀 — IN_PROGRESS
+
+- ① 목록·QR 본문·공개 화면의 스크롤 구조 및 기존 다국어·메뉴 분석 ② 공통 브랜드 타이틀 적용 및 기존 개별 카드·스크롤 보존 ③ 관련 테스트·정적 검사 및 가능한 실제 모바일 브라우저 확인. DB·인증·QR 홈 구조·배포는 변경하지 않는다.
+- 구현: `WebtoonBrandHeader.tsx`를 공통화하고 QR 웹툰 목록, QR 본문 및 외부 목록·본문의 실제 스크롤 영역에 sticky top 0으로 삽입했다. 44px 본문과 safe-area 상단 여백, 기존 책 아이콘·5개 언어 브랜드·고정 한국어 상호를 사용한다. 기존 본문 상호는 제거했고 각 웹툰 제목, 사용자 지정 목록 제목, 카드, 장면, 자막 및 메뉴는 보존했다. QR 홈에 놓이는 개별 카드에는 추가하지 않았다.
+- 검증 PASS: 관련 단위 테스트 11건, TypeScript, 관련 파일 ESLint 및 git diff --check. 합성 이미지·웹툰·QR 테이블과 별도 TEST 서버의 320px Chrome에서 외부 목록 및 QR 목록의 스크롤, 외부·QR 본문 장면 스크롤 중 고정과 초기 이미지 겹침 방지, 외부 목록 5개 언어 전환과 양쪽 제목 겹침 없음, QR 웹툰 본문 하단 메뉴와 홈 복귀를 확인했다. 최초 QR 본문 시험에서 뒤에 열린 목록의 헤더를 잘못 검사한 테스트 선택자를 수정하고 재검증했다. 합성 DB 데이터와 격리 서버·복사본을 정리했다.
+- 미검증: 실물 모바일 기기·노치 안전영역, 실제 매장 콘텐츠의 다국어 자막, QR 홈 타이틀 탄성 스크롤 및 다수 실제 웹툰의 전체 흐름은 확인하지 않았다. 관련 영역은 수정하지 않았다. 운영 DB 변경·배포·기존 서버 재시작·커밋·푸시는 수행하지 않았다.
+
+### QR-NOTICE-FINAL-2 미검증 원인 및 실제 검증 — IN_PROGRESS
+
+- 추가 검증 진행: 기존 3000 서버의 hydration 장애와 분리된 3017 TEST 서버를 비교하고, 정상 동작하는 경우 남은 인증 브라우저·모바일 검증을 진행한다. 3000 서버는 재시작하지 않는다.
+- 추가 실제 검증 PASS: 같은 작업 소스의 별도 복사본과 독립 Next 빌드 디렉터리를 사용하는 3017 TEST 서버에서 인증된 Chrome(390×844) hydration이 완료됐다. 합성 안내문 등록·본문 수정·삭제, 외국어 입력·저장·편집기 재진입 및 재조회, QR 홈 설정의 상단/하단 안내문·웹툰 혼합 미리보기, 표시 OFF/ON의 미리보기 즉시 반영을 확인했다. 고객 QR 홈과 주문 상단에서 문단·실제 합성 이미지 표시 및 다섯 언어의 화면 내 전환을 확인했고, CSS 로드 후 홈 안내문의 크기·굵기·정렬 계산값이 ADM 미리보기와 일치했다. TEST QR 스캔 및 HTTP 회귀도 통과했다. 합성 데이터는 정리했고 기존 안내문·콘텐츠 해시가 일치했다.
+- 환경 원인 범위: 3000에서는 같은 인증 화면의 스크립트 HTTP 200 이후 hydration이 완료되지 않았지만, 분리된 현재 소스·동일 TEST DB의 3017에서는 상호작용이 정상이다. 기존 3000 실행 환경/상태와 관련된 차이로 좁혀졌으나 구체적인 근본 원인은 확정하지 못했다. 같은 폴더에서 두 번째 서버는 Next 중복 잠금으로 거부되어, 임시 소스 복사본에서 별도 서버를 실행했다. 복사본의 Turbopack 루트만 workspace로 지정하여 의존성 junction을 허용했다. 기존 서버는 유지했다. 분리 저장소에 기존 운영 이미지 파일을 복사하지 않았으므로 기존 타이틀 사진과 합성 웹툰의 미제작 이미지 404는 화면 회귀 판정에 사용하지 않았다. 별도 서버와 복사본을 정리했고 원본 의존성 보존을 확인했다.
+- 브라우저 시험 자체의 초기 실패는 언어 대신 선풍기 버튼 선택, 페이지 body 생성 전 조회, CSS 로딩 전 비교로 확인하고 대기 및 선택자를 고쳐 최종 재검증했다. 제품 코드 수정은 없고 `tests/qr-notice-final2-http.integration.mjs`, PLANS.md만 이번에 변경했다. 테스트 스크립트 ESLint·git diff --check 통과. 실제 모바일 기기, 주문이 여러 건인 화면, 실제 웹툰 이미지·진입/복귀, 타이틀 탄성 스크롤·스냅백, 주문집계 전체 회귀, QR 주문 ADM 미리보기 비교와 기존 행을 포함한 드래그 정렬은 미검증이다. 운영 스키마 및 백업은 아래 이전 FINAL-2 읽기 전용 결과이며 이번 추가 단계에서 운영 변경은 없다. 전체 완료는 BLOCKED다.
+- ① 서버·DB·브라우저 및 정상 인증 경로 진단 ② 가능한 TEST HTTP와 브라우저 검증 및 식별 가능한 합성 데이터 정리 ③ 운영 SQL·백업 상태 대조와 실제 실행 결과 기록. 운영 DB 변경·기존 서버 재시작·배포는 하지 않는다.
+- 환경 조사: 3000 서버 `/api/db-test` HTTP 200, DB `TDK_POS_TEST`·MariaDB 10.11.18; 3017은 ECONNREFUSED. Chrome 및 저장소의 모바일 에뮬레이션 도구 사용 가능. 이전에는 인증 세션 준비와 실제 검증 절차가 실행되지 않았다. 이번에는 합성 직원 자격으로 실제 `/api/admin-center/trust`와 `/api/admin-center/login`을 통해 세션을 발급받았으며 인증 정책을 변경하거나 운영 세션을 사용하지 않았다.
+- 실제 TEST HTTP PASS: 원본 생성·조회·수정·삭제, 네 외국어 제목과 문단 저장 및 재조회, 문단/이미지 순서 변경과 번역 ID 유지, 오래된 revision 409, 원문 변경 후 해당 번역만 원문 대체, 세 위치 링크 생성·ON/OFF·조회·해제, 링크 revision 409, 연결 원본 삭제 409. 합성 PNG를 실제 업로드하여 문단 사이에 삽입하고 고객 이미지 HTTP 200 및 원본 삭제 후 404 확인. 정상 합성 QR 스캔으로 발급받은 고객 세션으로 세 위치 × 5개 언어의 고객 콘텐츠, 번역 누락 및 글자 속성을 검증했다. 합성 웹툰과 안내문의 하단 혼합 순서도 고객 HTTP에서 확인했다.
+- 혼합 순서 변경은 하단에 기존 TEST 콘텐츠가 있어 전체 정렬 API가 기존 행의 revision을 변경할 수 있으므로 실행하지 않았다. 고객 실제 웹툰 이미지·렌더링은 미검증이다. 합성 계정·신뢰·세션·감사·테이블·QR·안내문·이미지·웹툰·링크를 정리했으며 기존 qr_notices와 qr_content_items의 전후 해시 일치. 인증 시도 정보나 세션 비밀은 기록하지 않았다.
+- Chrome 모바일 에뮬레이션: 실제 인증된 `/tdkadm/qr/notices`에서 합성 안내문 목록과 편집·삭제·외국어 버튼의 서버 HTML을 확인했다. 첫 시도는 HTML 직후 이벤트 연결을 검사한 테스트 절차 오류였다. 준비 대기 후 재실행에서도 30초간 hydration이 완료되지 않아 편집·입력·고객 화면·미리보기 및 스크롤은 미검증이다. 페이지 readyState는 complete, Next 스크립트 자원은 관찰된 것 모두 HTTP 200, `/__nextjs_font/geist-latin.woff2`는 403·`net::ERR_ABORTED`; 이 폰트 응답이 hydration 실패의 원인인지는 입증되지 않았다. 동일 현상은 이 기록 이전의 다른 ADM 개발 서버 검증에서도 나타났으며 공통 실행 환경 원인은 미확정이다. 제품 인증이나 공통 스크롤을 변경하지 않았다. 실제 모바일 기기는 접근할 수 없어 미검증이다.
+- 운영 DB 읽기 전용 재조회: `TDK_POS`의 qr_content_items는 text/webtoon enum, notice_id·해당 인덱스·FK 없음; qr_notices의 참조 키는 BIGINT UNSIGNED이고 양 테이블 InnoDB, 콘텐츠 0건·원본 1건이다. 기존 인덱스와 제약은 조회했다. 제안 SQL은 TEST와 같은 FK 구문을 사용하지만 ENUM MODIFY가 재실행되며 CHECK의 문자열 존재 검사만으로 부분 적용 상태의 동등성을 증명하지 못한다. 이전 TEST 재실행 통과는 이전 기록의 결과이며 임의의 운영 부분 적용에 대한 보장은 아니다. 백업 위치·체크섬·복구 시험 증거 미확보, 운영 SQL 미실행.
+- 변경: `tests/qr-notice-final2-http.integration.mjs` 및 PLANS.md. 관련 스크립트 ESLint와 git diff --check 통과. 제품 코드 변경 없음. 남은 조치: TEST 환경의 hydration 문제를 별도 진단하고 정상 React 이벤트가 동작하는 인증 브라우저에서 입력·재접속·드래그·고객 모바일 전환·미리보기·스크롤을 검증한다. 실제 기기 검증에는 모바일 기기가 필요하다. 운영 적용 전 검증된 백업 및 복구 증거와 SQL 재실행·잠금 검토가 필요하다. 최종 판정은 일부 미검증으로 BLOCKED.
+
+### QR-NOTICE-FINAL 최종 검증 (2026-12-17) — IN_PROGRESS
+
+- ① 기존 코드·변경 이력과 원본 편집기 확인 ② 인증된 TEST HTTP·브라우저 및 고객 모바일 검증 가능성 확인 ③ 관련 오류만 수정·재검증 ④ 운영 SQL과 읽기 전용 사전 조건 및 백업 증거 확인. 운영 마이그레이션과 배포·서버 재시작은 수행하지 않는다.
+- 코드 확인 및 수정: 목록은 한 줄과 검색·외국어·수정·삭제 버튼으로 구성되고 연결·번역 구조는 기존 소스에 존재한다. 원본 편집기 내 별도 고객 미리보기 패널이 남아 있어 `QrNoticeManagementClient.tsx`에서 제거했다. 기존 이미지 편집 및 고객 공통 블록 렌더러는 유지했다. 실제 브라우저 재검증은 미실시다.
+- 미리보기 오류 수정: 본문 없는 QR 웹툰은 고객 조회에서 제외되나 미리보기에는 표시되는 코드상 불일치를 확인했다. `qr-content.ts`의 선택 목록에 고객 표시 가능 여부를 전달하고 `qr-content-preview-model.ts`에서 적용했다. 관련 모델 및 TEST DB 서비스 테스트에서 본문 유무를 검증했다. 실제 브라우저 비교는 미검증이다.
+- 이번 검증: 안내문·미리보기 모델 단위 테스트 11건, TypeScript, 변경 파일 ESLint, git diff --check 통과. TEST DB 고객 콘텐츠 서비스 회귀를 재실행해 5개 언어 및 ON/OFF, 웹툰 본문 유무를 확인했고 합성 데이터는 테스트 종료 시 정리했다. TEST 서버 `/api/db-test`에서 TDK_POS_TEST를 확인했고 비인증 관리 API 403 및 고객 콘텐츠 API 401을 확인했다. 인증된 브라우저 세션은 확보하지 못해 생성·저장·수정·삭제 HTTP와 실제 화면 검증은 수행하지 않았다. 이전 단계 TEST DB 연결 제약·롤백 결과는 QR-NOTICE-3 기록 참조.
+- 운영 읽기 전용 점검: `tests/qr-notice-production-readonly.mjs`로 실제 DB 이름과 MariaDB 10.11.18, 두 InnoDB 테이블, 기존 인덱스·제약 및 건수(콘텐츠 0, 원본 1)를 확인했다. 운영 `content_type`은 text/webtoon이고 notice_id·notice 인덱스·FK가 없어 안내문 링크 SQL은 미적용이다. 참조 원본 ID는 BIGINT UNSIGNED다. TEST와 제안 SQL의 DDL 본문은 동일하며 이전 TEST 이력에서 FK 구문 및 재실행이 통과했다. 단 재실행 시 ENUM MODIFY는 매번 실행되고 CHECK의 기존 적용 판정은 notice_id 문자열 포함 여부만 검사하므로 임의의 부분 적용 상태까지 안전하다고 확정할 수 없다. 잠금 영향 및 실제 적용 전 전체 스키마와 제약 정의를 다시 검증해야 한다.
+- 백업 경로·체크섬·복구 시험 증거는 확보하지 못했다. 운영 SQL은 실행하지 않았다. 인증된 ADM 브라우저의 원본·번역·연결 CRUD, 이미지·순서·충돌 및 실제 모바일 5개 언어, 혼합 콘텐츠, 미리보기 일치·스크롤·웹툰 회귀, 실제 기기는 미검증이다. 변경 파일은 원본 편집기, 콘텐츠 서비스·미리보기 모델과 관련 테스트, 운영 읽기 전용 점검 스크립트 및 PLANS.md다. 전체 완료·운영 적용 준비 판정은 BLOCKED다.
+
+### QR-NOTICE-3 고객 화면 통합 (2026-12-17) — IN_PROGRESS
+
+- ① 기존 고객·관리자 연결 경로와 레거시 표시 조사 ② 원본 표시 속성과 고객·미리보기 일치 보완 ③ TEST 및 정적 검사 ④ 인증 브라우저 검증과 운영 적용 조건 확인. 실제 확인하지 못한 항목은 BLOCKED로 기록한다.
+- 운영 DB는 기존 제안 SQL의 적용 상태와 검증된 백업 및 승인 조건, TEST 통과를 확인하기 전 변경하지 않는다. 기존 직접 작성 text와 다른 화면의 자동 표시는 보존한다.
+- 구현 상태 IN_PROGRESS: 고객 조회는 위치별 활성 연결만 조회하고 원본 ON/OFF는 무시한다. 한국어 블록 ID를 기준으로 현재 원문과 일치하는 수동 번역을 사용하며 누락·변경된 문단은 원문으로 대체한다. 고객 홈 상·하단, 주문 상단, 설정 미리보기에 연결 경로가 있으며 기존 text는 유지된다. 원본 블록에 선택형 글자 크기와 정렬을 추가하고 기존 블록의 기본 표시와 호환했다. QR 일반 메뉴 및 대기 화면의 기존 자동 안내문 경로는 유지한다.
+- 검증 PASS: 관련 단위 테스트 30건, TypeScript, 관련 파일 ESLint, git diff --check. TEST DB 연결 마이그레이션 2회 및 기존 데이터 해시 보존, 3개 위치·FK·CHECK·롤백, 고객 콘텐츠 서비스의 5개 언어·표시 스위치 및 원본 OFF 연결 확인. 기존 콘텐츠 DB 회귀는 새 qr_notices FK를 예상하지 못해 최초 실패했고 테스트 기대값 보완 후 통과했다. 합성 DB 행은 롤백 또는 테스트 정리했다.
+- BLOCKED/미검증: 인증된 실제 ADM 브라우저와 TEST HTTP의 번역 저장·재조회, 연결 CRUD·혼합 순서·팝업·스크롤·재접속, 실제 모바일의 5개 언어 전환·이미지·웹툰·주문 유무·미리보기 일치 및 레이아웃 회귀. 운영 제안 SQL과 실제 스키마의 최신 대조, 운영 데이터 건수·해시 및 검증된 백업 증거도 확보되지 않았다. 따라서 QR-NOTICE-1/2A/2B/3 전체 완료 및 운영 적용으로 판정하지 않는다. 운영 DB 적용·배포·서버 재시작·커밋·푸시 없음.
+
+### QR-NOTICE-2B ADM 연결 화면 (2026-12-17) — IN_PROGRESS
+
+- `QrContentAreaManager`에서 직접 작성 버튼 및 다국어 입력란을 안내문 연결 검색·선택으로 변경했다. 기존 관리자 안내문 목록 API를 인증 상태로 조회하며 세 영역에서 공통 사용한다. 안내문 제목, 독립 ON/OFF, 기존 드래그·모바일 순서 변경, 수정·연결 삭제를 사용한다. 기존 직접 작성 데이터는 자동 변환하지 않으며 수정 진입 시 보존 안내를 표시한다.
+- TEST DB에서 두 연결로 삭제 우선/삽입 우선의 동시 경합을 검증해 참조 무결성 유지 확인 후 합성 행만 정리했다. 기존 QR 콘텐츠 서비스 통합 테스트로 직접 작성 및 웹툰의 5개 언어 조회, OFF 필터, QR/외부 공개 독립성과 웹툰 변경 반영을 확인했다. 단위 테스트 11/11, TypeScript 및 변경 파일 ESLint 통과.
+- 운영 DB는 읽기 전용으로 `SELECT DATABASE() = TDK_POS`, MariaDB 10.11.18, 콘텐츠 0건 및 원본 안내문 1건을 확인했다. 운영 기존 행 주요 해시, 백업 증거 및 인증된 TEST 관리 HTTP·실제 브라우저 검증이 확보되지 않았고 2A 완료 기준이 충족되지 않아 운영 마이그레이션은 적용하지 않았다. 최초 TEST 부분 적용 전 해시 미보유 사실은 기존 기록 유지.
+- 미검증: 인증된 실제 관리자 HTTP의 연결 등록/변경/삭제·혼합 정렬·revision 충돌, TEST ADM 브라우저의 팝업·드래그·스크롤·재진입, 운영 DB 해시·외래키 실제 구조, 이미지/번역의 실제 관리 API 회귀. QR-NOTICE-2A 및 2B 완료로 판정하지 않는다. QR-NOTICE-3 고객 표시 및 미리보기는 시작하지 않았다.
+- 추가 확인: 운영 TDK_POS의 콘텐츠 주요 필드 0건과 안내문 주요 필드 1건을 합친 SHA-256 기준값은 `fc4d3de7b61125e63e4b1f405ba6af2aafd4104bc6d80a1c13d983d35a47e255`이다. 읽기 전용 조회이며 운영 마이그레이션은 미적용이다.

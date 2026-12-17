@@ -3,13 +3,14 @@ import "server-only";
 import { and, asc, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { webtoonAssets, webtoonDisplaySettings, webtoons } from "@/db/schema";
+import { qrText } from "@/lib/qr-copy";
 import { parseWebtoonContent, parseWebtoonDisplayTranslations, parseWebtoonTranslations, resolveWebtoonText,
   webtoonTranslationState, type WebtoonLocale } from "@/lib/webtoon-model";
 
-const DEFAULT_DISPLAY = { titleKo: "웹툰 이야기", translations: {}, columns: 1 as const, revision: 0 };
+const DEFAULT_DISPLAY = { titleKo: "TDK 웹툰", translations: {}, columns: 1 as const, revision: 0 };
 
 function displaySettings(row: typeof webtoonDisplaySettings.$inferSelect | undefined, locale: WebtoonLocale) {
-  if (!row) return { ...DEFAULT_DISPLAY, title: DEFAULT_DISPLAY.titleKo };
+  if (!row) return { ...DEFAULT_DISPLAY, title: qrText(locale, "webtoons") };
   const translations = parseWebtoonDisplayTranslations(row.translationsJson) ?? {};
   const candidate = translations[locale === "ko" ? "en" : locale];
   const title = locale !== "ko" && candidate && webtoonTranslationState(row.listTitleKo, candidate.text, candidate.sourceHash) === "CURRENT"

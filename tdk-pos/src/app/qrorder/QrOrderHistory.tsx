@@ -1,23 +1,24 @@
 "use client";
 import { readJsonResponse } from "@/lib/api-response";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import Image from "next/image";
 import QRCode from "qrcode";
 import QrStoreTitle from "@/app/qr/QrStoreTitle";
 import QrTitleCarousel from "@/app/qr/QrTitleCarousel";
 import { buildUnifiedQrOrderRounds } from "@/lib/qr-unified-order-rounds";
-import { getQrOrderPanelGeometry, nextQrOrderPanelSnap, qrPanelBackdropMinHeight, qrPanelDocumentScrollTop, type QrPanelSnapIndex } from "@/lib/qr-order-panel-geometry";
+import { getQrOrderPanelGeometry, nextQrOrderPanelSnap, qrPanelDocumentScrollTop, type QrPanelSnapIndex } from "@/lib/qr-order-panel-geometry";
 import { getQrCookingProgress, type QrCookingProgress } from "@/lib/qr-cooking-progress";
-import type { QrPublicTitleSettings } from "@/lib/qr-title-model";
-import type { QrPublicNotice } from "@/lib/qr-notice-model";
+import { qrTitleBackdropLocalTop, qrTitleElasticOffset, qrTitleInitialDocumentScroll, type QrPublicTitleSettings } from "@/lib/qr-title-model";
 import QrBottomNavigation, { QR_BOTTOM_NAV_HEIGHT } from "./QrBottomNavigation";
 import QrWebtoonSection from "./QrWebtoonSection";
+import QrHomeContent, { type QrHomeContentItem } from "./QrHomeContent";
+import QrSectionDivider from "@/app/qr/QrSectionDivider";
 import { mapQrPromotionDiscounts, type QrPromotionDiscount } from "@/lib/qr-promotion-preview-model";
 import { mapConfirmedPromotions, type QrConfirmedPromotion } from "@/lib/qr-confirmed-promotion-display";
 import { qrPeopleText, qrText } from "@/lib/qr-copy";
 import { useQrCustomerLanguage } from "@/app/qr/QrCustomerLanguageProvider";
-import { qrOrderOptionDisplayLabel, qrRequestPeopleLabel } from "@/lib/qr-order-history-model";
+import { qrRequestPeopleLabel } from "@/lib/qr-order-history-model";
 import { qrOrderSummaryPanelIsOpen, qrOrderSummaryPanelTranslate, qrOrderSummaryPeopleLabel } from "@/lib/qr-order-summary-panel-model";
 import { qrTranslatedSnapshot, type QrMenuTranslations } from "@/lib/qr-menu-translations";
 
@@ -82,7 +83,7 @@ type Payload = {
 };
 type Invite = { url: string; qrData: string; expiresAt: string };
 type PanelSnapIndex = QrPanelSnapIndex;
-type PanelDrag = { pointerId: number; startY: number; startScrollTop: number; startSnapIndex: QrPanelSnapIndex; startedAt: number; moved: boolean };
+type PanelDrag = { pointerId: number; startY: number; startScrollTop: number; startSnapIndex: QrPanelSnapIndex; startedAt: number; moved: boolean; elastic: boolean };
 const emptyOrders: QrOrder[] = [];
 const emptyOwnRequests: QrOwnRequest[] = [];
 const emptyItems: OrderItem[] = [];
@@ -123,31 +124,17 @@ function QrCookingProgressLine({ progress, kdsKind }: { progress: QrCookingProgr
       const isBoil = step === 4;
       const colorClass = current ? "text-blue-700" : isWaiting && !past ? "text-slate-300" : past ? "text-slate-500" : "text-slate-300";
       return <div className={`min-w-0 overflow-visible text-center ${span === 3 ? "col-span-3" : ""}`} key={step}>
-        {isBoil && progress.timerSegments > 0 ? <div aria-label={`${qrText(locale, "tableBoil")} ${progress.timerElapsedSegments}/10`} className="grid h-[3px] overflow-hidden rounded-full" style={{ gridTemplateColumns: "repeat(10, minmax(0, 1fr))" }}>
-          {Array.from({ length: 10 }, (_, segment) => <span className={segment < progress.timerElapsedSegments ? "bg-red-500" : "bg-slate-200"} key={segment} />)}
-        </div> : <span aria-hidden="true" className={`block h-[3px] rounded-full ${current ? "bg-blue-600" : isWaiting && !past ? "bg-slate-100" : past ? "bg-slate-400" : "bg-slate-200"}`} />}
+        {isBoil && progress.timerSegments > 0 ? <div aria-label={`${qrText(locale, "tableBoil")} ${progress.timerElapsedSegments}/10`} className="grid h-[6px] items-center overflow-hidden rounded-full" style={{ gridTemplateColumns: "repeat(10, minmax(0, 1fr))" }}>
+          {Array.from({ length: 10 }, (_, segment) => {
+            const segmentActive = segment < progress.timerElapsedSegments;
+            return <span className={`block ${segmentActive ? "h-[6px] bg-red-500" : "h-[2px] bg-slate-200"}`} key={segment} />;
+          })}
+        </div> : <div aria-hidden="true" className="flex h-[6px] items-center"><span className={`block w-full rounded-full ${current ? "h-[6px]" : "h-[2px]"} ${current ? "bg-blue-600" : isWaiting && !past ? "bg-slate-100" : past ? "bg-slate-400" : "bg-slate-200"}`} /></div>}
         <span aria-current={current ? "step" : undefined}
           className={`mt-1 block break-words leading-tight transition-[font-size] duration-150 ease-out motion-reduce:transition-none ${current ? "text-[12px] font-semibold" : "text-[8px]"} ${colorClass}`}>{isBoil && current ? currentLabel : label}</span>
       </div>;
     })}
   </div>;
-}
-
-function QrReceiptDivider() {
-  return <div aria-hidden="true" className="my-2 h-[2px]" style={{
-    marginLeft: "calc(50% - 50vw)",
-    width: "100vw",
-    backgroundImage: "repeating-linear-gradient(to right, #9BA8BA 0 12px, transparent 12px 18px), repeating-linear-gradient(to right, #FFFFFF 0 12px, transparent 12px 18px)",
-    backgroundSize: "100% 1px, 100% 1px",
-    backgroundPosition: "top, bottom",
-    backgroundRepeat: "no-repeat",
-  }} />;
-}
-
-function QrSummaryDivider() {
-  return <div aria-hidden="true" className="relative left-1/2 z-[2] my-3 h-px w-screen -translate-x-1/2 bg-[#D0D8E2]" style={{
-    boxShadow: "0 3px 3px rgba(0, 0, 0, 0.2)",
-  }} />;
 }
 
 type SummaryPanelDrag = { pointerId: number; startY: number; startTranslate: number; maxTranslate: number; currentTranslate: number; startScrollTop: number; source: "header" | "body"; moved: boolean };
@@ -162,7 +149,7 @@ function QrOrderSummaryPanel({ amount, peopleLabel, children, footer }: { amount
   const dragRef = useRef<SummaryPanelDrag | null>(null);
   const touchDragRef = useRef<SummaryPanelTouchDrag | null>(null);
   const suppressClickRef = useRef(false);
-  const peekHeight = 68;
+  const peekHeight = 40;
 
   const startDrag = (event: ReactPointerEvent<HTMLElement>) => {
     if (!event.isPrimary || (event.pointerType === "mouse" && event.button !== 0)) return;
@@ -290,18 +277,18 @@ function QrOrderSummaryPanel({ amount, peopleLabel, children, footer }: { amount
     };
   }, [open]);
 
-  return <section aria-label={qrText(locale, "orderSummary")} className="fixed inset-x-0 z-40 mx-auto flex w-full max-w-2xl flex-col overflow-hidden rounded-t-3xl border border-[#E1E5E3] shadow-none transition-transform duration-300 ease-out motion-reduce:transition-none"
+  return <section aria-label={qrText(locale, "orderSummary")} className={`fixed inset-x-0 z-40 mx-auto flex w-full max-w-2xl flex-col overflow-hidden border border-[#E1E5E3] shadow-none transition-transform duration-300 ease-out motion-reduce:transition-none ${open ? "rounded-t-3xl" : "rounded-t-[12px]"}`}
     ref={panelRef} style={{ bottom: QR_BOTTOM_NAV_HEIGHT, height: "min(76dvh, 560px)", maxHeight: "calc(100dvh - 5.25rem - env(safe-area-inset-bottom))",
-      transform: dragTranslate !== null ? `translateY(${dragTranslate}px)` : `translateY(${open ? "0px" : "calc(100% - 68px)"})`, transitionDuration: dragTranslate !== null ? "0ms" : undefined }}>
-    <button aria-controls="qr-order-summary-body" aria-expanded={open} className="flex h-[68px] w-full shrink-0 touch-none flex-col items-center justify-center gap-2 bg-[#414D4A] px-4 text-left text-white" onClick={event => {
+      transform: dragTranslate !== null ? `translateY(${dragTranslate}px)` : `translateY(${open ? "0px" : "calc(100% - 40px)"})`, transitionDuration: dragTranslate !== null ? "0ms" : undefined }}>
+    <button aria-controls="qr-order-summary-body" aria-expanded={open} className={`${open ? "flex h-[68px] flex-col items-center justify-center gap-2 rounded-t-3xl" : "relative block h-[40px] rounded-t-[12px]"} w-full shrink-0 touch-none bg-[#414D4A] px-4 text-left text-white`} onClick={event => {
       if (suppressClickRef.current) { event.preventDefault(); suppressClickRef.current = false; return; }
       setOpen(value => !value);
     }} onPointerCancel={event => finishDrag(event, true)} onPointerDown={startDrag} onPointerMove={moveDrag} onPointerUp={event => finishDrag(event)} type="button">
-      <span aria-hidden="true" className="h-1 w-10 shrink-0 rounded-full bg-[#C8CECC]" />
-      <span className="flex min-w-0 w-full items-center gap-2 leading-tight">
+      <span aria-hidden="true" className={`shrink-0 rounded-full bg-[#C8CECC] ${open ? "h-1 w-10" : "absolute left-1/2 top-[5px] h-[3px] w-9 -translate-x-1/2"}`} />
+      <span className={`flex min-w-0 items-center gap-2 leading-tight ${open ? "w-full" : "absolute inset-x-4 bottom-1"}`}>
         <strong className="shrink-0 text-sm">{qrText(locale, "orderSummary")}</strong>
         {peopleLabel && <span className="min-w-0 break-words text-xs font-medium leading-tight text-[#DFE5E2]">{peopleLabel}</span>}
-        <strong className="ml-auto shrink-0 whitespace-nowrap text-sm tabular-nums">{amount}</strong>
+        <strong className="ml-auto shrink-0 whitespace-nowrap text-right text-sm tabular-nums">{amount}</strong>
       </span>
     </button>
     <div className="flex min-h-0 flex-1 flex-col bg-[#F7F8F7] text-slate-900" id="qr-order-summary-body" inert={!open} onPointerCancel={event => finishDrag(event, true)} onPointerDown={startBodyDrag} onPointerMove={moveDrag} onPointerUp={event => finishDrag(event)} ref={panelBodyRef}>
@@ -311,9 +298,10 @@ function QrOrderSummaryPanel({ amount, peopleLabel, children, footer }: { amount
   </section>;
 }
 
-export default function QrOrderHistory({ titleData, notices = [] }: { titleData: QrPublicTitleSettings; notices?: QrPublicNotice[] }) {
+export default function QrOrderHistory({ titleData, showAiAssistant = false }: { titleData: QrPublicTitleSettings; showAiAssistant?: boolean }) {
   const { locale } = useQrCustomerLanguage();
   const [displayCatalog, setDisplayCatalog] = useState<{ translations: QrMenuTranslations; menus: Array<{ menuId: number; name: string }>; modifierGroups: Array<{ modifierOptionId: number; optionName: string; linkedMenuId?: number | null }> } | null>(null);
+  const [homeContent, setHomeContent] = useState<{ locale: string; top: QrHomeContentItem[]; bottom: QrHomeContentItem[] }>({ locale: "", top: [], bottom: [] });
   useEffect(() => {
     let controller: AbortController | null = null;
     const refresh = () => {
@@ -332,12 +320,43 @@ export default function QrOrderHistory({ titleData, notices = [] }: { titleData:
     document.addEventListener("visibilitychange", refresh);
     return () => { controller?.abort(); window.clearInterval(timer); window.removeEventListener("focus", refresh); document.removeEventListener("visibilitychange", refresh); };
   }, [locale]);
+  useEffect(() => {
+    let controller: AbortController | null = null;
+    const fetchArea = async (position: "top" | "bottom", signal: AbortSignal): Promise<QrHomeContentItem[] | null> => {
+      const path = `/api/qr/content?screen=order_history&position=${position}&locale=${encodeURIComponent(locale)}`;
+      try {
+        const response = await fetch(path, { cache: "no-store", signal });
+        if (!response.ok) return null;
+        const payload = await readJsonResponse<{ success?: boolean; items?: QrHomeContentItem[] }>(response, path, `qr-home-content-${position}`);
+        return payload.success && Array.isArray(payload.items) ? payload.items : null;
+      } catch { return null; }
+    };
+    const refresh = () => {
+      if (document.visibilityState === "hidden") return;
+      controller?.abort();
+      const current = new AbortController();
+      controller = current;
+      void Promise.all([fetchArea("top", current.signal), fetchArea("bottom", current.signal)]).then(([top, bottom]) => {
+        if (current.signal.aborted) return;
+        setHomeContent(previous => ({
+          locale,
+          top: top ?? (previous.locale === locale ? previous.top : []),
+          bottom: bottom ?? (previous.locale === locale ? previous.bottom : []),
+        }));
+      });
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 45_000);
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      controller?.abort();
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [locale]);
   const displayOrderName = (menuId: number | string, snapshot: string) => qrTranslatedSnapshot(displayCatalog?.translations, locale, `M:${menuId}:name`, snapshot, displayCatalog?.menus.find(menu => menu.menuId === Number(menuId))?.name);
-  const displayOrderOption = (option: { modifierOptionId: number | null; optionName: string }) => {
-    const current = displayCatalog?.modifierGroups.find(row => row.modifierOptionId === option.modifierOptionId);
-    const key = current?.linkedMenuId ? `M:${current.linkedMenuId}:name` : `O:${option.modifierOptionId}:name`;
-    return qrTranslatedSnapshot(displayCatalog?.translations, locale, key, option.optionName, current?.optionName);
-  };
   const won = (amount: string | number) => locale === "ko" ? `${new Intl.NumberFormat("ko-KR").format(Math.round(Number(amount) || 0))}원` : new Intl.NumberFormat(locale, { style:"currency", currency:"KRW", maximumFractionDigits:0 }).format(Math.round(Number(amount) || 0));
   const [payload, setPayload] = useState<Payload | null>(null);
   const [error, setError] = useState("");
@@ -350,15 +369,15 @@ export default function QrOrderHistory({ titleData, notices = [] }: { titleData:
   const [shareError, setShareError] = useState<"" | "genericError" | "linkCopyFailed">("");
   const [shareMessage, setShareMessage] = useState<"" | "linkCopied" | "linkShared">("");
   const [panelBaseTop, setPanelBaseTop] = useState<number | null>(null);
-  const [panelBackgroundStart, setPanelBackgroundStart] = useState(34);
-  const [panelBackgroundMinHeight, setPanelBackgroundMinHeight] = useState(0);
-  const panelSnapIndexRef = useRef<PanelSnapIndex>(1);
+  const panelSnapIndexRef = useRef<PanelSnapIndex>(titleData.photos.length > 0 ? 2 : 1);
   const panelTitleHeightRef = useRef(68);
   const panelDragRef = useRef<PanelDrag | null>(null);
   const mainRef = useRef<HTMLElement | null>(null);
   const panelSpacerRef = useRef<HTMLDivElement>(null);
   const panelSectionRef = useRef<HTMLElement | null>(null);
   const panelGeometryFrameRef = useRef<number | null>(null);
+  const panelElasticResetTimerRef = useRef<number | null>(null);
+  const panelBackdropRef = useRef<HTMLDivElement>(null);
   const initialPanelScrollSetRef = useRef(false);
   const pointerFallbackRef = useRef<((event: PointerEvent) => void) | null>(null);
   const inviteRequestRef = useRef(false);
@@ -370,6 +389,27 @@ export default function QrOrderHistory({ titleData, notices = [] }: { titleData:
     const geometry = readOrderPanelGeometry(titleData.photos.length > 0, panelTitleHeightRef.current);
     window.scrollTo({ top: qrPanelDocumentScrollTop(geometry, index), behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
   };
+  const updatePanelBackdrop = useCallback(() => {
+    const section = panelSectionRef.current;
+    const backdrop = panelBackdropRef.current;
+    if (!section || !backdrop) return;
+    const title = section.querySelector<HTMLElement>('[data-qr-menu-background-anchor="title"]');
+    const hero = document.querySelector<HTMLElement>("[data-qr-fixed-hero]");
+    if (!title) return;
+    const titleRect = title.getBoundingClientRect();
+    const sectionTop = section.getBoundingClientRect().top;
+    const heroBottom = hero?.getBoundingClientRect().bottom;
+    const screenTop = heroBottom === undefined
+      ? titleRect.top + titleRect.height / 2
+      : Math.min(heroBottom, titleRect.top + titleRect.height / 2);
+    const localTop = heroBottom === undefined
+      ? Math.max(0, screenTop - sectionTop)
+      : qrTitleBackdropLocalTop(heroBottom, titleRect.top, titleRect.height, sectionTop);
+    const viewportHeight = window.visualViewport?.height ?? window.innerHeight;
+    const bottomReserved = readOrderPanelGeometry(titleData.photos.length > 0, panelTitleHeightRef.current).bottomReserved;
+    backdrop.style.top = `${localTop}px`;
+    backdrop.style.minHeight = `${Math.max(0, viewportHeight - screenTop - bottomReserved)}px`;
+  }, [titleData.photos.length]);
   const startPanelDrag = (event: ReactPointerEvent<HTMLElement>) => {
     const target = event.target as HTMLElement;
     const mouseDrag = event.pointerType === "mouse" && event.button === 0;
@@ -383,7 +423,7 @@ export default function QrOrderHistory({ titleData, notices = [] }: { titleData:
     const startSnapIndex = stops.reduce<PanelSnapIndex>((closest, stop, index) =>
       Math.abs(stop - panelTop) < Math.abs(stops[closest] - panelTop) ? index as PanelSnapIndex : closest, 1);
     panelDragRef.current = { pointerId: event.pointerId, startY: event.clientY, startScrollTop: window.scrollY,
-      startSnapIndex, startedAt: event.timeStamp, moved: false };
+      startSnapIndex, startedAt: event.timeStamp, moved: false, elastic: false };
     try {
       event.currentTarget.setPointerCapture(event.pointerId);
     } catch {
@@ -399,9 +439,22 @@ export default function QrOrderHistory({ titleData, notices = [] }: { titleData:
     if (!drag.moved && Math.abs(event.clientY - drag.startY) < 4) return;
     drag.moved = true;
     event.preventDefault();
-    const requestedScrollTop = drag.startScrollTop - (event.clientY - drag.startY);
+    const pullDistance = event.clientY - drag.startY;
+    const requestedScrollTop = drag.startScrollTop - pullDistance;
     const geometry = readOrderPanelGeometry(titleData.photos.length > 0, panelTitleHeightRef.current);
-    const maxPanelScroll = Math.max(0, geometry.baseTop + geometry.offsets[2] - 6);
+    const maxPanelScroll = Math.max(0, geometry.baseTop + geometry.offsets[2]);
+    if (titleData.photos.length > 0 && drag.startScrollTop <= 1 && pullDistance > 0) {
+      drag.elastic = true;
+      const section = panelSectionRef.current;
+      if (section) {
+        if (panelElasticResetTimerRef.current !== null) window.clearTimeout(panelElasticResetTimerRef.current);
+        section.style.transition = "none";
+        section.style.transform = `translateY(${qrTitleElasticOffset(pullDistance)}px)`;
+      }
+      return;
+    }
+    drag.elastic = false;
+    if (panelSectionRef.current) panelSectionRef.current.style.transform = "";
     window.scrollTo(0, Math.min(maxPanelScroll, Math.max(0, requestedScrollTop)));
   };
   const finishPanelDrag = (event: Pick<PointerEvent, "pointerId" | "clientY" | "timeStamp">, cancelled = false) => {
@@ -412,6 +465,24 @@ export default function QrOrderHistory({ titleData, notices = [] }: { titleData:
       window.removeEventListener("pointerup", pointerFallbackRef.current);
       window.removeEventListener("pointercancel", pointerFallbackRef.current);
       pointerFallbackRef.current = null;
+    }
+    if (drag.elastic) {
+      const section = panelSectionRef.current;
+      if (section) {
+        section.style.transition = "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)";
+        section.style.transform = "translateY(0px)";
+        if (panelElasticResetTimerRef.current !== null) window.clearTimeout(panelElasticResetTimerRef.current);
+        panelElasticResetTimerRef.current = window.setTimeout(() => {
+          if (section.isConnected) {
+            section.style.removeProperty("transform");
+            section.style.removeProperty("transition");
+          }
+          panelElasticResetTimerRef.current = null;
+          updatePanelBackdrop();
+        }, 240);
+      }
+      setPanelSnap(2);
+      return;
     }
     if (!drag.moved) return;
     const geometry = readOrderPanelGeometry(titleData.photos.length > 0, panelTitleHeightRef.current);
@@ -428,9 +499,10 @@ export default function QrOrderHistory({ titleData, notices = [] }: { titleData:
     setPanelSnap(targetIndex);
   };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const main = mainRef.current;
     if (!main) return;
+    const panelSection = panelSectionRef.current;
     const previousMinHeight = main.style.minHeight;
     const resize = () => {
       const previousPanelTop = panelSectionRef.current?.getBoundingClientRect().top ?? null;
@@ -442,26 +514,31 @@ export default function QrOrderHistory({ titleData, notices = [] }: { titleData:
       }
       const geometry = readOrderPanelGeometry(titleData.photos.length > 0, panelTitleHeightRef.current);
       const flowTop = geometry.baseTop + geometry.offsets[2];
-      const maxPanelScroll = Math.max(0, flowTop - 6);
+      const maxPanelScroll = Math.max(0, flowTop);
       panelSpacerRef.current?.style.setProperty("height", `${flowTop}px`);
       main.style.minHeight = `${Math.max(window.visualViewport?.height ?? window.innerHeight, (window.visualViewport?.height ?? window.innerHeight) + maxPanelScroll)}px`;
       setPanelBaseTop(flowTop);
-      const panelTop = panelSectionRef.current?.getBoundingClientRect().top ?? flowTop;
-      const titleTop = titleCard?.getBoundingClientRect().top ?? panelTop;
-      const backgroundStart = Math.max(0, titleTop - panelTop + panelTitleHeightRef.current / 2);
-      setPanelBackgroundStart(backgroundStart);
-      setPanelBackgroundMinHeight(qrPanelBackdropMinHeight(geometry.viewportHeight, backgroundStart, geometry.bottomReserved));
+      updatePanelBackdrop();
+      if (!initialPanelScrollSetRef.current) {
+        const initialScrollTop = titleData.photos.length > 0
+          ? qrTitleInitialDocumentScroll(flowTop)
+          : qrPanelDocumentScrollTop(geometry, 1);
+        window.scrollTo({ top: Math.min(maxPanelScroll, Math.max(0, initialScrollTop)), behavior: "instant" });
+        updatePanelBackdrop();
+        initialPanelScrollSetRef.current = true;
+        return;
+      }
       if (panelGeometryFrameRef.current !== null) window.cancelAnimationFrame(panelGeometryFrameRef.current);
       panelGeometryFrameRef.current = window.requestAnimationFrame(() => {
         panelGeometryFrameRef.current = null;
-        const targetScrollTop = initialPanelScrollSetRef.current && previousPanelTop !== null
+        const targetScrollTop = previousPanelTop !== null
           ? flowTop - previousPanelTop
-          : qrPanelDocumentScrollTop(geometry, 1);
+          : qrPanelDocumentScrollTop(geometry, titleData.photos.length > 0 ? 2 : 1);
         window.scrollTo(0, Math.min(maxPanelScroll, Math.max(0, targetScrollTop)));
-        initialPanelScrollSetRef.current = true;
       });
     };
     const updateSnapIndex = () => {
+      updatePanelBackdrop();
       const panelTop = panelSectionRef.current?.getBoundingClientRect().top;
       if (panelTop === undefined || panelTop === null) return;
       const geometry = readOrderPanelGeometry(titleData.photos.length > 0, panelTitleHeightRef.current);
@@ -472,6 +549,8 @@ export default function QrOrderHistory({ titleData, notices = [] }: { titleData:
     const titleCard = document.querySelector<HTMLElement>('[data-qr-menu-background-anchor="title"]');
     const observer = titleCard && typeof ResizeObserver !== "undefined" ? new ResizeObserver(resize) : null;
     if (titleCard && observer) observer.observe(titleCard);
+    const hero = document.querySelector<HTMLElement>("[data-qr-fixed-hero]");
+    if (hero && observer) observer.observe(hero);
     const visualViewport = window.visualViewport;
     visualViewport?.addEventListener("resize", resize);
     window.addEventListener("resize", resize);
@@ -484,9 +563,69 @@ export default function QrOrderHistory({ titleData, notices = [] }: { titleData:
       window.removeEventListener("scroll", updateSnapIndex);
       if (panelGeometryFrameRef.current !== null) window.cancelAnimationFrame(panelGeometryFrameRef.current);
       panelGeometryFrameRef.current = null;
+      if (panelElasticResetTimerRef.current !== null) window.clearTimeout(panelElasticResetTimerRef.current);
+      panelElasticResetTimerRef.current = null;
+      panelSection?.style.removeProperty("transform");
+      panelSection?.style.removeProperty("transition");
       main.style.minHeight = previousMinHeight;
     };
-  }, [titleData.photos.length]);
+  }, [titleData.photos.length, updatePanelBackdrop]);
+
+  useEffect(() => {
+    if (!titleData.photos.length) return;
+    const section = panelSectionRef.current;
+    if (!section) return;
+    const originalTransform = section.style.transform;
+    const originalTransition = section.style.transition;
+    let startY: number | null = null;
+    let active = false;
+    const finish = () => {
+      startY = null;
+      if (!active) return;
+      active = false;
+      section.style.transition = "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)";
+      section.style.transform = "translateY(0px)";
+      if (panelElasticResetTimerRef.current !== null) window.clearTimeout(panelElasticResetTimerRef.current);
+      panelElasticResetTimerRef.current = window.setTimeout(() => {
+        section.style.transform = originalTransform;
+        section.style.transition = originalTransition;
+        panelElasticResetTimerRef.current = null;
+        updatePanelBackdrop();
+      }, 240);
+    };
+    const onStart = (event: TouchEvent) => {
+      const target = event.target;
+      if (window.scrollY > 1 || !(target instanceof Element) || target.closest("button, a, input, select, textarea, [role=button], [contenteditable=true]")) {
+        startY = null;
+        return;
+      }
+      startY = event.touches[0]?.clientY ?? null;
+    };
+    const onMove = (event: TouchEvent) => {
+      const y = event.touches[0]?.clientY;
+      if (startY === null || y === undefined || window.scrollY > 1 || y <= startY) return;
+      if (y - startY < 4 && !active) return;
+      active = true;
+      event.preventDefault();
+      if (panelElasticResetTimerRef.current !== null) window.clearTimeout(panelElasticResetTimerRef.current);
+      section.style.transition = "none";
+      section.style.transform = `translateY(${qrTitleElasticOffset(y - startY)}px)`;
+    };
+    section.addEventListener("touchstart", onStart, { passive: true });
+    section.addEventListener("touchmove", onMove, { passive: false });
+    section.addEventListener("touchend", finish, { passive: true });
+    section.addEventListener("touchcancel", finish, { passive: true });
+    return () => {
+      section.removeEventListener("touchstart", onStart);
+      section.removeEventListener("touchmove", onMove);
+      section.removeEventListener("touchend", finish);
+      section.removeEventListener("touchcancel", finish);
+      if (panelElasticResetTimerRef.current !== null) window.clearTimeout(panelElasticResetTimerRef.current);
+      panelElasticResetTimerRef.current = null;
+      section.style.transform = originalTransform;
+      section.style.transition = originalTransition;
+    };
+  }, [titleData.photos.length, updatePanelBackdrop]);
 
   useEffect(() => () => {
     if (pointerFallbackRef.current) {
@@ -691,14 +830,16 @@ export default function QrOrderHistory({ titleData, notices = [] }: { titleData:
   return <main className="isolate min-h-svh w-full overflow-x-clip bg-white text-slate-900" ref={mainRef} style={{ paddingBottom: showSummaryPanel ? `calc(${QR_BOTTOM_NAV_HEIGHT} + 80px)` : QR_BOTTOM_NAV_HEIGHT }}>
     {titleData.photos.length > 0 && <QrTitleCarousel fixedHero locale={locale} onTap={() => setPanelSnap(nextQrOrderPanelSnap(panelSnapIndexRef.current, "show-image"))} photos={titleData.photos} />}
     <div aria-hidden="true" ref={panelSpacerRef} style={{ height: panelBaseTop === null ? titleData.photos.length ? "75vw" : "62dvh" : `${panelBaseTop}px` }} />
-    <section aria-label={qrText(locale, "orderHistory")} className="relative z-20 mx-auto w-full max-w-2xl" ref={panelSectionRef} data-qr-content-start
-      onLostPointerCapture={event => finishPanelDrag(event.nativeEvent, true)} onPointerCancel={event => finishPanelDrag(event.nativeEvent, true)}
-      onPointerDown={startPanelDrag} onPointerMove={movePanelDrag} onPointerUp={event => finishPanelDrag(event.nativeEvent)}
-      style={{ touchAction: "pan-y pinch-zoom" }}>
+    <section aria-label={qrText(locale, "orderHistory")} className="relative z-20 w-full" ref={panelSectionRef} data-qr-content-start>
         <div className="relative">
-          <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 z-0 bg-white" style={{ top: `${panelBackgroundStart}px`, minHeight: `${panelBackgroundMinHeight}px` }} />
-          <div className="relative z-10">
-            <QrStoreTitle fixedHero locale={locale} orderHistoryHeader notices={notices} onShareTableQr={payload?.canViewOrders && accessState === null ? openShare : undefined} screenSettings={titleData.screenSettings} settings={titleData} />
+          <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 z-0 bg-white" ref={panelBackdropRef} />
+          <div className="relative z-10 w-full">
+            <div className="mx-auto w-full max-w-2xl" onLostPointerCapture={event => finishPanelDrag(event.nativeEvent, true)} onPointerCancel={event => finishPanelDrag(event.nativeEvent, true)}
+              onPointerDown={startPanelDrag} onPointerMove={movePanelDrag} onPointerUp={event => finishPanelDrag(event.nativeEvent)}
+              style={{ touchAction: "pan-y pinch-zoom" }}>
+            <QrStoreTitle fixedHero historyTableNo={payload?.tableNo} locale={locale} orderHistoryHeader showOrderHistoryAiAssistant={showAiAssistant}
+              historyTopContent={<QrHomeContent items={homeContent.locale === locale ? homeContent.top : []} position="top" />}
+              onShareTableQr={payload?.canViewOrders && accessState === null ? openShare : undefined} screenSettings={titleData.screenSettings} settings={titleData} />
             <div className="mx-auto mt-4 max-w-lg px-4 pb-4">
       {accessState === "AUTH_EXPIRED" && <p className="mt-3 rounded-xl bg-red-50 p-3 text-sm text-red-700" role="alert">{qrText(locale, "authExpired")}</p>}
       {accessState === "AUTH_REQUIRED" && <p className="mt-3 rounded-xl bg-slate-100 p-3 text-sm text-slate-700" role="status">{qrText(locale, "scanTable")}</p>}
@@ -716,8 +857,8 @@ export default function QrOrderHistory({ titleData, notices = [] }: { titleData:
           const mapped = mapQrPromotionDiscounts(requestItems.map(item => ({ menuId: Number(item.menuId), unitPrice: Number(item.unitPrice) })), discounts);
           const estimatedTotal = Math.max(0, Number(request.totalAmount) - discounts.reduce((sum, discount) => sum + discount.amount, 0));
           const peopleLabel = locale === "ko" ? qrRequestPeopleLabel(request) : qrPeopleText(locale, request.visitorAdultCount, request.visitorChildCount);
-          return <article className="border-b border-slate-200 py-2" key={request.qrOrderId}>
-          <div className="-mx-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 rounded-[10px] bg-[#F1F5F9] px-2.5 py-1.5">
+          return <div key={request.qrOrderId}><article className="py-2">
+          <div className="-mx-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 rounded-[10px] bg-[#DFE8F2] px-2.5 py-1.5">
             <h2 className="shrink-0 whitespace-nowrap text-sm font-bold">{qrText(locale, "orderRequest")} (<time className="font-normal text-slate-500" dateTime={request.orderedAt}>{orderTime(request.orderedAt)}</time>)</h2>
             <span className={`min-w-[3.5rem] flex-1 text-center text-xs font-semibold ${request.status === "PENDING" ? "text-amber-700" : "text-red-600"}`}>
               {qrText(locale, request.status === "PENDING" ? "pending" : request.status === "REJECTED" ? "rejected" : "requestCancelled")}
@@ -727,15 +868,15 @@ export default function QrOrderHistory({ titleData, notices = [] }: { titleData:
           {request.note && request.status === "REJECTED" && <p className="mt-1 text-xs text-red-600">{request.note}</p>}
           <ul className="mt-1 divide-y divide-slate-100">{requestItems.map((item, index) =>
             <li className="grid grid-cols-[minmax(0,1fr)_3rem_5.5rem] items-center gap-x-2 py-1 text-sm" key={item.qrOrderItemId}>
-              <span className="min-w-0 break-words">{displayOrderName(item.menuId, item.itemName)}{item.options.length > 0 && <small className="block break-words text-slate-500">{item.options.map(option => option.optionName).join(" · ")}</small>}{mapped.byLine.get(index)?.map(discount => <small className="block text-red-700" key={discount.promotionId}>{discount.name}</small>)}</span>
+              <span className="min-w-0 break-words">{displayOrderName(item.menuId, item.itemName)}{mapped.byLine.get(index)?.map(discount => <small className="block text-red-700" key={discount.promotionId}>{discount.name}</small>)}</span>
               <span className="whitespace-nowrap text-center font-semibold tabular-nums">× {item.qty}</span>
               <span className="whitespace-nowrap text-right tabular-nums">{won(item.totalAmount)}{mapped.byLine.get(index)?.map(discount => <small className="block text-red-700" key={discount.promotionId}>− {won(discount.amount)}</small>)}</span>
             </li>)}</ul>
           {mapped.unassigned.map(discount => <p className="flex justify-between text-xs text-red-700" key={discount.promotionId}><span>{discount.name}</span><span>− {won(discount.amount)}</span></p>)}
-        </article>; })}
+        </article><QrSectionDivider fullWidth /></div>; })}
       </section>}
       {payload?.canViewCurrentVisitOrders && accessState !== "PAYMENT_COMPLETED" && <section aria-label={qrText(locale, "orderHistory")} className="mt-3">
-        {unifiedRounds.length > 0 ? unifiedRounds.map((round, index) => {
+        {unifiedRounds.length > 0 ? unifiedRounds.map(round => {
           const acceptedPosOrder = round.source === "QR" ? round.acceptedPosOrder : null;
           const acceptedAt = acceptedPosOrder?.orderedAt ?? round.order.orderedAt;
           const orderStatus = acceptedPosOrder?.status === "CANCELLED" || acceptedPosOrder?.status === "COMPLETED"
@@ -755,7 +896,6 @@ export default function QrOrderHistory({ titleData, notices = [] }: { titleData:
               <div className="grid grid-cols-[minmax(0,1fr)_3rem_5.5rem] items-center gap-x-2">
                 <div className="flex min-w-0 flex-col">
                   <span className={`min-w-0 break-words font-medium ${item.effectiveQty <= 0 ? "text-slate-400 line-through" : ""}`}>{displayOrderName(item.menuId, item.itemName)}</span>
-                  {item.options.length > 0 && <span className="min-w-0 break-words text-xs text-slate-500">{item.options.map(option => qrOrderOptionDisplayLabel(displayOrderOption(option), option.qty, item.effectiveQty)).join(" · ")}</span>}
                   {discounts.map((discount, index) => <span className="text-xs text-red-700" key={index}>{discount.name}</span>)}
                 </div>
                 {item.effectiveQty > 0 ? <span className="whitespace-nowrap text-center font-semibold tabular-nums">× {item.effectiveQty}</span>
@@ -767,7 +907,7 @@ export default function QrOrderHistory({ titleData, notices = [] }: { titleData:
           };
           return <div key={`${round.source}-${round.source === "QR" ? round.order.qrOrderId : round.order.orderId}`}>
             <article className="py-2">
-              <div className="-mx-1 flex items-center gap-2 rounded-[10px] bg-[#F1F5F9] px-3 py-1.5">
+              <div className="-mx-1 flex items-center gap-2 rounded-[10px] bg-[#DFE8F2] px-3 py-1.5">
                 <h2 className="shrink-0 font-bold">{qrText(locale, "orderRecord")} (<time className="font-normal text-slate-500" dateTime={acceptedAt}>{orderTime(acceptedAt)}</time>)</h2>
                 {round.source === "QR" ? <>
                   <span className={`min-w-0 flex-1 break-words text-center text-xs font-semibold leading-tight ${round.order.status === "PENDING" ? "text-amber-700" : round.order.status === "ACCEPTED" ? "text-blue-700" : round.order.status === "REJECTED" ? "text-red-600" : "text-slate-500"}`}>
@@ -786,11 +926,14 @@ export default function QrOrderHistory({ titleData, notices = [] }: { titleData:
               <ul className="mt-1 divide-y divide-slate-200">{roundItems.map(renderPosItem)}</ul>
               {roundMapped.unassigned.map((discount, position) => <div className="flex justify-between text-xs text-red-700" key={position}><span>{discount.name}</span><span>− {won(discount.amount)}</span></div>)}
             </article>
-            {index === unifiedRounds.length - 1 ? <QrSummaryDivider /> : <QrReceiptDivider />}
+            <QrSectionDivider fullWidth />
           </div>;
         }) : null}
       </section>}
             </div>
+            </div>
+            <QrHomeContent items={homeContent.locale === locale ? homeContent.bottom : []} position="bottom" />
+            <QrWebtoonSection showHistoryCards={false} storeName={titleData.storeName} />
           </div>
         </div>
     </section>
@@ -820,7 +963,6 @@ export default function QrOrderHistory({ titleData, notices = [] }: { titleData:
       {aggregatePromotions.unassigned.map((discount, index) => <div className="flex justify-between border-t border-[#E1E5E3] py-2 text-xs text-red-700" key={index}><span>{discount.name}</span><span>− {won(discount.amount)}</span></div>)}
     </QrOrderSummaryPanel>}
 
-    <QrWebtoonSection storeName={titleData.storeName} />
     <QrBottomNavigation fanDisabled={!canUseOrderAction} orderDisabled={!canUseOrderAction} />
 
     {shareOpen && <div className="fixed inset-0 z-[90] flex items-end justify-center bg-slate-950/50 p-0 sm:items-center sm:p-4" onClick={() => setShareOpen(false)}>

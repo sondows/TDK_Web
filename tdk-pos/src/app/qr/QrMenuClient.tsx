@@ -18,10 +18,13 @@ import QrStoreTitle from "./QrStoreTitle";
 import QrTitleCarousel from "./QrTitleCarousel";
 import { useQrCustomerLanguage } from "./QrCustomerLanguageProvider";
 import QrDoubleDivider from "./QrDoubleDivider";
+import QrSectionDivider from "./QrSectionDivider";
 import QrAuthGuidePanel from "./QrAuthGuidePanel";
 import QrBottomNavigation from "@/app/qrorder/QrBottomNavigation";
+import QrHomeContent, { type QrHomeContentItem } from "@/app/qrorder/QrHomeContent";
+import QrWebtoonSection from "@/app/qrorder/QrWebtoonSection";
 import QrMenuAddIcon from "@/components/QrMenuAddIcon";
-import { qrTitleHeroOverlap, qrTitleInitialCardTop, qrTitleInitialScroll, type QrPublicTitleSettings } from "@/lib/qr-title-model";
+import { qrTitleBackdropLocalTop, qrTitleElasticOffset, qrTitleHeroOverlap, qrTitleInitialCardTop, qrTitleInitialDocumentScroll, qrTitleInitialScroll, type QrPublicTitleSettings } from "@/lib/qr-title-model";
 import type { QrPublicNotice } from "@/lib/qr-notice-model";
 import { DEFAULT_QR_AUTH_GUIDE, type QrAuthGuide } from "@/lib/qr-auth-guide-model";
 import { createQrAuthRequestStorage } from "@/lib/qr-auth-request-storage";
@@ -43,7 +46,7 @@ const QR_SESSION_INVALID_MESSAGE = "테이블 QR 세션을 확인할 수 없습�
 class QrSessionInvalidError extends Error {}
 const QR_STALE_CLAIM_MESSAGE = "테이블의 주문 기기 상태를 확인할 수 없습니다. 직원에게 문의해 주세요.";
 const qrAuthClockNow = () => Date.now();
-type QrAuthAttemptUi = { attemptId: string; requestId: string; state: string; requestExpiresAtMs: number; codeExpiresAtMs: number | null; serverNowMs: number; expiresAtLocalMs: number; verified: boolean };
+type QrAuthAttemptUi = { attemptId: string; requestId: string; state: string; requestExpiresAtMs: number; requestExpiresAtLocalMs: number; codeExpiresAtMs: number | null; serverNowMs: number; expiresAtLocalMs: number; verified: boolean };
 type WaitOrder = { waitOrderId: number; publicReference: string; status: string; version: number; estimatedTotal: string; items: Array<{ menuId: number; itemName: string; quantity: number; options: QrCartLine["options"] }> };
 type ApiCatalog = { translations?: QrMenuTranslations; ageGuidance?: QrCatalog["ageGuidance"]; categories: Array<{ categoryId: number; name: string; tabColor: string | null }>; menus: Array<Omit<QrMenu, "groups">>; modifierGroups: Array<{ menuId: number; modifierGroupId: number; name: string; minSelect: number; maxSelect: number; isRequired: boolean; defaultOptionId: number | null; modifierOptionId: number; optionName: string; qrDescription?: string; priceDelta: string; groupSortOrder: number; optionSortOrder: number; source: "MENU_ADDON" | "OPTION"; linkedMenuId?: number | null }> };
 type CatalogError = { kind: "http"; status: number } | { kind: "network" | "invalid" } | null;
@@ -112,12 +115,27 @@ function useQrPromotionPreview(cart: QrCartLine[], catalog: QrCatalog | null, op
 }
 
 export default function QrMenuClient({ waitingMode = false, tableOrderMode = false, initialOrderingStatus,
-  qrAuthGuide = DEFAULT_QR_AUTH_GUIDE, cartTableId = null, initialTitleData, notices = [] }: {
+  qrAuthGuide = DEFAULT_QR_AUTH_GUIDE, cartTableId = null, initialTitleData, notices = [], showMenuOrderAiAssistant = false }: {
   waitingMode?: boolean; tableOrderMode?: boolean; initialOrderingStatus?: QrOrderingStatus;
-  qrAuthGuide?: QrAuthGuide; cartTableId?: number | null; initialTitleData: QrPublicTitleSettings; notices?: QrPublicNotice[];
+  qrAuthGuide?: QrAuthGuide; cartTableId?: number | null; initialTitleData: QrPublicTitleSettings; notices?: QrPublicNotice[]; showMenuOrderAiAssistant?: boolean;
 }) {
   const router = useRouter();
   const { locale } = useQrCustomerLanguage();
+  const [orderTopContent, setOrderTopContent] = useState<{ locale: string; items: QrHomeContentItem[] }>({ locale: "", items: [] });
+  useEffect(() => {
+    if (!tableOrderMode) return;
+    const controller = new AbortController();
+    const path = `/api/qr/content?screen=order&position=top&locale=${encodeURIComponent(locale)}`;
+    fetch(path, { cache: "no-store", signal: controller.signal })
+      .then(async response => {
+        if (!response.ok) return [];
+        const payload = await readJsonResponse<{ success?: boolean; items?: QrHomeContentItem[] }>(response, path, "qr-order-top-content");
+        return payload.success && Array.isArray(payload.items) ? payload.items : [];
+      })
+      .then(items => { if (!controller.signal.aborted) setOrderTopContent({ locale, items }); })
+      .catch(() => { if (!controller.signal.aborted) setOrderTopContent({ locale, items: [] }); });
+    return () => controller.abort();
+  }, [locale, tableOrderMode]);
   const [translations, setTranslations] = useState<QrMenuTranslations>({});
   const [addonMenuIds, setAddonMenuIds] = useState<Record<number, number>>({});
   const displayMenuName = (menu: { menuId: number; name: string }) => qrTranslatedText(translations, locale, `M:${menu.menuId}:name`, menu.name);
@@ -217,6 +235,9 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
   const [qrAuthAttemptsRemaining, setQrAuthAttemptsRemaining] = useState(3);
   const [qrAuthNow, setQrAuthNow] = useState(0);
   const [qrAuthRequests] = useState(createQrAuthRequestStorage);
+  const qrAuthAttemptId = qrAuthAttempt?.attemptId;
+  const qrAuthRequestExpiresAtLocalMs = qrAuthAttempt?.requestExpiresAtLocalMs;
+  const qrAuthAttemptVerified = qrAuthAttempt?.verified;
   const [orderingStatus, setOrderingStatus] = useState(initialOrderingStatus);
   const [representativeState, setRepresentativeState] = useState("UNKNOWN");
   const [promotionSessionState, setPromotionSessionState] = useState<"checking" | "valid" | "invalid">("checking");
@@ -237,6 +258,8 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
   const catalogRefreshInFlightRef = useRef(false);
   const catalogRequestSequenceRef = useRef(0);
   const categoryTabNavRef = useRef<HTMLElement>(null);
+  const qrMainRef = useRef<HTMLElement>(null);
+  const elasticResetTimerRef = useRef<number | null>(null);
   const categoryTabRefs = useRef(new Map<number, HTMLButtonElement>());
   const menuRowRefs = useRef(new Map<number, HTMLElement>());
   const menuBottomSpacerRef = useRef<HTMLDivElement>(null);
@@ -272,10 +295,10 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
       main.style.minHeight = `${Math.max(main.offsetHeight, window.innerHeight + initialScroll)}px`;
     };
     const navigation = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
-    const initialScroll = qrTitleInitialScroll(heroHeight, overlap, cardTop);
+    const initialScroll = tableOrderMode ? qrTitleInitialDocumentScroll(heroHeight) : qrTitleInitialScroll(heroHeight, overlap, cardTop);
     reserveScrollRange(initialScroll);
     if (navigation?.type !== "back_forward") {
-      window.scrollTo(0, initialScroll);
+      window.scrollTo({ top: initialScroll, behavior: "instant" });
     }
 
     const resizeObserver = new ResizeObserver(() => {
@@ -285,11 +308,11 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
       const nextOverlap = qrTitleHeroOverlap(nextWidth);
       const nextCardTop = qrTitleInitialCardTop(nextHeight);
       const currentScroll = window.scrollY;
-      const oldInitialScroll = qrTitleInitialScroll(heroHeight, overlap, cardTop);
-      const nextInitialScroll = qrTitleInitialScroll(nextHeight, nextOverlap, nextCardTop);
+      const oldInitialScroll = tableOrderMode ? qrTitleInitialDocumentScroll(heroHeight) : qrTitleInitialScroll(heroHeight, overlap, cardTop);
+      const nextInitialScroll = tableOrderMode ? qrTitleInitialDocumentScroll(nextHeight) : qrTitleInitialScroll(nextHeight, nextOverlap, nextCardTop);
       reserveScrollRange(nextInitialScroll);
-      const oldContentTop = heroHeight - overlap;
-      const nextContentTop = nextHeight - nextOverlap;
+      const oldContentTop = tableOrderMode ? heroHeight : heroHeight - overlap;
+      const nextContentTop = tableOrderMode ? nextHeight : nextHeight - nextOverlap;
       const oldContentRange = Math.max(1, oldContentTop - oldInitialScroll);
       const nextContentRange = Math.max(1, nextContentTop - nextInitialScroll);
       const nextScroll = currentScroll <= oldInitialScroll
@@ -297,13 +320,13 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
         : currentScroll <= oldContentTop
           ? nextInitialScroll + (currentScroll - oldInitialScroll) / oldContentRange * nextContentRange
           : currentScroll + nextContentTop - oldContentTop;
-      window.scrollTo(0, nextScroll);
+      window.scrollTo({ top: nextScroll, behavior: "instant" });
       heroHeight = nextHeight;
       heroWidth = nextWidth;
       overlap = nextOverlap;
       cardTop = nextCardTop;
     });
-    const onViewportResize = () => reserveScrollRange(qrTitleInitialScroll(heroHeight, overlap, cardTop));
+    const onViewportResize = () => reserveScrollRange(tableOrderMode ? qrTitleInitialDocumentScroll(heroHeight) : qrTitleInitialScroll(heroHeight, overlap, cardTop));
     resizeObserver.observe(hero);
     window.addEventListener("resize", onViewportResize);
     window.visualViewport?.addEventListener("resize", onViewportResize);
@@ -314,7 +337,7 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
       main.style.minHeight = previousMinHeight;
       root.style.overscrollBehaviorY = previousOverscroll;
     };
-  }, [titleData.photos.length]);
+  }, [tableOrderMode, titleData.photos.length]);
 
   useLayoutEffect(() => {
     const content = document.querySelector<HTMLElement>("[data-qr-content]");
@@ -328,24 +351,118 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
       }
       const contentTop = content.getBoundingClientRect().top;
       const anchorRect = anchor.getBoundingClientRect();
-      content.style.setProperty("--qr-menu-backdrop-top", `${anchorRect.top - contentTop + anchorRect.height / 2}px`);
+      const hero = document.querySelector<HTMLElement>("[data-qr-fixed-hero]");
+      const heroBottom = hero?.getBoundingClientRect().bottom;
+      const backdropTop = tableOrderMode && heroBottom !== undefined
+        ? qrTitleBackdropLocalTop(heroBottom, anchorRect.top, anchorRect.height, contentTop)
+        : Math.max(0, anchorRect.top - contentTop + anchorRect.height / 2);
+      content.style.setProperty("--qr-menu-backdrop-top", `${backdropTop}px`);
     };
     const observer = new ResizeObserver(updateBackdropStart);
     observer.observe(titleStack);
+    const hero = document.querySelector<HTMLElement>("[data-qr-fixed-hero]");
+    if (hero) observer.observe(hero);
+    const anchor = content.querySelector<HTMLElement>("[data-qr-menu-background-anchor]");
+    const mutationObserver = anchor ? new MutationObserver(updateBackdropStart) : null;
+    if (anchor) mutationObserver?.observe(anchor, { attributes: true, attributeFilter: ["style"] });
+    let frame = 0;
+    const onScroll = () => {
+      if (frame) return;
+      frame = window.requestAnimationFrame(() => { frame = 0; updateBackdropStart(); });
+    };
     updateBackdropStart();
     window.addEventListener("resize", updateBackdropStart);
+    window.addEventListener("scroll", onScroll, { passive: true });
     return () => {
       observer.disconnect();
+      mutationObserver?.disconnect();
       window.removeEventListener("resize", updateBackdropStart);
+      window.removeEventListener("scroll", onScroll);
+      if (frame) window.cancelAnimationFrame(frame);
       content.style.removeProperty("--qr-menu-backdrop-top");
     };
-  }, [titleData.photos.length]);
+  }, [tableOrderMode, titleData.photos.length]);
+
+  useLayoutEffect(() => {
+    if (!tableOrderMode || !titleData.photos.length) return;
+    const main = qrMainRef.current;
+    const title = document.querySelector<HTMLElement>('[data-qr-menu-background-anchor="title"]');
+    if (!main || !title) return;
+    const previous = main.style.getPropertyValue("--qr-sticky-title-height");
+    const update = () => main.style.setProperty("--qr-sticky-title-height", `${title.getBoundingClientRect().height}px`);
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
+    observer?.observe(title);
+    update();
+    return () => {
+      observer?.disconnect();
+      if (previous) main.style.setProperty("--qr-sticky-title-height", previous);
+      else main.style.removeProperty("--qr-sticky-title-height");
+    };
+  }, [tableOrderMode, titleData.photos.length]);
+
+  useEffect(() => {
+    if (!tableOrderMode || !titleData.photos.length) return;
+    const content = document.querySelector<HTMLElement>("[data-qr-content]");
+    if (!content) return;
+    const previousTransition = content.style.transition;
+    const previousTransform = content.style.transform;
+    let startY: number | null = null;
+    let active = false;
+    const finish = () => {
+      startY = null;
+      if (!active) return;
+      active = false;
+      content.style.transition = "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)";
+      content.style.transform = "translateY(0px)";
+      if (elasticResetTimerRef.current !== null) window.clearTimeout(elasticResetTimerRef.current);
+      elasticResetTimerRef.current = window.setTimeout(() => {
+        content.style.transform = previousTransform;
+        content.style.transition = previousTransition;
+        elasticResetTimerRef.current = null;
+      }, 240);
+    };
+    const onStart = (event: TouchEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element) || target.closest("button, a, input, select, textarea, [role=button], [contenteditable=true], [data-qr-fixed-hero]")) {
+        startY = null;
+        return;
+      }
+      startY = event.touches[0]?.clientY ?? null;
+    };
+    const onMove = (event: TouchEvent) => {
+      const y = event.touches[0]?.clientY;
+      if (startY === null || y === undefined || window.scrollY > 1 || y <= startY) return;
+      if (y - startY < 4 && !active) return;
+      active = true;
+      event.preventDefault();
+      if (elasticResetTimerRef.current !== null) window.clearTimeout(elasticResetTimerRef.current);
+      content.style.transition = "none";
+      content.style.transform = `translateY(${qrTitleElasticOffset(y - startY)}px)`;
+    };
+    content.addEventListener("touchstart", onStart, { passive: true });
+    content.addEventListener("touchmove", onMove, { passive: false });
+    content.addEventListener("touchend", finish, { passive: true });
+    content.addEventListener("touchcancel", finish, { passive: true });
+    return () => {
+      content.removeEventListener("touchstart", onStart);
+      content.removeEventListener("touchmove", onMove);
+      content.removeEventListener("touchend", finish);
+      content.removeEventListener("touchcancel", finish);
+      if (elasticResetTimerRef.current !== null) window.clearTimeout(elasticResetTimerRef.current);
+      elasticResetTimerRef.current = null;
+      content.style.transform = previousTransform;
+      content.style.transition = previousTransition;
+    };
+  }, [tableOrderMode, titleData.photos.length]);
 
   useLayoutEffect(() => {
     const header = document.querySelector<HTMLElement>("[data-qr-header]");
     if (!header) return;
     const updateStickySurface = () => {
-      if (header.getBoundingClientRect().top <= 0.5) header.dataset.qrStuck = "true";
+      const stickyTitleHeight = tableOrderMode && titleData.photos.length > 0
+        ? Number.parseFloat(qrMainRef.current?.style.getPropertyValue("--qr-sticky-title-height") ?? "0") || 0
+        : 0;
+      if (header.getBoundingClientRect().top <= stickyTitleHeight + 0.5) header.dataset.qrStuck = "true";
       else delete header.dataset.qrStuck;
     };
     updateStickySurface();
@@ -356,7 +473,7 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
       window.removeEventListener("resize", updateStickySurface);
       delete header.dataset.qrStuck;
     };
-  }, []);
+  }, [tableOrderMode, titleData.photos.length]);
 
   const closeCartSheet = useCallback((fromHistory = false) => {
     cartSheetOpenRef.current = false;
@@ -1283,6 +1400,7 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
         stored = { requestId: crypto.randomUUID(), cartSnapshot };
         qrAuthRequests.write(qrAuthStorageKey, stored);
       }
+      const authRequestStartedAt = qrAuthClockNow();
       const response = await fetch("/api/qr/order-auth", { method: "POST", headers: { "Content-Type": "application/json" },
         credentials: "same-origin", cache: "no-store", body: JSON.stringify({ requestId: stored.requestId, cart }) });
       const result = await readJsonResponse(response, response.url, "API request") as { success?: boolean; code?: string; message?: string; attemptId?: string; state?: string; requestExpiresAtMs?: number; codeExpiresAtMs?: number | null; serverNowMs?: number; attemptsRemaining?: number };
@@ -1293,9 +1411,14 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
       }
       qrAuthRequests.write(qrAuthStorageKey, { ...stored, attemptId: result.attemptId, requestExpiresAtMs: result.requestExpiresAtMs,
         codeExpiresAtMs: result.codeExpiresAtMs ?? null, serverNowMs: result.serverNowMs, verified: result.state === "VERIFIED" });
+      const authResponseReceivedAt = qrAuthClockNow();
+      const estimatedRoundTripMs = Math.max(0, authResponseReceivedAt - authRequestStartedAt);
+      const requestExpiresAtLocalMs = authResponseReceivedAt + Math.max(0, result.requestExpiresAtMs - result.serverNowMs) - estimatedRoundTripMs / 2;
       const attempt = { attemptId: result.attemptId, requestId: stored.requestId, state: result.state ?? "PENDING",
         requestExpiresAtMs: result.requestExpiresAtMs, codeExpiresAtMs: result.codeExpiresAtMs ?? null,
-        serverNowMs: result.serverNowMs, expiresAtLocalMs: qrAuthClockNow() + Math.max(0, Math.min(result.requestExpiresAtMs, result.codeExpiresAtMs ?? result.requestExpiresAtMs) - result.serverNowMs),
+        requestExpiresAtLocalMs,
+        serverNowMs: result.serverNowMs, expiresAtLocalMs: Math.min(requestExpiresAtLocalMs,
+          authResponseReceivedAt + Math.max(0, (result.codeExpiresAtMs ?? result.requestExpiresAtMs) - result.serverNowMs) - estimatedRoundTripMs / 2),
         verified: result.state === "VERIFIED" };
       setQrAuthAttempt(attempt);
       setQrAuthAttemptsRemaining(result.attemptsRemaining ?? 3);
@@ -1436,6 +1559,47 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
     const timer = window.setInterval(() => setQrAuthNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [qrAuthDialogOpen, qrAuthAttempt?.verified]);
+
+  useEffect(() => {
+    const attemptId = qrAuthAttemptId;
+    if (!qrAuthDialogOpen || !attemptId || qrAuthAttemptVerified || qrAuthRequestExpiresAtLocalMs === undefined) return;
+    const requestCap = qrAuthRequestExpiresAtLocalMs;
+    let live = true;
+    let timer: number | undefined;
+    let controller: AbortController | null = null;
+    const refresh = async () => {
+      const startedAt = Date.now();
+      let shouldContinue = true;
+      controller = new AbortController();
+      try {
+        const response = await fetch(`/api/qr/order-auth?attemptId=${encodeURIComponent(attemptId)}`, {
+          credentials: "same-origin", cache: "no-store", signal: controller.signal,
+        });
+        const result = await readJsonResponse(response, response.url, "API request") as {
+          success?: boolean; attemptId?: string; state?: string; requestExpiresAtMs?: number;
+          codeExpiresAtMs?: number | null; serverNowMs?: number;
+        };
+        const receivedAt = Date.now();
+        if (!live || !response.ok || !result.success || result.attemptId !== attemptId ||
+          !result.requestExpiresAtMs || !result.serverNowMs) return;
+        if (result.state !== "PENDING") {
+          shouldContinue = false;
+          setQrAuthAttempt(value => value?.attemptId === attemptId ? { ...value, state: result.state ?? "EXPIRED", expiresAtLocalMs: receivedAt } : value);
+          setQrAuthRequiresRestart(true);
+          setQrAuthNow(receivedAt);
+          return;
+        }
+        const codeExpiry = result.codeExpiresAtMs ?? result.requestExpiresAtMs;
+        const candidateExpiry = receivedAt + Math.max(0, codeExpiry - result.serverNowMs) + Math.max(0, receivedAt - startedAt) / 2;
+        setQrAuthAttempt(value => value?.attemptId === attemptId ? { ...value, state: "PENDING",
+          codeExpiresAtMs: result.codeExpiresAtMs ?? null, serverNowMs: result.serverNowMs!,
+          expiresAtLocalMs: Math.min(requestCap, candidateExpiry) } : value);
+      } catch { /* Keep the last server-confirmed deadline; the local timer still expires it. */ }
+      finally { if (live && shouldContinue) timer = window.setTimeout(() => void refresh(), 1000); }
+    };
+    void refresh();
+    return () => { live = false; if (timer !== undefined) window.clearTimeout(timer); controller?.abort(); };
+  }, [qrAuthDialogOpen, qrAuthAttemptId, qrAuthRequestExpiresAtLocalMs, qrAuthAttemptVerified]);
 
   useEffect(() => {
     if (!tableOrderMode || cartTableId === null) return;
@@ -1626,15 +1790,15 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
     <p className="text-lg font-bold">{qrText(locale, "browseEnded")}</p>
   </main>;
 
-  return <main className="isolate min-h-svh bg-white text-slate-900" style={{ paddingBottom: tableOrderMode ? `calc(${cartPeekHeight}px + env(safe-area-inset-bottom))` : `${cartPeekHeight + 40}px`, ...(titleData.photos.length > 0 ? { paddingTop: "calc(75vw - clamp(32px, 8vw, 40px))" } : {}) }}>
+  return <main className="isolate min-h-svh bg-white text-slate-900" data-qr-menu-main ref={qrMainRef} style={{ paddingBottom: tableOrderMode ? `calc(${cartPeekHeight}px + env(safe-area-inset-bottom))` : `${cartPeekHeight + 40}px`, ...(titleData.photos.length > 0 ? { paddingTop: tableOrderMode ? "75vw" : "calc(75vw - clamp(32px, 8vw, 40px))" } : {}) }}>
     {tableOrderMode && quickAddFeedback && <div aria-live="polite" className="fixed inset-x-0 z-20 mx-auto w-fit max-w-[calc(100vw-2rem)] rounded-full bg-slate-900/90 px-4 py-2 text-center text-sm font-semibold text-white shadow-lg" role="status" style={{ bottom: `calc(${cartPeekHeight}px + env(safe-area-inset-bottom) + 0.5rem)` }}>{quickAddFeedback}</div>}
     {titleData.photos.length > 0 && <QrTitleCarousel exitDisabled={tableOrderMode && !cartReady} fixedHero locale={locale} onExitRequest={!waitingMode ? requestQrExit : undefined} photos={titleData.photos} />}
     <div className="relative z-10" data-qr-content>
     {titleData.photos.length > 0 && <span aria-hidden="true" className="absolute left-0 top-0 h-px w-px" data-qr-content-start />}
     <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 z-0 bg-white top-[var(--qr-menu-backdrop-top,0px)]" data-qr-menu-backdrop />
-    <QrStoreTitle fixedHero={titleData.photos.length > 0} locale={locale} menuOrderHeader notices={notices} onShareTableQr={tableOrderMode ? () => void openTableQrShare() : undefined} screenSettings={tableOrderMode ? titleData.screenSettings : undefined} settings={titleData} snapEnabled={titleData.photos.length > 0} tableOrderMode={tableOrderMode} />
+    <QrStoreTitle fixedHero={titleData.photos.length > 0} locale={locale} menuOrderHeader notices={notices} suppressLegacyNotices={tableOrderMode} menuOrderTopContent={tableOrderMode ? <QrHomeContent items={orderTopContent.locale === locale ? orderTopContent.items : []} position="top" /> : undefined} showMenuOrderAiAssistant={tableOrderMode && showMenuOrderAiAssistant} onShareTableQr={tableOrderMode ? () => void openTableQrShare() : undefined} screenSettings={tableOrderMode ? titleData.screenSettings : undefined} settings={titleData} snapEnabled={titleData.photos.length > 0 && !tableOrderMode} tableOrderMode={tableOrderMode} />
     {tableOrderMode && visibleOrderingMessage && <p className="mx-auto max-w-2xl px-4 py-2 text-center text-sm font-semibold text-red-700" role="status">{visibleOrderingMessage}</p>}
-    <header data-qr-header className="sticky top-0 z-20 border-b border-slate-200 bg-transparent px-3 py-2 data-[qr-stuck=true]:bg-white">
+    <header data-qr-header className={`sticky z-20 border-b border-slate-200 bg-transparent px-3 py-2 data-[qr-stuck=true]:bg-white ${tableOrderMode && titleData.photos.length > 0 ? "top-[var(--qr-sticky-title-height,0px)]" : "top-0"}`}>
       <nav aria-label={qrText(locale, "menuCategories")} className="mx-auto flex max-w-2xl gap-1 overflow-x-auto overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" ref={categoryTabNavRef}>
         {catalog?.categories.map(category => { const active = selectedCategoryId === category.categoryId; return <button aria-current={active ? "location" : undefined} aria-pressed={active} className={`min-h-10 shrink-0 rounded-lg px-3 text-center text-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-800 ${active ? "bg-[#777777] text-white" : "bg-transparent text-[#777777]"}`} key={category.categoryId} onClick={() => selectCategory(category.categoryId)} ref={element => {
           if (element) categoryTabRefs.current.set(category.categoryId, element); else categoryTabRefs.current.delete(category.categoryId);
@@ -1657,7 +1821,7 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
       : catalogError ? <div className="mx-auto max-w-2xl px-4 py-16 text-center"><p className="mb-1 text-slate-600" role="alert">{catalogError.kind === "http" ? `${t.error} (HTTP ${catalogError.status})` : catalogError.kind === "network" ? t.networkError : t.invalidError}</p><button className="rounded-xl bg-blue-600 px-5 py-3 font-bold text-white" onClick={() => void loadCatalog()} type="button">{t.retry}</button></div>
         : <div aria-label={t.title} className="min-h-[calc(100dvh-10rem)] py-2" data-qr-menu-page>
           {categoryMenuGroups.length === 0 ? <p className="px-2 py-8 text-center text-sm text-slate-500">{t.noMenus}</p> : categoryMenuGroups.map(({ category, menus }, categoryIndex) => <section aria-label={qrTranslatedText(translations, locale, `C:${category.categoryId}:name`, category.name)} data-qr-category={category.categoryId} key={category.categoryId}>
-            {categoryIndex > 0 && <QrDoubleDivider fullBleed />}
+            {categoryIndex > 0 && <QrSectionDivider />}
             <div className="mx-auto max-w-2xl px-3">
               <div className="divide-y divide-slate-200 rounded-2xl bg-white px-3">{menus.map(menu => {
                 const shortDescription = qrTranslatedText(translations, locale, `M:${menu.menuId}:short`, menu.shortDescription ?? "");
@@ -1763,6 +1927,7 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
           {!waitingMode && !tableOrderMode && <a className="mt-3 flex min-h-11 items-center justify-center rounded-xl bg-amber-50 text-sm font-bold text-amber-900" href="/qr/wait">{qrText(locale, "waitQrLink")}</a>}
         </div></div>
       </div>
+    {tableOrderMode && <QrWebtoonSection showHistoryCards={false} homeHref="/qrorder" storeName={titleData.storeName} />}
     {tableOrderMode && <QrBottomNavigation mode="order" inactive={!cartSheetOpen} homeDisabled={!cartReady || cartTableId === null || tableOrderBusy} sendDisabled={!cartReady || !cart.length || tableOrderBusy || cartTableId === null || !orderingStatus?.availability.allowed || orderingStatus.authUnavailable || ["OWN_PENDING", "OTHER_PENDING", "OTHER_CONFIRMED", "STALE"].includes(representativeState)} covered={visitorDialogOpen || qrAuthDialogOpen} onHome={() => {
       try { if (cartStorageKey) localStorage.setItem(cartStorageKey, JSON.stringify(cart)); }
       catch { if (cart.length) { setHistoryNoticeMessage("장바구니를 저장할 수 없어 이동하지 못했습니다. 브라우저 저장 공간을 확인해 주세요."); return; } }
