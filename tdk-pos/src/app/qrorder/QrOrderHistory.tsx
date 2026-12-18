@@ -3,13 +3,14 @@ import { readJsonResponse } from "@/lib/api-response";
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import Image from "next/image";
+import { usePathname } from "next/navigation";
 import QRCode from "qrcode";
 import QrStoreTitle from "@/app/qr/QrStoreTitle";
 import QrTitleCarousel from "@/app/qr/QrTitleCarousel";
 import { buildUnifiedQrOrderRounds } from "@/lib/qr-unified-order-rounds";
 import { getQrOrderPanelGeometry, nextQrOrderPanelSnap, qrPanelDocumentScrollTop, type QrPanelSnapIndex } from "@/lib/qr-order-panel-geometry";
 import { getQrCookingProgress, type QrCookingProgress } from "@/lib/qr-cooking-progress";
-import { qrTitleBackdropLocalTop, qrTitleElasticOffset, qrTitleInitialDocumentScroll, type QrPublicTitleSettings } from "@/lib/qr-title-model";
+import { qrTitleCenteredBackdropLocalTop, qrTitleElasticOffset, qrTitleInitialDocumentScroll, type QrPublicTitleSettings } from "@/lib/qr-title-model";
 import QrBottomNavigation, { QR_BOTTOM_NAV_HEIGHT } from "./QrBottomNavigation";
 import QrWebtoonSection from "./QrWebtoonSection";
 import QrHomeContent, { type QrHomeContentItem } from "./QrHomeContent";
@@ -361,6 +362,7 @@ export default function QrOrderHistory({ titleData, showAiAssistant = false }: {
   const [payload, setPayload] = useState<Payload | null>(null);
   const [error, setError] = useState("");
   const [accessState, setAccessState] = useState<"AUTH_EXPIRED" | "AUTH_REQUIRED" | "PAYMENT_COMPLETED" | null>(null);
+  const requiresRescan = accessState === "AUTH_EXPIRED" || accessState === "AUTH_REQUIRED";
   const [serverOffset, setServerOffset] = useState(0);
   const [now, setNow] = useState(0);
   const [invite, setInvite] = useState<Invite | null>(null);
@@ -369,7 +371,7 @@ export default function QrOrderHistory({ titleData, showAiAssistant = false }: {
   const [shareError, setShareError] = useState<"" | "genericError" | "linkCopyFailed">("");
   const [shareMessage, setShareMessage] = useState<"" | "linkCopied" | "linkShared">("");
   const [panelBaseTop, setPanelBaseTop] = useState<number | null>(null);
-  const panelSnapIndexRef = useRef<PanelSnapIndex>(titleData.photos.length > 0 ? 2 : 1);
+  const panelSnapIndexRef = useRef<PanelSnapIndex>(1);
   const panelTitleHeightRef = useRef(68);
   const panelDragRef = useRef<PanelDrag | null>(null);
   const mainRef = useRef<HTMLElement | null>(null);
@@ -378,7 +380,9 @@ export default function QrOrderHistory({ titleData, showAiAssistant = false }: {
   const panelGeometryFrameRef = useRef<number | null>(null);
   const panelElasticResetTimerRef = useRef<number | null>(null);
   const panelBackdropRef = useRef<HTMLDivElement>(null);
-  const initialPanelScrollSetRef = useRef(false);
+  const activateHistoryRef = useRef<(() => void) | null>(null);
+  const onWebtoonHome = useCallback(() => activateHistoryRef.current?.(), []);
+  const pathname = usePathname();
   const pointerFallbackRef = useRef<((event: PointerEvent) => void) | null>(null);
   const inviteRequestRef = useRef(false);
   const openInviteParamHandledRef = useRef(false);
@@ -399,12 +403,10 @@ export default function QrOrderHistory({ titleData, showAiAssistant = false }: {
     const titleRect = title.getBoundingClientRect();
     const sectionTop = section.getBoundingClientRect().top;
     const heroBottom = hero?.getBoundingClientRect().bottom;
-    const screenTop = heroBottom === undefined
-      ? titleRect.top + titleRect.height / 2
-      : Math.min(heroBottom, titleRect.top + titleRect.height / 2);
+    const screenTop = titleRect.top + titleRect.height / 2;
     const localTop = heroBottom === undefined
       ? Math.max(0, screenTop - sectionTop)
-      : qrTitleBackdropLocalTop(heroBottom, titleRect.top, titleRect.height, sectionTop);
+      : qrTitleCenteredBackdropLocalTop(titleRect.top, titleRect.height, sectionTop);
     const viewportHeight = window.visualViewport?.height ?? window.innerHeight;
     const bottomReserved = readOrderPanelGeometry(titleData.photos.length > 0, panelTitleHeightRef.current).bottomReserved;
     backdrop.style.top = `${localTop}px`;
@@ -501,12 +503,39 @@ export default function QrOrderHistory({ titleData, showAiAssistant = false }: {
 
   useLayoutEffect(() => {
     const main = mainRef.current;
-    if (!main) return;
+    if (!main || pathname !== "/qrorder") return;
     const panelSection = panelSectionRef.current;
-    const previousMinHeight = main.style.minHeight;
+    let previousFlowTop: number | null = null;
+    let previousInitialScroll: number | null = null;
+    let initialScrollTop: number | null = null;
+    let activationQueued = false;
+    let activationFrame = 0;
+    let disposed = false;
+    let wasHidden = document.visibilityState === "hidden";
+    const activate = () => {
+      if (activationQueued || activationFrame) return;
+      if (panelGeometryFrameRef.current !== null) {
+        window.cancelAnimationFrame(panelGeometryFrameRef.current);
+        panelGeometryFrameRef.current = null;
+      }
+      activationQueued = true;
+      // Queue after the current commit or webtoon close handlers, before painting the new position.
+      queueMicrotask(() => {
+        activationQueued = false;
+        if (disposed) return;
+        activationFrame = window.requestAnimationFrame(() => {
+          activationFrame = 0;
+          if (!main.isConnected || document.visibilityState === "hidden" || initialScrollTop === null) return;
+          window.scrollTo({ top: initialScrollTop, behavior: "instant" });
+          panelSnapIndexRef.current = 1;
+          updatePanelBackdrop();
+        });
+      });
+    };
     const resize = () => {
       const previousPanelTop = panelSectionRef.current?.getBoundingClientRect().top ?? null;
-      const titleCard = document.querySelector<HTMLElement>('[data-qr-menu-background-anchor="title"]');
+      const scrollBeforeResize = window.scrollY;
+      const titleCard = main.querySelector<HTMLElement>('[data-qr-menu-background-anchor="title"]');
       if (titleCard) {
         const cardRect = titleCard.getBoundingClientRect();
         const measuredHeight = cardRect.height;
@@ -519,22 +548,25 @@ export default function QrOrderHistory({ titleData, showAiAssistant = false }: {
       main.style.minHeight = `${Math.max(window.visualViewport?.height ?? window.innerHeight, (window.visualViewport?.height ?? window.innerHeight) + maxPanelScroll)}px`;
       setPanelBaseTop(flowTop);
       updatePanelBackdrop();
-      if (!initialPanelScrollSetRef.current) {
-        const initialScrollTop = titleData.photos.length > 0
-          ? qrTitleInitialDocumentScroll(flowTop)
-          : qrPanelDocumentScrollTop(geometry, 1);
-        window.scrollTo({ top: Math.min(maxPanelScroll, Math.max(0, initialScrollTop)), behavior: "instant" });
-        updatePanelBackdrop();
-        initialPanelScrollSetRef.current = true;
-        return;
-      }
+      const heroRect = main.querySelector<HTMLElement>("[data-qr-fixed-hero]")?.getBoundingClientRect();
+      const sectionRect = panelSectionRef.current?.getBoundingClientRect();
+      const centeredScrollTop = heroRect && sectionRect
+        ? qrTitleInitialDocumentScroll(window.scrollY, heroRect.top, heroRect.height, sectionRect.top, panelTitleHeightRef.current)
+        : null;
+      initialScrollTop = Math.min(maxPanelScroll, centeredScrollTop ?? qrPanelDocumentScrollTop(geometry, 1));
+      const wasAtInitial = previousInitialScroll !== null && Math.abs(scrollBeforeResize - previousInitialScroll) < 2;
+      const flowChanged = previousFlowTop !== null && Math.abs(previousFlowTop - flowTop) >= 1;
+      previousFlowTop = flowTop;
+      previousInitialScroll = centeredScrollTop;
+      if (!flowChanged || activationQueued || activationFrame) return;
       if (panelGeometryFrameRef.current !== null) window.cancelAnimationFrame(panelGeometryFrameRef.current);
       panelGeometryFrameRef.current = window.requestAnimationFrame(() => {
         panelGeometryFrameRef.current = null;
-        const targetScrollTop = previousPanelTop !== null
+        if (Math.abs(window.scrollY - scrollBeforeResize) > 1) return;
+        const targetScrollTop = wasAtInitial && centeredScrollTop !== null ? centeredScrollTop : previousPanelTop !== null
           ? flowTop - previousPanelTop
           : qrPanelDocumentScrollTop(geometry, titleData.photos.length > 0 ? 2 : 1);
-        window.scrollTo(0, Math.min(maxPanelScroll, Math.max(0, targetScrollTop)));
+        window.scrollTo(0, Math.max(0, targetScrollTop));
       });
     };
     const updateSnapIndex = () => {
@@ -546,17 +578,34 @@ export default function QrOrderHistory({ titleData, showAiAssistant = false }: {
       panelSnapIndexRef.current = stops.reduce<PanelSnapIndex>((closest, stop, index) =>
         Math.abs(stop - panelTop) < Math.abs(stops[closest] - panelTop) ? index as PanelSnapIndex : closest, 1);
     };
-    const titleCard = document.querySelector<HTMLElement>('[data-qr-menu-background-anchor="title"]');
+    const titleCard = main.querySelector<HTMLElement>('[data-qr-menu-background-anchor="title"]');
     const observer = titleCard && typeof ResizeObserver !== "undefined" ? new ResizeObserver(resize) : null;
     if (titleCard && observer) observer.observe(titleCard);
-    const hero = document.querySelector<HTMLElement>("[data-qr-fixed-hero]");
+    const hero = main.querySelector<HTMLElement>("[data-qr-fixed-hero]");
     if (hero && observer) observer.observe(hero);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") wasHidden = true;
+      else if (wasHidden) {
+        wasHidden = false;
+        activate();
+      }
+    };
+    const onPageShow = (event: PageTransitionEvent) => { if (event.persisted) activate(); };
     const visualViewport = window.visualViewport;
     visualViewport?.addEventListener("resize", resize);
     window.addEventListener("resize", resize);
     window.addEventListener("scroll", updateSnapIndex, { passive: true });
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("pageshow", onPageShow);
+    activateHistoryRef.current = activate;
     resize();
+    activate();
     return () => {
+      disposed = true;
+      if (activationFrame) window.cancelAnimationFrame(activationFrame);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("pageshow", onPageShow);
+      activateHistoryRef.current = null;
       observer?.disconnect();
       visualViewport?.removeEventListener("resize", resize);
       window.removeEventListener("resize", resize);
@@ -567,9 +616,12 @@ export default function QrOrderHistory({ titleData, showAiAssistant = false }: {
       panelElasticResetTimerRef.current = null;
       panelSection?.style.removeProperty("transform");
       panelSection?.style.removeProperty("transition");
-      main.style.minHeight = previousMinHeight;
     };
-  }, [titleData.photos.length, updatePanelBackdrop]);
+  }, [pathname, titleData.photos.length, updatePanelBackdrop]);
+
+  useLayoutEffect(() => {
+    if (requiresRescan) activateHistoryRef.current?.();
+  }, [requiresRescan]);
 
   useEffect(() => {
     if (!titleData.photos.length) return;
@@ -832,7 +884,7 @@ export default function QrOrderHistory({ titleData, showAiAssistant = false }: {
     <div aria-hidden="true" ref={panelSpacerRef} style={{ height: panelBaseTop === null ? titleData.photos.length ? "75vw" : "62dvh" : `${panelBaseTop}px` }} />
     <section aria-label={qrText(locale, "orderHistory")} className="relative z-20 w-full" ref={panelSectionRef} data-qr-content-start>
         <div className="relative">
-          <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 z-0 bg-white" ref={panelBackdropRef} />
+          <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 z-0 bg-white" data-qr-history-backdrop ref={panelBackdropRef} />
           <div className="relative z-10 w-full">
             <div className="mx-auto w-full max-w-2xl" onLostPointerCapture={event => finishPanelDrag(event.nativeEvent, true)} onPointerCancel={event => finishPanelDrag(event.nativeEvent, true)}
               onPointerDown={startPanelDrag} onPointerMove={movePanelDrag} onPointerUp={event => finishPanelDrag(event.nativeEvent)}
@@ -933,7 +985,7 @@ export default function QrOrderHistory({ titleData, showAiAssistant = false }: {
             </div>
             </div>
             <QrHomeContent items={homeContent.locale === locale ? homeContent.bottom : []} position="bottom" />
-            <QrWebtoonSection showHistoryCards={false} storeName={titleData.storeName} />
+            <QrWebtoonSection showHistoryCards={false} storeName={titleData.storeName} onReturnHome={onWebtoonHome} />
           </div>
         </div>
     </section>

@@ -17,3 +17,13 @@ test("order snapshots only use translations when the current item still matches"
   assert.equal(qrTranslatedSnapshot(translations, "en", "M:1:name", "옛 찌개", "찌개"), "옛 찌개");
   assert.equal(qrTranslatedSnapshot(translations, "en", "M:1:name", "옛 찌개", undefined), "옛 찌개");
 });
+
+test("category name translations use their own ID and fall back independently across languages", () => {
+  const catalog = { ...translations, "C:1:name": { en: "Kimchi stews\nHouse favourites", "zh-CN": "泡菜汤" }, "C:2:name": { en: "Side dishes" } };
+  assert.equal(qrTranslatedText(catalog, "en", "C:1:name", "찌개류"), "Kimchi stews\nHouse favourites");
+  assert.equal(qrTranslatedText(catalog, "en", "C:2:name", "곁들임"), "Side dishes");
+  assert.equal(qrTranslatedText(catalog, "zh-CN", "C:1:name", "찌개류"), "泡菜汤");
+  for (const locale of ["ko", "ja", "zh-TW"]) {
+    assert.equal(qrTranslatedText(catalog, locale, "C:1:name", "찌개류"), "찌개류");
+  }
+});

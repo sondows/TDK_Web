@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { readJsonResponse } from "@/lib/api-response";
 import { isQrLabelPrintSettings, parseQrLabelSizeInput, parseQrLabelSizeMm, rememberQrLabelSize, restoreQrLabelSize, QR_LABEL_DEFAULT_SIZE_MM,
   QR_LABEL_MAX_SIZE_MM, QR_LABEL_MIN_SIZE_MM, QR_LABEL_SIZE_STORAGE_KEY, type QrLabelFormat, type QrLabelPrintSettings } from "@/lib/qr-label-print-model";
@@ -57,7 +57,7 @@ export default function QrCodeLabelPrintModal({ selectedCodes, onClose }: Props)
   const [error, setError] = useState("");
   const orderedItems = useMemo(() => sortQrLabelPrintItems(items), [items]);
   const printDataById = useRef(new Map<number, string>());
-  useEffect(() => { printDataById.current = new Map(orderedItems.map(item => [item.qrCodeId, item.qrDataUrl])); }, [orderedItems]);
+  useLayoutEffect(() => { printDataById.current = new Map(orderedItems.map(item => [item.qrCodeId, item.qrDataUrl])); }, [orderedItems]);
   const format: QrLabelFormat = "QR_ONLY";
   const parsedQrSizeInput = parseQrLabelSizeInput(qrSizeInput);
   const qrSizeInputValid = parsedQrSizeInput !== null;
@@ -121,6 +121,12 @@ export default function QrCodeLabelPrintModal({ selectedCodes, onClose }: Props)
     return () => { window.clearTimeout(timer); window.removeEventListener("afterprint", afterPrint); };
   }, [printRequested, allImagesReady, settings]);
 
+  useEffect(() => {
+    if (loading || !orderedItems.length || allImagesReady || error) return;
+    const timer = window.setTimeout(() => setError("QR 이미지를 준비하지 못했습니다. 창을 닫고 다시 시도해 주세요."), 15000);
+    return () => window.clearTimeout(timer);
+  }, [loading, orderedItems, allImagesReady, error]);
+
   const markImageLoaded = (qrCodeId: number, qrDataUrl: string) => setLoadedPrintIds(current => {
     if (printDataById.current.get(qrCodeId) !== qrDataUrl) return current;
     if (current.has(qrCodeId)) return current;
@@ -128,6 +134,13 @@ export default function QrCodeLabelPrintModal({ selectedCodes, onClose }: Props)
     next.add(qrCodeId);
     return next;
   });
+
+  const markImageFailed = (qrCodeId: number, qrDataUrl: string) => {
+    if (printDataById.current.get(qrCodeId) !== qrDataUrl) return;
+    setLoadedPrintIds(current => { const next = new Set(current); next.delete(qrCodeId); return next; });
+    setPrintRequested(false);
+    setError("QR 이미지를 준비하지 못했습니다. 창을 닫고 다시 시도해 주세요.");
+  };
 
   const handlePrint = async () => {
     setLoading(true);
@@ -165,7 +178,7 @@ export default function QrCodeLabelPrintModal({ selectedCodes, onClose }: Props)
 
   return <>
     <QrLabelPrintDocument format={format} items={orderedItems} qrSizeMm={qrSizeMm} xOffsetMm={0}
-      yOffsetMm={0} onImageLoad={markImageLoaded} />
+      yOffsetMm={0} onImageLoad={markImageLoaded} onImageError={markImageFailed} />
     <div className="qr-no-print fixed inset-0 z-[110] flex items-end justify-center bg-slate-950/45 p-0 sm:items-center sm:p-4"
       onMouseDown={event => { if (event.target === event.currentTarget && !loading && !printRequested) onClose(); }}>
       <section aria-label="라벨 프린터 인쇄" aria-modal="true" className="max-h-[92dvh] w-full overflow-y-auto rounded-t-2xl bg-white p-5 shadow-2xl sm:max-w-xl sm:rounded-2xl" role="dialog">

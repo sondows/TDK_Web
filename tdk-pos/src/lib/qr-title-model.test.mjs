@@ -6,7 +6,7 @@ import {
   qrTitleHeroOverlap, qrTitleInitialCardTop, qrTitleInitialScroll, serializeQrTitlePhoto,
   defaultQrTitleScreenSettings, normalizeQrTitleScreenSettings, qrTitleScreenSettingKey,
   qrTitleBackdropLocalTop, qrTitleElasticOffset,
-  qrTitleInitialDocumentScroll,
+  qrTitleInitialDocumentScroll, qrTitleCenteredBackdropLocalTop,
 } from "./qr-title-model.ts";
 
 const photoId = "19d237a0-7bfc-4f87-9674-11fd42520f12";
@@ -97,8 +97,9 @@ test("elastic title pull is bounded, monotonic, and returns no offset for upward
   assert.ok(qrTitleElasticOffset(10000) <= 72);
 });
 
-test("initial QR title position leaves one-third of the hero height above the title", () => {
-  assert.equal(qrTitleInitialDocumentScroll(300), 200);
-  assert.equal(300 - qrTitleInitialDocumentScroll(300), 100);
-  assert.equal(qrTitleInitialDocumentScroll(0), 0);
+test("initial QR title and backdrop use measured centers in the same coordinate space", () => {
+  assert.equal(qrTitleInitialDocumentScroll(0, 0, 300, 300, 80), 190);
+  assert.equal(qrTitleInitialDocumentScroll(30, 10, 300, 280, 100), 200);
+  assert.equal(qrTitleCenteredBackdropLocalTop(75, 80, 75), 40);
+  assert.equal(qrTitleCenteredBackdropLocalTop(-20, 80, -100), 120);
 });

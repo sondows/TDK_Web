@@ -7,7 +7,7 @@ import { withPromotionChrome } from "./promotion-admin-browser.mjs";
 
 dotenv.config({ path: ".env.local", quiet: true });
 assert.equal(process.env.DB_NAME, "TDK_POS_TEST");
-const base = new URL(process.argv.includes("--isolated") ? "http://127.0.0.1:3017" : "http://127.0.0.1:3000");
+const base = new URL(process.argv.includes("--isolated") ? "http://127.0.0.1:3017" : "http://localhost:3000");
 const db = await mysql.createConnection({ host: process.env.DB_HOST, port: Number(process.env.DB_PORT ?? 3306), user: process.env.DB_USER, password: process.env.DB_PASSWORD, database: "TDK_POS_TEST", connectTimeout: 5000 });
 const tag = `QNF2_${randomBytes(6).toString("hex")}`;
 const loginId = `qnf${randomBytes(6).toString("hex")}`;
@@ -95,6 +95,29 @@ try {
   const scan = await fetch(new URL(`/tdkqrs/${identifier}`, base), { redirect: "manual", signal: AbortSignal.timeout(30000) });
   assert.equal(scan.status, 302, "TEST QR scan redirect");
   const qrCookie = scan.headers.get("set-cookie")?.split(";")[0]; assert.ok(/^tdkon_qr_session=/.test(qrCookie ?? ""), "TEST QR session missing");
+  const diagnoseHome = process.argv.includes("--diagnose-home");
+  const topTitle = "20여년 김치찌개 하나로 지켜온 맛의 비결";
+  const bottomTitle = "라면사리 맛있게 먹으려면~";
+  let namedWebtoon;
+  if (diagnoseHome) {
+    const [adminTop, adminBottom, adminSettings, customerTop, customerBottom] = await Promise.all([
+      call("/api/admin/qr-content?screen=order_history&position=top", { cookie }),
+      call("/api/admin/qr-content?screen=order_history&position=bottom", { cookie }),
+      call("/api/admin/qr-title/screens/order_history", { cookie }),
+      call("/api/qr/content?screen=order_history&position=top&locale=ko", { cookie: qrCookie }),
+      call("/api/qr/content?screen=order_history&position=bottom&locale=ko", { cookie: qrCookie }),
+    ]);
+    for (const response of [adminTop, adminBottom, adminSettings, customerTop, customerBottom]) expect(response, 200, "named QR home diagnosis");
+    const namedNotice = adminTop.data.items.find(value => value.type === "notice" && value.notice?.title === topTitle);
+    namedWebtoon = customerBottom.data.items.find(value => value.title === bottomTitle);
+    assert.equal(namedNotice?.isActive, false);
+    assert.ok(!customerTop.data.items.some(value => value.id === namedNotice.id));
+    assert.equal(namedWebtoon?.type, "webtoon");
+    assert.equal(adminBottom.data.items.find(value => value.id === namedWebtoon.id)?.isActive, true);
+    assert.equal(adminSettings.data.aiDisplay, true);
+    assert.equal((await fetch(new URL(namedWebtoon.thumbnailUrl, base))).status, 200, "named webtoon thumbnail");
+    console.log("PASS named home saved settings and authenticated HTTP: top OFF, bottom webtoon ON, AI preference ON");
+  }
   for (const area of areas) for (const locale of ["ko", "en", "ja", "zh-CN", "zh-TW"]) {
     const customer = await call(`/api/qr/content?screen=${area.screen}&position=${area.position}&locale=${locale}`, { cookie: qrCookie }); expect(customer, 200, `customer content ${locale}`);
     const notice = customer.data.items.find(value => value.id === area.id); assert.ok(notice);
@@ -118,7 +141,7 @@ try {
   for (const locale of ["en", "ja", "zh-CN", "zh-TW"]) manualTranslations[locale][first.id].source = changed.text;
   expect(await call(`/api/admin/qr-notices/${noticeId}`, { method: "PATCH", cookie, body: { revision: current.data.revision, manualTranslations } }), 200, "refresh translations");
 
-  if (process.argv.includes("--browser")) await withPromotionChrome({ base, cookie: `${cookie}; ${qrCookie}`, viewport: { width: 390, height: 844, deviceScaleFactor: 1, mobile: true } }, async ({ navigate, wait, evaluate, click, button }) => {
+  if (process.argv.includes("--browser")) await withPromotionChrome({ base, cookie: `${cookie}; ${qrCookie}`, viewport: { width: 390, height: 844, deviceScaleFactor: 1, mobile: true } }, async ({ navigate, wait, evaluate, click, button, send }) => {
     await navigate("/tdkadm/qr/notices");
     await wait(`document.body.innerText.includes(${JSON.stringify(tag)})`, "authenticated notice list");
     try {
@@ -170,6 +193,12 @@ try {
     assert.equal(await evaluate(`!![...document.querySelectorAll('[aria-label="하단 안내문 미리보기"]')].find(e=>e.textContent.includes(${JSON.stringify(changed.text)}) && e.querySelector('button[aria-label=${JSON.stringify(tag)}]'))`), true);
     const previewStyle = await evaluate(`(() => { const p=[...document.querySelector('[aria-label="상단 안내문 미리보기"]').querySelectorAll('p')].find(e=>e.textContent === ${JSON.stringify(changed.text)}); const s=getComputedStyle(p); return {size:s.fontSize,weight:s.fontWeight,align:s.textAlign}; })()`);
     const topManager = `[...document.querySelectorAll('section')].find(s=>s.querySelector('h2')?.textContent.trim()==='상단 안내문')`;
+    const bottomManager = `[...document.querySelectorAll('section')].find(s=>s.querySelector('h2')?.textContent.trim()==='하단 안내문')`;
+    const contentSwitch = (manager, title) => `(${manager})?.querySelector('button[role="switch"][aria-label=${JSON.stringify(`${title} 표시`)}]')`;
+    if (diagnoseHome) {
+      await wait(`${contentSwitch(topManager, topTitle)}?.getAttribute('aria-checked') === 'false' && ${contentSwitch(bottomManager, bottomTitle)}?.getAttribute('aria-checked') === 'true'`, "named saved switches in ADM");
+      assert.ok(await evaluate(`!!document.querySelector('section[aria-label="AI 도우미"]')`), "AI preference is reflected in the ADM preview");
+    }
     await wait(`!!(${topManager})?.querySelector('button[role="switch"][aria-label=${JSON.stringify(`${tag} 표시`)}]')`, "notice manager labels loaded");
     await evaluate(`(${topManager}).querySelector('button[role="switch"][aria-label=${JSON.stringify(`${tag} 표시`)}]').click()`);
     await wait(`!document.querySelector('[aria-label="상단 안내문 미리보기"]')?.textContent.includes(${JSON.stringify(changed.text)})`, "preview notice OFF");
@@ -183,6 +212,7 @@ try {
     await wait(`document.querySelectorAll('section[aria-label="매장 안내"]').length >= 2`, "customer home top and bottom");
     await wait(`!!document.querySelector('[data-qr-bottom-nav] > button:nth-child(3)')`, "customer language control");
     await wait(`!!document.querySelector('img[src*="${imageId}"]') && document.querySelector('img[src*="${imageId}"]').naturalWidth > 0`, "customer notice image");
+    if (diagnoseHome) assert.equal(await evaluate(`!!document.querySelector('section[aria-label="AI 도우미"]')`), false);
     const customerStyle = await evaluate(`(() => { const p=[...document.querySelectorAll('section[aria-label="매장 안내"] p')].find(e=>e.textContent === ${JSON.stringify(changed.text)}); const s=getComputedStyle(p); return {size:s.fontSize,weight:s.fontWeight,align:s.textAlign}; })()`);
     assert.deepEqual(customerStyle, previewStyle);
     for (const [locale, label] of [["en", "English"], ["ja", "日本語"], ["zh-CN", "简体中文"], ["zh-TW", "繁體中文"], ["ko", "한국어"]]) {
@@ -194,6 +224,37 @@ try {
     await navigate("/qrorder/order");
     await wait(`document.body?.innerText.includes(${JSON.stringify(changed.text)})`, "customer order top notice");
     console.log("PASS customer mobile-emulated home and order notice, image and live five-language switching");
+
+    if (diagnoseHome) {
+      const homeHasBody = `[...document.querySelectorAll('section[aria-label="매장 안내"] p')].some(p => p.textContent === ${JSON.stringify(changed.text)})`;
+      const savedState = async (manager, expected) => {
+        const selector = contentSwitch(manager, tag);
+        await wait(`!!(${selector}) && !(${selector}).disabled`, "synthetic link switch ready");
+        await click(selector);
+        await wait(`(${selector})?.getAttribute('aria-checked') === '${expected}' && !(${selector}).disabled`, "synthetic link saved");
+      };
+      await navigate("/tdkadm/qr/title");
+      for (const manager of [topManager, bottomManager]) await savedState(manager, false);
+      await send("Page.reload");
+      await wait(`[${contentSwitch(topManager, tag)},${contentSwitch(bottomManager, tag)}].every(item=>item?.getAttribute('aria-checked')==='false')`, "both OFF settings persisted after reload");
+      await navigate("/qrorder");
+      const namedCard = `document.querySelector('button[aria-label=${JSON.stringify(bottomTitle)}]')`;
+      await wait(`(${namedCard})?.querySelector('img')?.naturalWidth > 0`, "named bottom webtoon with loaded image");
+      assert.equal(await evaluate(homeHasBody), false, "OFF top and bottom links must be absent");
+      const placement = await evaluate(`(() => {const card=${namedCard}; return {top:card.getBoundingClientRect().top, viewport:innerHeight};})()`);
+      await evaluate(`(${namedCard}).scrollIntoView({block:'center'})`);
+      await wait(`(() => {const top=(${namedCard}).getBoundingClientRect().top; return top >= 0 && top < innerHeight;})()`, "scroll to real bottom webtoon");
+      console.log("PASS real bottom webtoon rendered and reached by scroll", JSON.stringify(placement));
+      await navigate("/tdkadm/qr/title");
+      for (const manager of [topManager, bottomManager]) await savedState(manager, true);
+      await send("Page.reload");
+      await wait(`[${contentSwitch(topManager, tag)},${contentSwitch(bottomManager, tag)}].every(item=>item?.getAttribute('aria-checked')==='true')`, "both ON settings persisted after reload");
+      await navigate("/qrorder");
+      await wait(`document.querySelectorAll('section[aria-label="매장 안내"] img[src*="${imageId}"]').length === 2`, "both ON links visible in the customer QR");
+      const mixed = await evaluate(`(() => {const card=${namedCard};const area=card.closest('section[aria-label="매장 안내"]');return Boolean(area?.querySelector('img[src*="${imageId}"]'));})()`);
+      assert.ok(mixed, "real webtoon and synthetic notice share the bottom section");
+      console.log("PASS synthetic home top and bottom OFF/ON, saved ADM reload, customer refresh and mixed bottom");
+    }
   });
 
   const latest = await call("/api/admin/qr-content?screen=order_history&position=top", { cookie }); item = latest.data.items.find(value => value.id === item.id); assert.ok(item);
@@ -215,7 +276,12 @@ try {
   if (tableId) {
     await db.execute("DELETE FROM qr_sessions WHERE table_id=?", [tableId]);
     if (visitId) await db.execute("DELETE FROM table_sessions WHERE session_id=? AND table_id=?", [visitId, tableId]);
-    if (codeId) { await db.execute("DELETE FROM qr_table_links WHERE qr_code_id=? AND table_id=?", [codeId, tableId]); await db.execute("DELETE FROM qr_codes WHERE qr_code_id=? AND identifier=?", [codeId, identifier]); }
+    if (codeId) {
+      await db.execute(`DELETE a FROM audit_logs a JOIN qr_codes q ON q.qr_code_id=a.entity_id
+        WHERE a.entity_type='QR_CODE' AND q.qr_code_id=? AND q.identifier=?`, [codeId, identifier]);
+      await db.execute("DELETE FROM qr_table_links WHERE qr_code_id=? AND table_id=?", [codeId, tableId]);
+      await db.execute("DELETE FROM qr_codes WHERE qr_code_id=? AND identifier=?", [codeId, identifier]);
+    }
     await db.execute("DELETE FROM dining_tables WHERE table_id=? AND table_no=?", [tableId, tag]);
   }
   for (const id of itemIds) await db.execute("DELETE FROM qr_content_items WHERE content_item_id=? AND created_by_staff_id=?", [id, staffId]);

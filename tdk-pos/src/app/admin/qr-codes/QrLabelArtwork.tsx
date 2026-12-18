@@ -1,7 +1,7 @@
 import Image from "next/image";
 import { QR_LABEL_SHEET_MM, QR_LABEL_QR_SIZE_MM, type QrLabelFormat } from "@/lib/qr-label-print-model";
 
-export default function QrLabelArtwork({ format, qrDataUrl, tableNo, qrSizeMm, xOffsetMm = 0, yOffsetMm = 0, preview = false, onImageLoad }: {
+export default function QrLabelArtwork({ format, qrDataUrl, tableNo, qrSizeMm, xOffsetMm = 0, yOffsetMm = 0, preview = false, onImageLoad, onImageError }: {
   format: QrLabelFormat;
   qrDataUrl: string;
   tableNo?: string | null;
@@ -10,6 +10,7 @@ export default function QrLabelArtwork({ format, qrDataUrl, tableNo, qrSizeMm, x
   yOffsetMm?: number;
   preview?: boolean;
   onImageLoad?: () => void;
+  onImageError?: () => void;
 }) {
   const withTableNo = format === "TABLE_NO";
   const imageSize = qrSizeMm ?? QR_LABEL_QR_SIZE_MM[format];
@@ -18,7 +19,10 @@ export default function QrLabelArtwork({ format, qrDataUrl, tableNo, qrSizeMm, x
     <div className={`qr-label-print-content ${withTableNo ? "qr-label-print-with-table" : "qr-label-print-only"}`}
       style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center",
         gap: withTableNo ? "0.7mm" : 0, transform: `translate(${xOffsetMm}mm, ${yOffsetMm}mm)` }}>
-      {qrDataUrl && <Image alt="QR 코드" className="qr-label-print-qr" height={800} onLoad={onImageLoad} src={qrDataUrl} unoptimized
+      {qrDataUrl && <Image alt="QR 코드" className="qr-label-print-qr" height={800} onLoad={event => {
+        if (event.currentTarget.naturalWidth > 0 && event.currentTarget.naturalHeight > 0) onImageLoad?.();
+        else onImageError?.();
+      }} onError={onImageError} src={qrDataUrl} unoptimized
         style={{ display: "block", flex: "none", objectFit: "contain", width: `${imageSize}mm`, height: `${imageSize}mm` }} width={800} />}
       {withTableNo && <strong className="qr-label-print-table" style={{ margin: 0, padding: 0, color: "#000", fontFamily: "Arial, sans-serif",
         fontSize: "2.4mm", fontWeight: 700, lineHeight: "2.8mm" }}>{tableNo ? `No.${tableNo}` : ""}</strong>}

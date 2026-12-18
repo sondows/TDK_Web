@@ -1,16 +1,20 @@
 "use client";
 import { readJsonResponse } from "@/lib/api-response";
 
-import { useState } from "react";
+import { useId, useState } from "react";
 import { hasDuplicateMenuCategoryName, normalizeMenuCategoryName } from "@/lib/menu-category-policy";
-import { getMenuCategoryTabStyles, MENU_CATEGORY_TAB_PALETTE, normalizeMenuCategoryTabColor } from "@/lib/menu-category-tab-color";
+import { getMenuCategoryTabStyles, normalizeMenuCategoryTabColor } from "@/lib/menu-category-tab-color";
+import MenuCategoryColorPopover from "./MenuCategoryColorPopover";
+import MenuTranslationEditor from "./MenuTranslationEditor";
 
 type Category = { categoryId: number; name: string; sortOrder: number; isActive: number; menuCount: number; tabColor: string | null };
 
 export default function MenuCategoryManagementClient({ initialCategories }: { initialCategories: Category[] }) {
   const [categories, setCategories] = useState(initialCategories);
   const [draftNames, setDraftNames] = useState<Record<number, string>>(() => Object.fromEntries(initialCategories.map(item => [item.categoryId, item.name])));
-  const [draftColors, setDraftColors] = useState<Record<number, string | null>>(() => Object.fromEntries(initialCategories.map(item => [item.categoryId, item.tabColor ?? null])));
+  const [colorEditor, setColorEditor] = useState<{ categoryId: number; anchor: HTMLButtonElement } | null>(null);
+  const colorEditorId = useId();
+  const [translationCategory, setTranslationCategory] = useState<Category | null>(null);
   const [newName, setNewName] = useState("");
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [message, setMessage] = useState("");
@@ -22,7 +26,6 @@ export default function MenuCategoryManagementClient({ initialCategories }: { in
     if (!response.ok || !result.success || !Array.isArray(result.categories)) throw new Error(result.message ?? "분류를 새로고침하지 못했습니다.");
     setCategories(result.categories);
     setDraftNames(Object.fromEntries(result.categories.map(item => [item.categoryId, item.name])));
-    setDraftColors(Object.fromEntries(result.categories.map(item => [item.categoryId, item.tabColor ?? null])));
   };
 
   const addCategory = async () => {
@@ -36,7 +39,6 @@ export default function MenuCategoryManagementClient({ initialCategories }: { in
       if (!response.ok || !result.success || !result.category) throw new Error(result.message ?? "분류를 추가하지 못했습니다.");
       const next = [...categories, result.category].sort((a, b) => a.sortOrder - b.sortOrder || a.categoryId - b.categoryId);
       setCategories(next); setDraftNames(Object.fromEntries(next.map(item => [item.categoryId, item.name])));
-      setDraftColors(Object.fromEntries(next.map(item => [item.categoryId, item.tabColor ?? null])));
       setNewName(""); setMessage("분류를 추가했습니다.");
     } catch (reason) { setError(reason instanceof Error ? reason.message : "분류를 추가하지 못했습니다."); }
     finally { setBusyKey(null); }
@@ -60,8 +62,8 @@ export default function MenuCategoryManagementClient({ initialCategories }: { in
     finally { setBusyKey(null); }
   };
 
-  const saveTabColor = async (category: Category) => {
-    const tabColor = normalizeMenuCategoryTabColor(draftColors[category.categoryId]);
+  const saveTabColor = async (category: Category, tabColor: string | null) => {
+    if (busyKey !== null) return false;
     setBusyKey(String(category.categoryId)); setError(""); setMessage("");
     try {
       const response = await fetch(`/api/admin/menu-categories/${category.categoryId}`, {
@@ -70,9 +72,12 @@ export default function MenuCategoryManagementClient({ initialCategories }: { in
       const result = await readJsonResponse(response, response.url, "API request") as { success?: boolean; category?: Category; message?: string };
       if (!response.ok || !result.success || !result.category) throw new Error(result.message ?? "탭 색상을 저장하지 못했습니다.");
       setCategories(current => current.map(item => item.categoryId === category.categoryId ? result.category! : item));
-      setDraftColors(current => ({ ...current, [category.categoryId]: result.category!.tabColor ?? null }));
       setMessage("탭 색상을 저장했습니다. POS·HOS·QR은 다음 메뉴 정보 조회 시 반영됩니다.");
-    } catch (reason) { setError(reason instanceof Error ? reason.message : "탭 색상을 저장하지 못했습니다."); }
+      return true;
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "탭 색상을 저장하지 못했습니다.");
+      return false;
+    }
     finally { setBusyKey(null); }
   };
 
@@ -116,28 +121,39 @@ export default function MenuCategoryManagementClient({ initialCategories }: { in
     </form>
 
     {message && <p className="mt-3 text-sm font-semibold text-blue-700" role="status">{message}</p>}
-    {error && <p className="mt-3 text-sm font-semibold text-red-700" role="alert">{error}</p>}
+    {error && !colorEditor && <p className="mt-3 text-sm font-semibold text-red-700" role="alert">{error}</p>}
 
     <div className="mt-4 space-y-3">{categories.map((category, index) => {
       const busy = busyKey === String(category.categoryId);
+      const editor = colorEditor?.categoryId === category.categoryId ? colorEditor : null;
+      const savedColor = normalizeMenuCategoryTabColor(category.tabColor);
       return <article className="grid gap-3 rounded-2xl bg-white p-4 shadow-sm lg:grid-cols-[minmax(0,1fr)_auto] lg:items-center" key={category.categoryId}>
         <div className="grid min-w-0 gap-3 sm:grid-cols-[minmax(0,1fr)_auto_auto] sm:items-end">
-          <label className="min-w-0 text-sm font-bold text-slate-700">분류명
-            <input className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 px-3 font-medium outline-none focus:border-blue-500" maxLength={100} onChange={event => setDraftNames(current => ({ ...current, [category.categoryId]: event.target.value }))} value={draftNames[category.categoryId] ?? category.name} />
-          </label>
+          <div className="flex min-w-0 items-end gap-2">
+            <label className="min-w-0 flex-1 text-sm font-bold text-slate-700">분류명
+              <input className="mt-1 min-h-11 w-full rounded-xl border border-slate-300 px-3 font-medium outline-none focus:border-blue-500" maxLength={100} onChange={event => setDraftNames(current => ({ ...current, [category.categoryId]: event.target.value }))} value={draftNames[category.categoryId] ?? category.name} />
+            </label>
+            <div className="flex h-11 shrink-0 items-center gap-2">
+              <button aria-controls={editor ? colorEditorId : undefined} aria-expanded={Boolean(editor)} aria-haspopup="dialog"
+                aria-label={`${category.name} 탭 색상 선택 (${savedColor ?? "기본색"})`}
+                className="size-9 rounded-lg border border-slate-400 focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50"
+                disabled={busyKey !== null} onClick={event => {
+                  event.preventDefault();
+                  setError("");
+                  setColorEditor(editor ? null : { categoryId: category.categoryId, anchor: event.currentTarget });
+                }} popoverTarget={editor ? colorEditorId : undefined}
+                style={{ backgroundColor: getMenuCategoryTabStyles(savedColor, true).backgroundColor }} type="button" />
+              {editor && <MenuCategoryColorPopover anchor={editor.anchor} busy={busyKey !== null} error={error}
+                id={colorEditorId} name={category.name} savedColor={savedColor}
+                onClose={() => setColorEditor(current => current === editor ? null : current)}
+                onSave={color => saveTabColor(category, color)} />}
+              <button aria-haspopup="dialog" className="min-h-9 whitespace-nowrap rounded-lg border border-slate-300 px-2 text-xs font-bold text-slate-700 disabled:opacity-50"
+                disabled={busyKey !== null} onClick={() => setTranslationCategory(category)} type="button">외국어 등록</button>
+            </div>
+          </div>
           <p className="min-h-11 self-end rounded-xl bg-slate-50 px-3 py-3 text-sm text-slate-600">연결 메뉴 <strong className="text-slate-900">{category.menuCount}개</strong></p>
           <p className={`min-h-11 self-end rounded-xl px-3 py-3 text-sm font-bold ${category.isActive ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-500"}`}>{category.isActive ? "사용 중" : "미사용"}</p>
         </div>
-        <fieldset className="min-w-0 rounded-xl border border-slate-200 p-3 lg:col-span-2">
-          <legend className="px-1 text-sm font-bold text-slate-700">탭 색상</legend>
-          <div className="flex flex-wrap items-center gap-2">
-            {MENU_CATEGORY_TAB_PALETTE.map(option => <button aria-label={`${option.name} ${option.hex}`} aria-pressed={draftColors[category.categoryId] === option.hex} className={`size-9 rounded-full border-2 border-white shadow ring-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-800 ${draftColors[category.categoryId] === option.hex ? "ring-slate-800" : "ring-slate-300"}`} key={option.hex} onClick={() => setDraftColors(current => ({ ...current, [category.categoryId]: option.hex }))} style={{ backgroundColor: option.hex }} title={`${option.name} ${option.hex}`} type="button" />)}
-            <label className="flex min-h-10 items-center gap-2 rounded-lg border border-slate-300 px-2 text-xs font-semibold text-slate-600">사용자 HEX<input aria-label={`${category.name} 사용자 지정 탭 색상`} className="size-7 cursor-pointer rounded border-0 bg-transparent p-0" onChange={event => setDraftColors(current => ({ ...current, [category.categoryId]: normalizeMenuCategoryTabColor(event.target.value) }))} type="color" value={normalizeMenuCategoryTabColor(draftColors[category.categoryId]) ?? "#E2E8F0"} /></label>
-            <button className="min-h-10 rounded-lg border border-slate-300 px-3 text-xs font-semibold text-slate-700 focus-visible:outline-2 focus-visible:outline-offset-2" onClick={() => setDraftColors(current => ({ ...current, [category.categoryId]: null }))} type="button">기본색</button>
-            <div aria-label={`${category.name} 탭 색상 미리보기`} className="ml-auto min-w-24 rounded-lg border border-slate-200 px-4 py-2 text-center text-sm font-bold" style={getMenuCategoryTabStyles(draftColors[category.categoryId] ?? null, true)}>{category.name}</div>
-            <button className="min-h-10 rounded-lg bg-slate-800 px-4 text-sm font-bold text-white disabled:opacity-50" disabled={busyKey !== null || (draftColors[category.categoryId] ?? null) === (category.tabColor ?? null)} onClick={() => void saveTabColor(category)} type="button">색상 저장</button>
-          </div>
-        </fieldset>
         <div className="flex flex-wrap items-center gap-2 lg:justify-end">
           <span className="mr-auto text-xs font-semibold text-slate-400 sm:mr-1">순서 {index + 1}</span>
           <button aria-label={`${category.name} 위로 이동`} className="min-h-10 min-w-10 rounded-lg border border-slate-300 font-bold disabled:text-slate-300" disabled={index === 0 || busyKey !== null} onClick={() => void moveCategory(category, "up")} type="button">↑</button>
@@ -148,5 +164,7 @@ export default function MenuCategoryManagementClient({ initialCategories }: { in
       </article>;
     })}</div>
     {categories.length === 0 && <p className="mt-4 rounded-2xl bg-white p-8 text-center text-slate-500">등록된 분류가 없습니다.</p>}
+    {translationCategory && <MenuTranslationEditor key={translationCategory.categoryId} kind="CATEGORY"
+      id={translationCategory.categoryId} name={translationCategory.name} onClose={() => setTranslationCategory(null)} />}
   </section>;
 }

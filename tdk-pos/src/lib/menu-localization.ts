@@ -4,6 +4,7 @@ import { db } from "@/db";
 import { menus, menuCategories, modifierGroups, modifierOptions, menuLocalizationEntries, menuLocalizationSources, qrMenuDescriptions, qrMenuOriginItems, qrMenuOriginTranslations } from "@/db/schema";
 import { MENU_TRANSLATION_LOCALES, parseForeignKoreanPatch, selectMenuDescriptionSource, translationSourceHash, translationState, type MenuTranslationLocale } from "@/lib/menu-localization-model";
 import { decodeQrOriginDocument } from "@/lib/qr-menu-description-model";
+import { isMenuTranslationLengthAllowed } from "@/lib/menu-translation-text";
 
 export class MenuLocalizationConflict extends Error {}
 
@@ -167,7 +168,7 @@ export async function saveLocalizedField(input: { target: TranslationTarget; loc
   const displayText = typeof text === "string" && richOrigin ? decodeQrOriginDocument(text).text : text;
   if (!target || !Object.hasOwn(targetFields, target.kind) || !(targetFields[target.kind] as readonly string[]).includes(target.field) ||
       !Number.isSafeInteger(target.id) || target.id <= 0 || !MENU_TRANSLATION_LOCALES.includes(locale) || !Number.isSafeInteger(staffId) || staffId <= 0 ||
-      typeof text !== "string" || typeof displayText !== "string" || !displayText.trim() || displayText.length > 10000 || new TextEncoder().encode(text).length > 60000 ||
+      typeof text !== "string" || typeof displayText !== "string" || !displayText.trim() || !isMenuTranslationLengthAllowed(text, displayText) ||
       typeof manuallyEdited !== "boolean" || !/^[a-f0-9]{64}$/.test(expectedSourceHash)) throw new Error("INVALID_LOCALIZATION_INPUT");
   await db.transaction(async tx => {
     const source = await lockTranslationSource(tx, target);

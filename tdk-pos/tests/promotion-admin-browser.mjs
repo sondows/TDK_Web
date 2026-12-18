@@ -95,7 +95,7 @@ export async function withPromotionChrome({ base, cookie, viewport }, verify) {
       const { data } = await send("Page.captureScreenshot", { format: "png" });
       await writeFile(path, Buffer.from(data, "base64"));
     };
-    await verify({ navigate, evaluate, wait, button, click, setViewport, screenshot });
+    await verify({ navigate, evaluate, wait, button, click, setViewport, screenshot, send });
   } catch (error) {
     const state = await send?.("Runtime.evaluate", { returnByValue: true, expression: `({
       path: location.pathname, ready: document.readyState,

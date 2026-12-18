@@ -31,9 +31,13 @@ export function qrTitleInitialCardTop(heroHeightPx: number): number {
   return Math.max(0, heroHeightPx * 0.5);
 }
 
-/** Start QR title screens with the title one-third of the hero height below the viewport top. */
-export function qrTitleInitialDocumentScroll(heroHeightPx: number): number {
-  return Math.max(0, heroHeightPx - heroHeightPx / 3);
+/** Convert measured viewport coordinates to the document scroll position that aligns the two centers. */
+export function qrTitleInitialDocumentScroll(scrollY: number, heroTop: number, heroHeight: number, titleTop: number, titleHeight: number): number {
+  return Math.max(0, scrollY + titleTop + titleHeight / 2 - (heroTop + heroHeight / 2));
+}
+
+export function qrTitleCenteredBackdropLocalTop(titleTop: number, titleHeight: number, contentTop: number): number {
+  return titleTop + titleHeight / 2 - contentTop;
 }
 
 export function qrTitleInitialScroll(heroHeightPx: number, overlapPx: number, cardTopPx = heroHeightPx / 2): number {

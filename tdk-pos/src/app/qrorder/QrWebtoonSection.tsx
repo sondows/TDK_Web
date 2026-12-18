@@ -25,7 +25,7 @@ function WebtoonCards({ cards, settings, onOpen, showTitle = true }: { cards: Ca
   </section>;
 }
 
-export default function QrWebtoonSection({ storeName, showHistoryCards = true, homeHref }: { storeName: string; showHistoryCards?: boolean; homeHref?: string }) {
+export default function QrWebtoonSection({ storeName, showHistoryCards = true, homeHref, onReturnHome }: { storeName: string; showHistoryCards?: boolean; homeHref?: string; onReturnHome?: () => void }) {
   const router = useRouter();
   const { locale } = useQrCustomerLanguage();
   const [cards, setCards] = useState<Card[]>([]);
@@ -62,9 +62,10 @@ export default function QrWebtoonSection({ storeName, showHistoryCards = true, h
   const close = useCallback(() => {
     detailRequest.current?.abort(); detailRequest.current = null;
     setActive(null); setListOpen(false); listOpenRef.current = false;
-    if (homeHref) { router.push(homeHref); return; }
+    if (homeHref) { router.push(homeHref, { scroll: false }); return; }
+    if (onReturnHome) { onReturnHome(); return; }
     requestAnimationFrame(() => window.scrollTo(0, scrollY.current));
-  }, [homeHref, router]);
+  }, [homeHref, onReturnHome, router]);
   const goOrder = useCallback(() => {
     detailRequest.current?.abort(); detailRequest.current = null;
     setActive(null); setListOpen(false); listOpenRef.current = false;
