@@ -6,7 +6,8 @@ import { withPromotionChrome } from "./promotion-admin-browser.mjs";
 
 dotenv.config({ path: ".env.local", quiet: true });
 assert.equal(process.env.DB_NAME, "TDK_POS_TEST");
-const base = new URL("http://127.0.0.1:3017");
+const base = new URL(process.env.TDK_QR_TEST_BASE_URL ?? "http://127.0.0.1:3017");
+assert.ok(base.protocol === "http:" && ["127.0.0.1", "localhost"].includes(base.hostname), "Use a local TEST service");
 const db = await mysql.createConnection({ host: process.env.DB_HOST, port: Number(process.env.DB_PORT ?? 3306), user: process.env.DB_USER, password: process.env.DB_PASSWORD, database: "TDK_POS_TEST", connectTimeout: 5000 });
 const tag = `QRC${randomBytes(6).toString("hex")}`;
 const alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
@@ -25,7 +26,9 @@ try {
   const cookie = scan.headers.get("set-cookie")?.split(";")[0]; assert.ok(/^tdkon_qr_session=/.test(cookie ?? ""));
   const policy = await (await fetch(new URL("/api/qr/order-auth", base), { headers: { cookie } })).json();
   console.log("TEST order availability", JSON.stringify({ allowed: policy.availability?.allowed, reason: policy.availability?.reason, authEnabled: policy.authEnabled, authUnavailable: policy.authUnavailable }));
-  await withPromotionChrome({ base, cookie, viewport: { width: 390, height: 844, deviceScaleFactor: 1, mobile: true } }, async ({ navigate, wait, evaluate, setViewport, screenshot, send }) => {
+  const initialPage = await fetch(new URL('/qrorder', base), { headers: { cookie }, signal: AbortSignal.timeout(60000) });
+  assert.equal(initialPage.status, 200, "authenticated TEST home page preflight");
+  await withPromotionChrome({ base, cookie, commandTimeoutMs: 60000, viewport: { width: 390, height: 844, deviceScaleFactor: 1, mobile: true } }, async ({ navigate, wait, evaluate, setViewport, screenshot, send }) => {
     const coordinates = backdrop => `(() => {const h=document.querySelector('[data-qr-fixed-hero]').getBoundingClientRect(),t=document.querySelector('[data-qr-menu-background-anchor="title"]').getBoundingClientRect(),b=document.querySelector(${JSON.stringify(backdrop)}).getBoundingClientRect(),title=document.querySelector('[data-qr-menu-background-anchor="title"]'),point=document.elementFromPoint(t.left+t.width/2,t.bottom-2);return {heroTop:h.top,heroHeight:h.height,heroCenter:h.top+h.height/2,titleTop:t.top,titleHeight:t.height,titleCenter:t.top+t.height/2,backgroundTop:b.top,shadow:getComputedStyle(title).boxShadow,radius:getComputedStyle(title).borderRadius,titleAboveBackdrop:title.contains(point),scrollY:window.scrollY}})()`;
     if (process.argv.includes("--auth-expiry")) {
       const expired = "인증 시간이 만료되었습니다.";
@@ -139,6 +142,20 @@ try {
     const orderInitial = await inspect("/qrorder/order", "[data-qr-menu-backdrop]");
     if (process.env.QR_CENTER_SCREENSHOT) await screenshot(process.env.QR_CENTER_SCREENSHOT);
     await wait(`!!document.querySelector('[data-qr-header]') && !!document.querySelector('[data-qr-menu-page]')`, "category and menu");
+    await evaluate("window.scrollTo(0,0)");
+    await new Promise(resolve => setTimeout(resolve, 200));
+    const lower = await evaluate(coordinates("[data-qr-menu-backdrop]"));
+    console.log("ORDER MAX DOWN", JSON.stringify(lower));
+    assert.ok(Math.abs(lower.titleTop - (lower.heroTop + lower.heroHeight)) <= 1, "lower limit aligns title top and hero bottom");
+    assert.ok(Math.abs(lower.titleCenter - lower.backgroundTop) <= 1, "background stays attached at lower limit");
+    const touchX = 5, touchY = Math.min(700, lower.titleTop + lower.titleHeight + 20);
+    await send("Input.dispatchTouchEvent", {type:"touchStart",touchPoints:[{x:touchX,y:touchY,id:1}]});
+    await send("Input.dispatchTouchEvent", {type:"touchMove",touchPoints:[{x:touchX,y:touchY+80,id:1}]});
+    await new Promise(resolve => setTimeout(resolve, 120));
+    const pulled = await evaluate(coordinates("[data-qr-menu-backdrop]"));
+    console.log("ORDER LOWER PULL", JSON.stringify(pulled));
+    assert.ok(pulled.titleTop <= pulled.heroTop + pulled.heroHeight + 1, "pull must not move the title below the hero");
+    await send("Input.dispatchTouchEvent", {type:"touchEnd",touchPoints:[]});
     await evaluate("window.scrollTo(0,1000)"); await new Promise(resolve => setTimeout(resolve, 250));
     const first = await evaluate(`(() => {const c=document.querySelector('[data-qr-header]'),rect=c.getBoundingClientRect();return {scroll:window.scrollY,title:document.querySelector('[data-qr-menu-background-anchor="title"]').getBoundingClientRect().bottom,category:rect.top,menu:document.querySelector('[data-qr-menu-page]').getBoundingClientRect().top,background:getComputedStyle(c).backgroundColor,onTop:c.contains(document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2))}})()`);
     await evaluate("window.scrollBy(0,180)"); await new Promise(resolve => setTimeout(resolve, 250));
@@ -151,16 +168,21 @@ try {
     if (categoryCount > 1) {
       await evaluate(`document.querySelectorAll('[data-qr-header] nav button')[1].click()`);
       await wait(`document.querySelectorAll('[data-qr-header] nav button')[1].getAttribute('aria-pressed')==='true'`, "category selection");
+      // The selected category updates before its 1.2-second programmatic scroll settles.
+      await new Promise(resolve => setTimeout(resolve, 1300));
       console.log("PASS category selection");
     } else console.log("SKIP category selection: fewer than two categories");
     await evaluate(`document.querySelector('[data-qr-cart-sheet] button[aria-expanded]').click()`);
     await wait(`document.querySelector('[data-qr-cart-sheet] button[aria-expanded]')?.getAttribute('aria-expanded')==='true'`, "open cart");
+    await new Promise(resolve => setTimeout(resolve, 400));
     const beforeLanguage = await evaluate("window.scrollY");
-    await evaluate(`document.querySelector('[data-qr-bottom-nav] > button:nth-child(2)').click()`);
+    await evaluate(`document.querySelector('[data-qr-bottom-nav] > button:nth-child(3)').click()`);
     await wait(`!!document.querySelector('[aria-labelledby="qr-language-title"]')`, "language dialog");
     await evaluate(`[...document.querySelector('[aria-labelledby="qr-language-title"]').querySelectorAll('button')].find(button=>button.textContent.includes('English')).click()`);
     await wait(`document.documentElement.lang === 'en'`, "language change");
-    assert.ok(Math.abs((await evaluate("window.scrollY")) - beforeLanguage) < 2, "language change must preserve scroll");
+    await new Promise(resolve => setTimeout(resolve, 400));
+    const afterLanguage = await evaluate("window.scrollY");
+    assert.ok(Math.abs(afterLanguage - beforeLanguage) < 2, `language change must preserve scroll (${beforeLanguage} -> ${afterLanguage})`);
     await evaluate(`document.querySelector('[data-qr-cart-sheet] button[aria-expanded]').click()`);
     await wait(`document.querySelector('[data-qr-cart-sheet] button[aria-expanded]')?.getAttribute('aria-expanded')==='false'`, "close cart");
     console.log("PASS cart open and close; refresh and language change preserve scroll");

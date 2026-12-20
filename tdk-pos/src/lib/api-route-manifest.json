@@ -968,6 +968,10 @@
                     ]
     },
     {
+        "path": "/api/qr/content",
+        "methods": ["GET"]
+    },
+    {
         "path":  "/api/qr/dev-test-session",
         "methods":  [
                         "GET",

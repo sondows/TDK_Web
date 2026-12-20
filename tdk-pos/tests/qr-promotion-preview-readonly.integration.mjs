@@ -7,6 +7,7 @@ import * as schema from "../src/db/schema.ts";
 import * as drizzle from "drizzle-orm";
 import { pool, db } from "../src/db/index.ts";
 import * as store from "../src/lib/promotion-store.ts";
+import * as promotionNames from "../src/lib/qr-promotion-names.ts";
 import * as catalog from "../src/lib/qr-menu-catalog.ts";
 import * as cart from "../src/lib/qr-wait-order-data.ts";
 import * as visit from "../src/lib/qr-visit-session.ts";
@@ -25,6 +26,7 @@ try {
   runInNewContext(compiled, { module: loaded, exports: loaded.exports, Response, TextEncoder, console,
     require: name => ({
       "@/db": { db }, "@/db/schema": schema, "drizzle-orm": drizzle, "@/lib/promotion-store": store, "@/lib/qr-menu-catalog": catalog,
+      "@/lib/qr-promotion-names": promotionNames,
       "@/lib/qr-wait-order-data": cart, "@/lib/qr-visit-session": visit,
       "@/lib/qr-order-auth": { resolveQrOrderRequest: async () => mockMember },
     })[name] });

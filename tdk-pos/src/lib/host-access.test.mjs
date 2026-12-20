@@ -184,7 +184,7 @@ test("public QRS APIs allow only required read and session-authenticated routes"
   assert.equal(isExternalAdminPathAllowed("/api/qr/order-auth/verify", "POST"), true);
   assert.equal(isExternalAdminPathAllowed("/api/qr/order-auth/verify", "GET"), false);
   const assetId = "d3519cb2-c301-451e-b3aa-888682bbb641";
-  for (const path of ["/api/qr/notices", "/api/qr/table-order-link"]) {
+  for (const path of ["/api/qr/content", "/api/qr/notices", "/api/qr/table-order-link"]) {
     assert.equal(isExternalAdminPathAllowed(path, "GET"), true, path);
     assert.equal(isExternalAdminPathAllowed(path, "POST"), false, path);
     assert.equal(isQrDevelopmentPathAllowed(path, "GET"), true, path);

@@ -1,4 +1,6 @@
-export type QrPromotionDiscount = { promotionId: number; menuId: number; name: string; unitPrice: number; amount: number };
+import type { PromotionNameTranslations } from "@/lib/promotion-name-localization";
+
+export type QrPromotionDiscount = { promotionId: number; menuId: number; name: string; nameTranslations?: PromotionNameTranslations; unitPrice: number; amount: number };
 export type QrApprovalPromotionPreviewLine = Omit<QrPromotionDiscount, "amount"> & { additionalDiscount: number };
 export type QrApprovalPromotionSale = { menuId: number; quantity: number; unitPrice: number };
 

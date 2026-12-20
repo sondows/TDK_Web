@@ -19,11 +19,14 @@ test("table navigation is inside the collapsible cart and inactive while closed"
   assert.match(menuClient, /mode="order" inactive=\{!cartSheetOpen\}/);
   assert.match(menuClient, /cartHeaderVisible = cartSheetOpen \|\| cartHasItems/);
   assert.match(menuClient, /cartPeekHeight = cartHasItems \? 57\.6 : 17\.28/);
-  assert.match(navigation, /mode === "history" \? "fixed inset-x-0 bottom-0 z-50 grid-cols-4" : "relative shrink-0 grid-cols-3"/);
+  assert.match(navigation, /mode === "history" \? "fixed inset-x-0 bottom-0 z-50" : "relative shrink-0"/);
+  assert.match(navigation, /grid w-full max-w-2xl grid-cols-4/);
+  assert.match(navigation, /<QrWebtoonIcon \/><span[^>]*>\{qrText\(locale, "webtoons"\)\}/);
+  assert.match(menuClient, /returnToCart=\{cartSheetOpen\}/);
   assert.match(navigation, /inert=\{covered \|\| inactive\}/);
   assert.match(menuClient, /paddingBottom: tableOrderMode \? `calc\(\$\{cartPeekHeight\}px \+ env\(safe-area-inset-bottom\)\)`/);
   assert.match(menuClient, /localStorage\.setItem\(cartStorageKey, JSON\.stringify\(cart\)\)/);
-  assert.match(menuClient, /router\.push\("\/qrorder"\)/);
+  assert.match(menuClient, /router\.push\("\/qrorder", \{ scroll: false \}\)/);
   assert.doesNotMatch(orderHistory, /router\.replace\("\/qrorder\/order"\)/);
   assert.match(orderHistory, /pendingRefresh/);
 });

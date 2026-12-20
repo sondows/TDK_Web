@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { MENU_TRANSLATION_TEXT_LIMIT, parseMenuTranslationImport } from "./menu-translation-text.ts";
+import { MENU_TRANSLATION_IMPORT_TEMPLATE, MENU_TRANSLATION_TEXT_LIMIT, parseMenuTranslationImport } from "./menu-translation-text.ts";
 
 const translations = ["Black Pork Kimchi Stew", "黒豚キムチチゲ", "黑猪肉泡菜汤", "黑豬肉泡菜鍋"];
 const paste = (blocks = translations) => blocks.join("\n\n");
@@ -32,4 +32,19 @@ test("accepts the storage character limit and rejects oversized blocks without t
   const atLimit = ["가".repeat(MENU_TRANSLATION_TEXT_LIMIT), ...translations.slice(1)];
   assert.deepEqual(parseMenuTranslationImport(paste(atLimit)), { status: "ok", values: atLimit });
   assert.deepEqual(parseMenuTranslationImport(paste([atLimit[0] + "가", ...translations.slice(1)])), { status: "too-long" });
+});
+
+test("the editable import template has the required four labels and blank lines", () => {
+  assert.equal(MENU_TRANSLATION_IMPORT_TEMPLATE, "영어\n\n일어\n\n중국어간체\n\n중국어번체");
+  const options = { rejectDefaultLabels: true };
+  assert.deepEqual(parseMenuTranslationImport(MENU_TRANSLATION_IMPORT_TEMPLATE, true, options), { status: "default-template" });
+  const labels = MENU_TRANSLATION_IMPORT_TEMPLATE.split("\n\n");
+  for (let index = 0; index < labels.length; index++) {
+    const partiallyFilled = [...translations];
+    partiallyFilled[index] = `  ${labels[index]}  `;
+    assert.deepEqual(parseMenuTranslationImport(paste(partiallyFilled), false, options), { status: "default-template" });
+  }
+  assert.deepEqual(parseMenuTranslationImport(paste(translations), true, options), { status: "ok", values: translations });
+  // Other callers retain the original parser contract.
+  assert.deepEqual(parseMenuTranslationImport(MENU_TRANSLATION_IMPORT_TEMPLATE), { status: "ok", values: labels });
 });

@@ -11,9 +11,10 @@ try {
   const [[identity]] = await db.query("SELECT DATABASE() name");
   assert.equal(identity.name, "TDK_POS_TEST");
   const snapshot = async () => {
-    const [items] = await db.query("SELECT content_item_id,screen_code,position_code,content_type,translations_json,webtoon_id,is_active,sort_order,revision FROM qr_content_items ORDER BY content_item_id");
-    const [notices] = await db.query("SELECT notice_id,translations_json,is_active,sort_order FROM qr_notices ORDER BY notice_id");
-    return createHash("sha256").update(JSON.stringify({ items, notices })).digest("hex");
+    const [items] = await db.query("SELECT * FROM qr_content_items ORDER BY content_item_id");
+    const [notices] = await db.query("SELECT * FROM qr_notices ORDER BY notice_id");
+    const [webtoons] = await db.query("SELECT * FROM webtoons ORDER BY webtoon_id");
+    return createHash("sha256").update(JSON.stringify({ items, notices, webtoons })).digest("hex");
   };
   const before = await snapshot();
   const migration = await readFile("db-migrations/20261217_qr_notice_links_TEST.sql", "utf8");

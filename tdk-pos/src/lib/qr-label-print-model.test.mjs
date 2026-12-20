@@ -19,6 +19,8 @@ import {
   restoreQrLabelSize,
   qrLabelTableNo,
   qrLabelLayoutFits,
+  parseQrLabelOffsetMm,
+  qrLabelPositionFits,
 } from "./qr-label-print-model.ts";
 import { QR_LABEL_BATCH_MAX, qrLabelPrintSnapshotChanged, sortQrLabelPrintItems } from "./qr-label-print-job.ts";
 
@@ -75,6 +77,15 @@ test("last QR size restores from storage and invalid stored values recover to 38
   assert.equal(restoreQrLabelSize(storage), 38);
   assert.equal(values.get(QR_LABEL_SIZE_STORAGE_KEY), "38");
   assert.throws(() => rememberQrLabelSize(storage, 41));
+});
+
+test("label position restores valid half millimeters and detects clipping at each edge", () => {
+  for (const value of ["-3", "-1.5", "0", "0.5", "3.0"]) assert.equal(parseQrLabelOffsetMm(value), Number(value));
+  for (const value of [null, "", " ", "-3.5", "3.5", "0.25", "NaN", "Infinity", "1e0"]) assert.equal(parseQrLabelOffsetMm(value), 0);
+  for (const [size, x, y, fits] of [[38,-1,0,true],[40,0,0,true],[40,-1,0,false],[35,3,0,false],
+    [35,0,-3,false],[35,2.5,-2.5,true],[38,0,1,true],[38,0,1.5,false]]) {
+    assert.equal(qrLabelPositionFits(size, x, y), fits, JSON.stringify([size, x, y]));
+  }
 });
 
 test("table number labels use the prepared target first, then current assignment", () => {

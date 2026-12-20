@@ -25,7 +25,7 @@ function WebtoonCards({ cards, settings, onOpen, showTitle = true }: { cards: Ca
   </section>;
 }
 
-export default function QrWebtoonSection({ storeName, showHistoryCards = true, homeHref, onReturnHome }: { storeName: string; showHistoryCards?: boolean; homeHref?: string; onReturnHome?: () => void }) {
+export default function QrWebtoonSection({ storeName, showHistoryCards = true, homeHref, onReturnHome, returnToCart = false }: { storeName: string; showHistoryCards?: boolean; homeHref?: string; onReturnHome?: () => void; returnToCart?: boolean }) {
   const router = useRouter();
   const { locale } = useQrCustomerLanguage();
   const [cards, setCards] = useState<Card[]>([]);
@@ -35,6 +35,7 @@ export default function QrWebtoonSection({ storeName, showHistoryCards = true, h
   const portalRoot = typeof document === "undefined" ? null : document.body;
   const scrollY = useRef(0);
   const listOpenRef = useRef(false);
+  const cartHistoryRef = useRef(false);
   const detailRequest = useRef<AbortController | null>(null);
   const open = useCallback(async (webtoonId: string) => {
     if (!listOpenRef.current) scrollY.current = window.scrollY;
@@ -59,20 +60,37 @@ export default function QrWebtoonSection({ storeName, showHistoryCards = true, h
     }).catch(() => undefined);
     return () => controller.abort();
   }, [locale, listOpen, showHistoryCards]);
-  const close = useCallback(() => {
+  const closeOverlay = useCallback(() => {
     detailRequest.current?.abort(); detailRequest.current = null;
     setActive(null); setListOpen(false); listOpenRef.current = false;
+  }, []);
+  const close = useCallback(() => {
+    closeOverlay();
+    if (cartHistoryRef.current) {
+      cartHistoryRef.current = false;
+      if (window.history.state?.tdkQrCartWebtoon) window.history.back();
+      return;
+    }
     if (homeHref) { router.push(homeHref, { scroll: false }); return; }
     if (onReturnHome) { onReturnHome(); return; }
     requestAnimationFrame(() => window.scrollTo(0, scrollY.current));
-  }, [homeHref, onReturnHome, router]);
+  }, [closeOverlay, homeHref, onReturnHome, router]);
   const goOrder = useCallback(() => {
-    detailRequest.current?.abort(); detailRequest.current = null;
-    setActive(null); setListOpen(false); listOpenRef.current = false;
+    if (cartHistoryRef.current) { close(); return; }
+    closeOverlay();
     router.push("/qrorder/order");
-  }, [router]);
+  }, [close, closeOverlay, router]);
   useEffect(() => {
-    const openList = () => { if (!listOpenRef.current) scrollY.current = window.scrollY; listOpenRef.current = true; setActive(null); setListOpen(true); };
+    const openList = () => {
+      if (!listOpenRef.current) {
+        scrollY.current = window.scrollY;
+        if (returnToCart && !cartHistoryRef.current) {
+          window.history.pushState({ ...(window.history.state ?? {}), tdkQrCartWebtoon: true }, "", window.location.href);
+          cartHistoryRef.current = true;
+        }
+      }
+      listOpenRef.current = true; setActive(null); setListOpen(true);
+    };
     const returnToList = () => { detailRequest.current?.abort(); detailRequest.current = null; setActive(null); listOpenRef.current = true; setListOpen(true); };
     const openWebtoon = (event: Event) => {
       const id = (event as CustomEvent<{ id?: unknown }>).detail?.id;
@@ -82,8 +100,23 @@ export default function QrWebtoonSection({ storeName, showHistoryCards = true, h
     window.addEventListener("qr-webtoon-close", close);
     window.addEventListener("qr-webtoon-return-list", returnToList);
     window.addEventListener("qr-webtoon-open-id", openWebtoon);
-    return () => { window.removeEventListener("qr-webtoon-open-list", openList); window.removeEventListener("qr-webtoon-close", close); window.removeEventListener("qr-webtoon-return-list", returnToList); window.removeEventListener("qr-webtoon-open-id", openWebtoon); detailRequest.current?.abort(); };
-  }, [close, open]);
+    const onPopState = (event: PopStateEvent) => {
+      if (cartHistoryRef.current && !event.state?.tdkQrCartWebtoon) {
+        cartHistoryRef.current = false;
+        closeOverlay();
+      } else if (returnToCart && event.state?.tdkQrCartWebtoon && !cartHistoryRef.current) {
+        cartHistoryRef.current = true;
+        listOpenRef.current = true;
+        setListOpen(true);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && cartHistoryRef.current && !document.querySelector('[aria-labelledby="qr-language-title"]')) close();
+    };
+    window.addEventListener("popstate", onPopState);
+    window.addEventListener("keydown", onKeyDown);
+    return () => { window.removeEventListener("qr-webtoon-open-list", openList); window.removeEventListener("qr-webtoon-close", close); window.removeEventListener("qr-webtoon-return-list", returnToList); window.removeEventListener("qr-webtoon-open-id", openWebtoon); window.removeEventListener("popstate", onPopState); window.removeEventListener("keydown", onKeyDown); detailRequest.current?.abort(); };
+  }, [close, closeOverlay, open, returnToCart]);
   useEffect(() => {
     if (!listOpen) return;
     const previous = document.documentElement.style.overflow;

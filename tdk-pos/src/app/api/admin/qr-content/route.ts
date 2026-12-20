@@ -3,6 +3,7 @@ import { db } from "@/db";
 import { qrContentItems, qrNotices } from "@/db/schema";
 import { requireQrNoticeManager } from "@/lib/qr-notice-admin-auth";
 import { getQrContentItem, listQrContentItems, qrWebtoonExists } from "@/lib/qr-content";
+import { logQrContentError } from "@/lib/qr-content-errors";
 import {
   isQrContentId, isQrContentType, normalizeQrContentTranslations,
   parseQrContentArea, QR_CONTENT_LOCALES,
@@ -26,7 +27,8 @@ export async function GET(request: Request) {
   try {
     const items = await listQrContentItems(area.screen, area.position);
     return Response.json({ success: true, area, items, locales: QR_CONTENT_LOCALES }, { headers });
-  } catch {
+  } catch (error) {
+    logQrContentError("list", error);
     return Response.json({ success: false, message: "안내 콘텐츠를 불러오지 못했습니다." }, { status: 500, headers });
   }
 }
@@ -77,6 +79,7 @@ export async function POST(request: Request) {
   } catch (error) {
     const cause = error instanceof Error ? error.cause : null;
     if ([error, cause].some(value => value && typeof value === "object" && "code" in value && value.code === "ER_NO_REFERENCED_ROW_2")) return Response.json({ success: false, message: "연결할 안내문을 찾을 수 없습니다." }, { status: 400, headers });
+    logQrContentError("create", error);
     return Response.json({ success: false, message: "안내 콘텐츠를 저장하지 못했습니다." }, { status: 500, headers });
   }
 }
@@ -114,6 +117,7 @@ export async function PATCH(request: Request) {
     return Response.json({ success: true, items: await listQrContentItems(area.screen, area.position) }, { headers });
   } catch (error) {
     const conflict = error instanceof Error && error.message === "STALE_QR_CONTENT_ORDER";
+    if (!conflict) logQrContentError("reorder", error);
     return Response.json({ success: false, message: conflict ? "안내 콘텐츠가 변경되었습니다. 목록을 새로고침해 주세요." : "안내 콘텐츠 순서를 저장하지 못했습니다." }, { status: conflict ? 409 : 500, headers });
   }
 }

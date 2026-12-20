@@ -6,6 +6,7 @@ import { isSameOriginQrRequest } from "@/lib/qr-visit-session";
 import { loadQrMenuCatalog } from "@/lib/qr-menu-catalog";
 import { enrichQrCatalog, qrWaitCartTotal, validateQrWaitCart } from "@/lib/qr-wait-order-data";
 import { findOpenPromotionSession, previewOrderPromotions, publicPromotionRules } from "@/lib/promotion-store";
+import { loadQrPromotionNames, withQrPromotionNames } from "@/lib/qr-promotion-names";
 
 export const dynamic = "force-dynamic";
 
@@ -41,10 +42,12 @@ export async function POST(request: Request) {
       const [rules, preview] = await Promise.all([
         publicPromotionRules(tx, sales.map(item => item.menuId)), previewOrderPromotions(tx, sessionId, sales),
       ]);
-      return { rules, discounts: preview.filter(item => item.additionalDiscount > 0).map(item => ({
+      const discounts = preview.filter(item => item.additionalDiscount > 0).map(item => ({
         promotionId: item.promotionId, menuId: item.menuId, name: item.name, unitPrice: item.unitPrice,
         scope: "menu_price" as const, amount: item.additionalDiscount,
-      })) };
+      }));
+      const names = await loadQrPromotionNames(tx, [...rules, ...discounts].map(item => item.promotionId));
+      return { rules: rules.map(item => withQrPromotionNames(item, names)), discounts: discounts.map(item => withQrPromotionNames(item, names)) };
     }, { isolationLevel: "repeatable read", accessMode: "read only" });
     if (!result) return Response.json({ success:false, code:"QR_CONTEXT_CHANGED" }, { status:409 });
     const discount = result.discounts.reduce((sum, item) => sum + item.amount, 0);

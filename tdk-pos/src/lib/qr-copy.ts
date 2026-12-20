@@ -6,6 +6,7 @@ export const QR_COPY = {
   menu:["메뉴","Menu","メニュー","菜单","菜單"],
   webtoons:["TDK 웹툰","TDK Comics","TDK マンガ","TDK 漫画","TDK 漫畫"],
   webtoonList:["웹툰 목록","Webtoons","漫画一覧","漫画列表","漫畫列表"],
+  viewWebtoon:["웹툰 전체보기","View full comic","漫画を全画面で見る","全屏查看漫画","全螢幕查看漫畫"],
   showReaderMenu:["메뉴 펼치기","Show menu","メニューを開く","展开菜单","展開選單"],
   hideReaderMenu:["메뉴 숨기기","Hide menu","メニューを閉じる","收起菜单","收合選單"],
   noWebtoons:["표시할 웹툰이 없습니다.","No webtoons are available.","表示できる漫画はありません。","暂无可显示的漫画。","目前沒有可顯示的漫畫。"],

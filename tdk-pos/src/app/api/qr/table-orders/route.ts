@@ -19,6 +19,7 @@ import { buildQrConfirmedOrderSummary } from "@/lib/qr-confirmed-order-summary";
 import { buildOrderSummaryRows } from "@/lib/pos-order-summary-rows";
 import { hasVerifiedLocalDevelopmentIngress } from "@/lib/host-access";
 import { findOpenPromotionSession, previewOrderPromotions, readSessionPromotionSummary } from "@/lib/promotion-store";
+import { loadQrPromotionNames, withQrPromotionNames } from "@/lib/qr-promotion-names";
 import { parseQrVisitorCounts } from "@/lib/qr-visitor-storage";
 
 export const dynamic = "force-dynamic";
@@ -390,6 +391,8 @@ export async function GET(request: Request) {
         showCookingProgress: menu ? isQrCookingProgressMenu({ categoryName: menu.categoryName, kdsKind: menu.kdsKind,
           kdsVisible: menu.kdsVisible }) : false };
     });
+    const promotionNames = await loadQrPromotionNames(db, [...confirmedPromotions, ...Object.values(pendingPromotions).flat()].map(item => item.promotionId));
+    const localizedPendingPromotions = Object.fromEntries(Object.entries(pendingPromotions).map(([id, discounts]) => [id, discounts.map(discount => withQrPromotionNames(discount, promotionNames))]));
     if (currentVisitSessionId !== null) {
       const [stillOpen] = await db.select({ sessionId: tableSessions.sessionId }).from(tableSessions).where(and(
         eq(tableSessions.sessionId, currentVisitSessionId), eq(tableSessions.tableId, member.tableId),
@@ -400,7 +403,8 @@ export async function GET(request: Request) {
     }
     return Response.json({ success: true, tableNo: member.tableNo, capacity: member.capacity, qrSessionId: member.qrSessionId, isTest: member.isTest,
       canViewOrders: member.canViewOrders, canViewCurrentVisitOrders: currentVisitSessionId !== null, needsJoin: false, totalPersonCount, confirmedPeople,
-      serverNow: Date.now(), orders, items: stageItems, ownRequests, pendingPromotions, confirmedPromotions,
+      serverNow: Date.now(), orders, items: stageItems, ownRequests,
+      pendingPromotions: localizedPendingPromotions, confirmedPromotions: confirmedPromotions.map(item => withQrPromotionNames(item, promotionNames)),
       ownRequestItems: allQrItems.filter(item => ownIds.includes(Number(item.qrOrderId))).map(item => ({
         ...item, qrOrderItemId: Number(item.qrOrderItemId), qty: Number(item.qty),
         options: options.filter(option => Number(option.qrOrderItemId) === Number(item.qrOrderItemId)),

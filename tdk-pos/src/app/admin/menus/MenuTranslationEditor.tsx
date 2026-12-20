@@ -3,7 +3,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { languageTabs, TranslationFields } from "@/app/admin/(protected)/localization/TranslationPanel";
 import { loadLocalization, postLocalization, saveMenuTranslations, type LocalizationDetail, type MenuTranslationEdit, type MenuTranslationSaveResult } from "@/lib/localization-client";
-import { MENU_TRANSLATION_TEXT_LIMIT, isMenuTranslationLengthAllowed, parseMenuTranslationImport } from "@/lib/menu-translation-text";
+import { MENU_TRANSLATION_IMPORT_TEMPLATE, MENU_TRANSLATION_TEXT_LIMIT, isMenuTranslationLengthAllowed, parseMenuTranslationImport } from "@/lib/menu-translation-text";
 import { decodeQrOriginDocument } from "@/lib/qr-menu-description-model";
 import styles from "../admin.module.css";
 
@@ -17,6 +17,7 @@ const foreignLanguages = languageTabs.filter(language => language.id !== "ko");
 const formatHint = "영어, 일본어, 중국어 간체, 중국어 번체 순서로 빈 줄을 넣어 4개 번역문을 입력해 주세요.";
 const importErrors = {
   "invalid-format": formatHint,
+  "default-template": "기본 입력 양식을 실제 번역문으로 변경해 주세요.",
   "multiline-name": "메뉴명 번역은 언어마다 한 줄로 입력해 주세요.",
   "too-long": `언어별 번역문은 ${MENU_TRANSLATION_TEXT_LIMIT.toLocaleString("ko-KR")}자 이내로 입력해 주세요.`,
 };
@@ -98,7 +99,7 @@ export default function MenuTranslationEditor(props: Props) {
   };
 
   const apply = () => {
-    const result = parseMenuTranslationImport(pastedText, kind === "MENU" && field === "name");
+    const result = parseMenuTranslationImport(pastedText, kind === "MENU" && field === "name", { rejectDefaultLabels: true });
     if (result.status !== "ok") {
       setError(importErrors[result.status]);
       return;
@@ -125,10 +126,14 @@ export default function MenuTranslationEditor(props: Props) {
 
   const inputs = <>
     <button className="min-h-11 rounded-lg bg-slate-100 px-3 text-sm font-bold text-slate-700 disabled:opacity-50" disabled={!detail || saving} onClick={() => {
-      setPastedText("");
+      setPastedText(MENU_TRANSLATION_IMPORT_TEMPLATE);
       setError("");
       setConfirming(false);
       importDialogRef.current?.showModal();
+      requestAnimationFrame(() => {
+        const dialog = importDialogRef.current;
+        if (dialog?.open) dialog.querySelector("textarea")?.focus({ preventScroll: true });
+      });
     }} type="button">{importTitle}</button>
     {foreignLanguages.map((language, index) => <TranslationFields
       key={language.id} target={target} title={language.label} row={detail?.translations[index]}

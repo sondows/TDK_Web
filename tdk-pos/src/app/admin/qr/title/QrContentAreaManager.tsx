@@ -43,9 +43,9 @@ export default function QrContentAreaManager({ screen, position, initialItems, i
   const [draft, setDraft] = useState<EditorDraft | null>(null);
   const [search, setSearch] = useState("");
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState(initialError);
+  const [message, setMessage] = useState("");
 
-  useEffect(() => { onItemsChange?.(items, webtoons); }, [items, onItemsChange, webtoons]);
+  useEffect(() => { if (!initialError) onItemsChange?.(items, webtoons); }, [initialError, items, onItemsChange, webtoons]);
   useEffect(() => {
     const controller = new AbortController();
     fetch("/api/admin/qr-notices", { credentials: "same-origin", cache: "no-store", signal: controller.signal })
@@ -168,8 +168,11 @@ export default function QrContentAreaManager({ screen, position, initialItems, i
   return <section className="rounded-xl border border-slate-200 bg-white">
     <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
       <h2 className="text-base font-extrabold text-slate-900">{sectionTitle}</h2>
-      <button className="min-h-10 rounded-lg bg-blue-700 px-4 text-sm font-bold text-white disabled:opacity-50" disabled={busy} onClick={startNew} type="button">+ 등록</button>
+      <button className="min-h-10 rounded-lg bg-blue-700 px-4 text-sm font-bold text-white disabled:opacity-50" disabled={busy || Boolean(initialError)} onClick={startNew} type="button">+ 등록</button>
     </div>
+    {initialError && <div className="mx-4 mb-3 rounded-lg bg-red-50 p-3 text-sm text-red-700" role="alert">
+      <p>{initialError}</p><button className="mt-2 rounded-lg border border-red-300 px-3 py-1.5 font-semibold" onClick={() => window.location.reload()} type="button">새로고침</button>
+    </div>}
     {message && !draft && <p className={`mx-4 mb-3 rounded-lg p-3 text-sm ${message.includes("못") || message.includes("확인") || message.includes("입력") || message.includes("변경되었습니다") ? "bg-red-50 text-red-700" : "bg-slate-50 text-slate-700"}`} role="status">{message}</p>}
     {items.length ? <ol className="divide-y divide-slate-200 border-t border-slate-200">
       {items.map((item, index) => {
@@ -192,7 +195,7 @@ export default function QrContentAreaManager({ screen, position, initialItems, i
           </div>
         </li>;
       })}
-    </ol> : <p className="border-t border-slate-200 px-4 py-5 text-sm text-slate-500">등록된 안내 콘텐츠가 없습니다.</p>}
+    </ol> : !initialError && <p className="border-t border-slate-200 px-4 py-5 text-sm text-slate-500">등록된 안내 콘텐츠가 없습니다.</p>}
 
     {draft && <div aria-label={`${sectionTitle} 편집`} aria-modal="true" className="fixed inset-0 z-[90] overflow-y-auto bg-slate-950/50 p-3 sm:flex sm:items-center sm:justify-center" role="dialog">
       <div className="mx-auto flex max-h-[95dvh] w-full max-w-2xl flex-col overflow-hidden rounded-xl bg-white shadow-xl">

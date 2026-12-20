@@ -23,6 +23,23 @@ export const QR_LABEL_DEFAULT_SIZE_MM = 38;
 export const QR_LABEL_MIN_SIZE_MM = 20;
 export const QR_LABEL_MAX_SIZE_MM = 40;
 export const QR_LABEL_SIZE_STORAGE_KEY = "tdk:qr-label-size-mm:v1";
+export const QR_LABEL_OFFSET_X_STORAGE_KEY = "tdk:qr-label-offset-x-mm:v1";
+export const QR_LABEL_OFFSET_Y_STORAGE_KEY = "tdk:qr-label-offset-y-mm:v1";
+export const QR_LABEL_OFFSET_MIN_MM = -3;
+export const QR_LABEL_OFFSET_MAX_MM = 3;
+
+export function parseQrLabelOffsetMm(value: string | null | undefined): number {
+  if (value == null || !/^-?\d+(?:\.\d+)?$/.test(value)) return 0;
+  const offset = Number(value);
+  return Number.isFinite(offset) && offset >= QR_LABEL_OFFSET_MIN_MM && offset <= QR_LABEL_OFFSET_MAX_MM
+    && Number.isInteger(offset * 2) ? offset || 0 : 0;
+}
+
+export function qrLabelPositionFits(sizeMm: number, xMm: number, yMm: number): boolean {
+  return isQrLabelSizeMm(sizeMm) && [xMm, yMm].every(value => Number.isFinite(value)
+    && value >= QR_LABEL_OFFSET_MIN_MM && value <= QR_LABEL_OFFSET_MAX_MM && Number.isInteger(value * 2)
+    && sizeMm + 2 * Math.abs(value) <= QR_LABEL_SHEET_MM);
+}
 export const QR_LABEL_MAX_OFFSET_TENTH_MM = 25;
 
 export function isQrLabelSizeMm(value: unknown): value is number {

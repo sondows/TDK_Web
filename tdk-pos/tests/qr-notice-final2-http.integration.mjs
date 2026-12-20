@@ -4,10 +4,14 @@ import dotenv from "dotenv";
 import mysql from "mysql2/promise";
 import sharp from "sharp";
 import { withPromotionChrome } from "./promotion-admin-browser.mjs";
+import { verifyFinalNoticeBrowser } from "./qr-history-notice-final-browser.mjs";
+import { verifyBottomNavigationBrowser } from "./qr-bottom-navigation-browser.mjs";
 
 dotenv.config({ path: ".env.local", quiet: true });
 assert.equal(process.env.DB_NAME, "TDK_POS_TEST");
 const base = new URL(process.argv.includes("--isolated") ? "http://127.0.0.1:3017" : "http://localhost:3000");
+const bottomNavBrowser = process.argv.includes("--bottom-nav-browser");
+const finalBrowser = process.argv.includes("--history-final-browser") || bottomNavBrowser;
 const db = await mysql.createConnection({ host: process.env.DB_HOST, port: Number(process.env.DB_PORT ?? 3306), user: process.env.DB_USER, password: process.env.DB_PASSWORD, database: "TDK_POS_TEST", connectTimeout: 5000 });
 const tag = `QNF2_${randomBytes(6).toString("hex")}`;
 const loginId = `qnf${randomBytes(6).toString("hex")}`;
@@ -15,11 +19,19 @@ const pin = "741852", password = `S!${randomBytes(12).toString("hex")}`;
 const makeHash = value => { const salt = randomBytes(16).toString("hex"); return `scrypt$16384$8$1$${salt}$${scryptSync(value, salt, 64, { N: 16384, r: 8, p: 1 }).toString("hex")}`; };
 let staffId, imageId, adminCookie, webtoonId; const noticeIds = [], itemIds = [];
 let tableId, codeId, visitId;
+let initialTvState;
+let testVisitorHash;
 let baseline;
+const visibilityBrowserFailures = [];
 const snapshot = async () => {
   const [notices] = await db.query("SELECT * FROM qr_notices ORDER BY notice_id");
   const [items] = await db.query("SELECT * FROM qr_content_items ORDER BY content_item_id");
-  return createHash("sha256").update(JSON.stringify({ notices, items })).digest("hex");
+  const state = { notices, items };
+  if (finalBrowser) {
+    [state.webtoons] = await db.query("SELECT * FROM webtoons ORDER BY webtoon_id");
+    [state.assets] = await db.query("SELECT * FROM webtoon_assets ORDER BY asset_id");
+  }
+  return createHash("sha256").update(JSON.stringify(state)).digest("hex");
 };
 const alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 const identifier = Array.from(randomBytes(16), byte => alphabet[byte % alphabet.length]).join("");
@@ -52,6 +64,11 @@ try {
   const imageResponse = await fetch(new URL("/api/admin/qr-notices/images", base), { method: "POST", headers: { cookie, origin: base.origin }, body: form });
   assert.equal(imageResponse.status, 201, "synthetic notice image upload"); imageId = (await imageResponse.json()).assetId;
   const image = { id: randomUUID(), type: "image", assetId: imageId };
+  if (finalBrowser) {
+    expect(await call("/api/admin/qr-notices", { method: "POST", cookie, body: { title: "  ", blocks: [first] } }), 400, "reject blank registered title");
+    expect(await call("/api/admin/qr-content", { method: "POST", cookie, body: { screen: "order_history", position: "top", type: "text", translations: { ko: " \n  " } } }), 400, "reject blank legacy source");
+    console.log("PASS blank registered and legacy source rejected");
+  }
   const createdNotice = await call("/api/admin/qr-notices", { method: "POST", cookie, body: { title: tag, blocks: [first, image, second] } }); expect(createdNotice, 201, "create notice");
   const noticeId = createdNotice.data.notice.id; noticeIds.push(noticeId);
   let current = await call(`/api/admin/qr-notices/${noticeId}`, { cookie }); expect(current, 200, "read notice");
@@ -79,7 +96,34 @@ try {
     areas.push({ screen, position, id: add.data.item.id });
   }
   const slug = tag.toLowerCase().replaceAll("_", "-");
-  const [webtoon] = await db.execute("INSERT INTO webtoons (slug,title_ko,thumbnail_asset_id,content_json,translations_json,qr_enabled,public_enabled) VALUES (?,?,?,?,?,1,0)", [slug, tag, randomUUID(), JSON.stringify([{ id: randomUUID(), assetId: randomUUID(), overlays: [] }]), "{}"]); webtoonId = Number(webtoon.insertId);
+  let legacyItem, topWebtoon, webtoonAsset;
+  if (finalBrowser) {
+    const created = await call("/api/admin/webtoons", { method: "POST", cookie, body: { titleKo: tag, slug } });
+    expect(created, 201, "create TEST comic");
+    webtoonId = Number(created.data.webtoon.id);
+    const panelPng = await sharp({ create: { width: 400, height: 600, channels: 3, background: "#e3edd5" } }).png().toBuffer();
+    const panelForm = new FormData(); panelForm.set("file", new Blob([panelPng], { type: "image/png" }), "scene.png");
+    const upload = await fetch(new URL(`/api/admin/webtoons/${webtoonId}/images`, base), { method: "POST", headers: { cookie, origin: base.origin }, body: panelForm });
+    assert.equal(upload.status, 200); webtoonAsset = (await upload.json()).asset.assetId;
+    const sceneId = randomUUID(), overlayId = randomUUID();
+    const caption = `${tag} 한국어 자막`, overlay = `${tag} 말풍선`;
+    const saved = await call(`/api/admin/webtoons/${webtoonId}`, { method: "PUT", cookie, body: {
+      revision: created.data.webtoon.revision, slug, titleKo: tag, thumbnailAssetId: webtoonAsset, sceneGapPx: 20,
+      panels: [{ id: sceneId, assetId: webtoonAsset, captionKo: caption, captionBox: { x: 10, y: 40, width: 80, height: 30, fontSize: 7, bold: true, color: "#111111" }, overlays: [{ id: overlayId, kind: "BUBBLE", textKo: overlay, x: 10, y: 10, width: 80, fontSize: 4, align: "center", color: "#111111", bubbleEnabled: true, bubbleColor: "#ffffff" }] }, { id: randomUUID(), assetId: webtoonAsset, overlays: [] }],
+      translations: { title: { en: { text: `${tag} English comic`, sourceHash: null } }, captions: { [sceneId]: { en: { text: `${tag} English caption`, sourceHash: null } } }, overlays: { [overlayId]: { en: { text: `${tag} English bubble`, sourceHash: null } } } },
+    } }); expect(saved, 200, "save TEST comic with captions");
+    expect(await call(`/api/admin/webtoons/${webtoonId}/visibility`, { method: "PATCH", cookie, body: { field: "qrEnabled", enabled: true, revision: saved.data.webtoon.revision } }), 200, "enable TEST QR comic");
+    const addTop = async body => {
+      const created = await call("/api/admin/qr-content", { method: "POST", cookie, body: { screen: "order_history", position: "top", ...body } });
+      expect(created, 201, "create extra top fixture"); itemIds.push(created.data.item.id);
+      const enabled = await call(`/api/admin/qr-content/${created.data.item.id}`, { method: "PATCH", cookie, body: { revision: created.data.item.revision, isActive: true } });
+      expect(enabled, 200, "enable extra top fixture"); return enabled.data.item;
+    };
+    legacyItem = await addTop({ type: "text", translations: { ko: `\n\n${tag} ${"긴안내문".repeat(32)}\n한국어 원문 전체`, en: `\n${tag} Legacy English heading\nEnglish body`, ja: `${tag} 日本語案内\n本文`, "zh-CN": `${tag} 简体说明\n正文`, "zh-TW": "   " } });
+    topWebtoon = await addTop({ type: "webtoon", webtoonId: String(webtoonId) });
+  } else {
+    const [webtoon] = await db.execute("INSERT INTO webtoons (slug,title_ko,thumbnail_asset_id,content_json,translations_json,qr_enabled,public_enabled) VALUES (?,?,?,?,?,1,0)", [slug, tag, randomUUID(), JSON.stringify([{ id: randomUUID(), assetId: randomUUID(), overlays: [] }]), "{}"]); webtoonId = Number(webtoon.insertId);
+  }
   const webtoonLink = await call("/api/admin/qr-content", { method: "POST", cookie, body: { screen: "order_history", position: "bottom", type: "webtoon", webtoonId: String(webtoonId) } }); expect(webtoonLink, 201, "create webtoon link"); itemIds.push(webtoonLink.data.item.id);
   expect(await call(`/api/admin/qr-content/${webtoonLink.data.item.id}`, { method: "PATCH", cookie, body: { revision: webtoonLink.data.item.revision, isActive: true } }), 200, "enable webtoon link");
   const bottomItems = await call("/api/admin/qr-content?screen=order_history&position=bottom", { cookie }); expect(bottomItems, 200, "bottom list");
@@ -92,9 +136,11 @@ try {
   result = await db.execute("INSERT INTO qr_codes (identifier,management_number,target_type,status,created_by_staff_id) VALUES (?,?,'TABLE_ORDER','IN_USE',?)", [identifier, tag, staffId]); codeId = Number(result[0].insertId);
   await db.execute("INSERT INTO qr_table_links (qr_code_id,table_id,assigned_by_staff_id) VALUES (?,?,?)", [codeId, tableId, staffId]);
   result = await db.execute("INSERT INTO table_sessions (table_id,status,session_kind,opened_by_staff_id) VALUES (?,'OPEN','DINE_IN',?)", [tableId, staffId]); visitId = Number(result[0].insertId);
+  if (bottomNavBrowser) await db.execute("UPDATE table_sessions SET person_count=0,baby_count=0,people_count_source='UNSET' WHERE session_id=? AND table_id=?", [visitId, tableId]);
   const scan = await fetch(new URL(`/tdkqrs/${identifier}`, base), { redirect: "manual", signal: AbortSignal.timeout(30000) });
   assert.equal(scan.status, 302, "TEST QR scan redirect");
   const qrCookie = scan.headers.get("set-cookie")?.split(";")[0]; assert.ok(/^tdkon_qr_session=/.test(qrCookie ?? ""), "TEST QR session missing");
+  const scanDestination = new URL(scan.headers.get("location"), base);
   const diagnoseHome = process.argv.includes("--diagnose-home");
   const topTitle = "20여년 김치찌개 하나로 지켜온 맛의 비결";
   const bottomTitle = "라면사리 맛있게 먹으려면~";
@@ -132,6 +178,103 @@ try {
   assert.deepEqual(order, onlySynthetic ? [webtoonLink.data.item.id, areas[1].id] : [areas[1].id, webtoonLink.data.item.id]);
   console.log(`PASS mixed notice and webtoon customer HTTP${onlySynthetic ? " and reordered sequence" : " sequence"}`);
   console.log("PASS real TEST QR scan and customer HTTP in three areas and five languages, fallback and style");
+  if (finalBrowser) {
+    assert.ok(["/qrorder", "/qrorder/order"].includes(scanDestination.pathname), "valid QR customer entry path");
+    console.log(`TEST scan destination: ${scanDestination.pathname}, same origin=${scanDestination.origin === base.origin}`);
+    const verify = bottomNavBrowser ? verifyBottomNavigationBrowser : verifyFinalNoticeBrowser;
+    const failures = await verify({ base, cookie, qrCookie, scanEntryPath: scanDestination.pathname, tag, item, legacyItem, topWebtoon, webtoonId, webtoonAsset, imageId, first, db, tableId, call, expect,
+      onTvState: state => { initialTvState = state; }, onVisitorHash: hash => { testVisitorHash = hash; } });
+    visibilityBrowserFailures.push(...failures);
+  }
+  if (process.argv.includes("--visibility-browser") || process.argv.includes("--visibility-api")) {
+    for (const screen of ["order", "order_history"]) {
+      const settings = await call(`/api/admin/qr-title/screens/${screen}`, { cookie });
+      expect(settings, 200, `AI display preference ${screen}`);
+      const key = screen === "order" ? "qr_order_menu_ai_display" : "qr_order_history_ai_display";
+      const [[stored]] = await db.execute("SELECT setting_value FROM system_settings WHERE setting_key=?", [key]);
+      assert.equal(settings.data.aiDisplay, stored ? stored.setting_value === "1" : screen === "order");
+      console.log(`PASS authenticated ADM AI display ${screen}: ${settings.data.aiDisplay}`);
+    }
+  }
+  if (process.argv.includes("--visibility-api")) {
+    const ordering = await call("/api/qr/order-auth", { cookie: qrCookie });
+    expect(ordering, 200, "authenticated QR ordering status");
+    console.log("TEST QR ordering policy", JSON.stringify({ allowed: ordering.data.availability?.allowed, authEnabled: ordering.data.authEnabled, authUnavailable: ordering.data.authUnavailable, representativeState: ordering.data.representativeState }));
+    for (const [screen, key] of [["order", "qr_order_menu_ai_display"], ["order_history", "qr_order_history_ai_display"]]) {
+      const [[before]] = await db.execute("SELECT setting_value,updated_by_staff_id,updated_at FROM system_settings WHERE setting_key=?", [key]);
+      assert.ok(before, "Only exercise existing TEST display preferences");
+      try {
+        for (const aiDisplay of [false, true]) {
+          const response = await call(`/api/admin/qr-title/screens/${screen}`, { method: "PUT", cookie, body: { aiDisplay } });
+          expect(response, 200, `save AI display ${screen}`);
+          assert.equal(response.data.aiDisplay, aiDisplay);
+          const [[stored]] = await db.execute("SELECT setting_value,updated_by_staff_id FROM system_settings WHERE setting_key=?", [key]);
+          assert.equal(stored.setting_value, aiDisplay ? "1" : "0");
+          assert.equal(Number(stored.updated_by_staff_id), staffId);
+          const read = await call(`/api/admin/qr-title/screens/${screen}`, { cookie });
+          expect(read, 200, `read saved AI display ${screen}`);
+          assert.equal(read.data.aiDisplay, aiDisplay);
+        }
+        console.log(`PASS TEST authenticated AI display OFF/ON persistence ${screen}`);
+      } finally {
+        await db.execute("UPDATE system_settings SET setting_value=?,updated_by_staff_id=?,updated_at=? WHERE setting_key=? AND updated_by_staff_id=?", [before.setting_value, before.updated_by_staff_id, before.updated_at, key, staffId]);
+        const [[after]] = await db.execute("SELECT setting_value,updated_by_staff_id,updated_at FROM system_settings WHERE setting_key=?", [key]);
+        assert.deepEqual(after, before, `Restore TEST preference ${screen}`);
+      }
+    }
+  }
+  if (process.argv.includes("--visibility-browser") || process.argv.includes("--history-accordion-browser")) {
+    const historyAccordionOnly = process.argv.includes("--history-accordion-browser");
+    await withPromotionChrome({ base, cookie: `${cookie}; ${qrCookie}`, viewport: { width: 390, height: 844, deviceScaleFactor: 1, mobile: true }, commandTimeoutMs: 55000 }, async ({ navigate, wait, evaluate, send, setViewport }) => {
+      if (!historyAccordionOnly) try {
+        await navigate("/tdkadm/qr/order-title");
+        await wait(`!!document.querySelector('button[aria-label="AI 도우미 표시"]')`, "ADM order setting");
+        if (await evaluate(`document.querySelector('button[aria-label="AI 도우미 표시"]').getAttribute('aria-checked')==='true'`)) {
+          await wait(`document.body.innerText.includes('예산 집행 미준비')`, "ADM runtime reason");
+        }
+        console.log("PASS authenticated ADM visibility settings and runtime reason");
+      } catch (error) {
+        visibilityBrowserFailures.push(`ADM: ${error.message}`);
+      }
+      for (const path of ["/qrorder", "/qrorder/order"]) {
+        try {
+          await navigate(path);
+          const topNotice = `document.querySelector('[data-qr-top-notice="${item.id}"] > button')`;
+          const expandHistoryNotice = async () => {
+            if (path !== "/qrorder") return;
+            await wait(`${topNotice}?.getAttribute('aria-expanded')==='false'`, "history notice initially collapsed");
+            assert.equal(await evaluate(`!!(${topNotice}).parentElement.querySelector('[data-qr-notice-body] img')`), false);
+            await evaluate(`(${topNotice}).click()`);
+          };
+          await expandHistoryNotice();
+          const target = `[...document.querySelectorAll(${JSON.stringify(path === "/qrorder" ? `[data-qr-top-notice="${item.id}"] [data-qr-notice-body] p` : 'section[aria-label="매장 안내"] p')})].find(p=>p.textContent===${JSON.stringify(first.text)})`;
+          await wait(`!!(${target})`, `customer notice ${path}`);
+          if (!historyAccordionOnly) assert.equal(await evaluate(`!!document.querySelector('section[aria-label="AI 도우미"]')`), false);
+          assert.ok(await evaluate(`!!document.querySelector('img[src*="${imageId}"]')`));
+          await evaluate(`(${target}).scrollIntoView({block:'center'})`);
+          const clip = await evaluate(`(()=>{const r=(${target}).getBoundingClientRect();return {x:r.x+scrollX,y:r.y+scrollY,width:r.width,height:r.height,scale:1}})()`);
+          const screenshot = await send("Page.captureScreenshot", { format: "png", clip });
+          const pixels = await sharp(Buffer.from(screenshot.data, "base64")).removeAlpha().raw().toBuffer();
+          assert.ok(pixels.some(value => value < 140), `notice text must be visibly painted ${path}`);
+          await send("Page.reload");
+          await expandHistoryNotice();
+          await wait(`!!(${target})`, `notice after reload ${path}`);
+          if (path.endsWith("/order")) {
+            for (const width of [360, 390, 430]) {
+              await setViewport({ width, height: 844, deviceScaleFactor: 1, mobile: true });
+              await send("Page.reload");
+              await wait(`!!(${target}) && !!document.querySelector('[data-qr-menu-page]')`, `order ready ${width}`);
+              await wait(`(()=>{const h=document.querySelector('[data-qr-fixed-hero]')?.getBoundingClientRect(),t=document.querySelector('[data-qr-menu-background-anchor="title"]')?.getBoundingClientRect(),b=document.querySelector('[data-qr-menu-backdrop]')?.getBoundingClientRect();return h&&t&&b&&Math.abs((h.top+h.bottom-t.top-t.bottom)/2)<=1&&Math.abs((t.top+t.bottom)/2-b.top)<=1})()`, `initial center ${width}`);
+              assert.ok(await evaluate(`!!document.querySelector('[data-qr-cart-sheet]')`));
+            }
+          }
+          console.log(`PASS authenticated QR DOM, painted notice and reload ${path}`);
+        } catch (error) {
+          visibilityBrowserFailures.push(`${path}: ${error.message}`);
+        }
+      }
+    });
+  }
   const changed = { ...first, text: `${tag} changed` };
   expect(await call(`/api/admin/qr-notices/${noticeId}`, { method: "PATCH", cookie, body: { blocks: [second, image, changed] } }), 200, "edit source");
   const stale = await call("/api/qr/content?screen=order_history&position=top&locale=en", { cookie: qrCookie }); expect(stale, 200, "stale translation fallback");
@@ -208,6 +351,9 @@ try {
     console.log("PASS ADM home notice preview text and image");
 
     await navigate("/qrorder");
+    const topNoticeButton = `document.querySelector('[data-qr-top-notice="${item.id}"] > button')`;
+    await wait(`${topNoticeButton}?.getAttribute('aria-expanded')==='false'`, "customer home notice heading initially collapsed");
+    await evaluate(`(${topNoticeButton}).click()`);
     await wait(`document.body?.innerText.includes(${JSON.stringify(changed.text)})`, "customer home notice");
     await wait(`document.querySelectorAll('section[aria-label="매장 안내"]').length >= 2`, "customer home top and bottom");
     await wait(`!!document.querySelector('[data-qr-bottom-nav] > button:nth-child(3)')`, "customer language control");
@@ -250,7 +396,9 @@ try {
       await send("Page.reload");
       await wait(`[${contentSwitch(topManager, tag)},${contentSwitch(bottomManager, tag)}].every(item=>item?.getAttribute('aria-checked')==='true')`, "both ON settings persisted after reload");
       await navigate("/qrorder");
-      await wait(`document.querySelectorAll('section[aria-label="매장 안내"] img[src*="${imageId}"]').length === 2`, "both ON links visible in the customer QR");
+      await wait(`${topNoticeButton}?.getAttribute('aria-expanded')==='false'`, "ON top link heading visible in the customer QR");
+      await evaluate(`(${topNoticeButton}).click()`);
+      await wait(`document.querySelectorAll('section[aria-label="매장 안내"] img[src*="${imageId}"]').length === 2`, "both ON links visible in the customer QR after expanding");
       const mixed = await evaluate(`(() => {const card=${namedCard};const area=card.closest('section[aria-label="매장 안내"]');return Boolean(area?.querySelector('img[src*="${imageId}"]'));})()`);
       assert.ok(mixed, "real webtoon and synthetic notice share the bottom section");
       console.log("PASS synthetic home top and bottom OFF/ON, saved ADM reload, customer refresh and mixed bottom");
@@ -264,7 +412,15 @@ try {
   for (const area of areas.slice(1)) {
     const list = await call(`/api/admin/qr-content?screen=${area.screen}&position=${area.position}`, { cookie });
     const existing = list.data.items.find(value => value.id === area.id); assert.ok(existing);
-    expect(await call(`/api/admin/qr-content/${area.id}?revision=${existing.revision}`, { method: "DELETE", cookie }), 200, "unlink other area");
+    const disabled = await call(`/api/admin/qr-content/${area.id}`, { method: "PATCH", cookie, body: { revision: existing.revision, isActive: false } });
+    expect(disabled, 200, "disable link in other area");
+    const hidden = await call(`/api/qr/content?screen=${area.screen}&position=${area.position}&locale=ko`, { cookie: qrCookie });
+    expect(hidden, 200, "customer OFF in other area");
+    assert.ok(!hidden.data.items.some(value => value.id === area.id));
+    expect(await call(`/api/admin/qr-content/${area.id}?revision=${disabled.data.item.revision}`, { method: "DELETE", cookie }), 200, "unlink other area");
+    const unlinked = await call(`/api/qr/content?screen=${area.screen}&position=${area.position}&locale=ko`, { cookie: qrCookie });
+    expect(unlinked, 200, "customer after unlink");
+    assert.ok(!unlinked.data.items.some(value => value.id === area.id));
   }
   const bottomList = await call("/api/admin/qr-content?screen=order_history&position=bottom", { cookie });
   const webtoonItem = bottomList.data.items.find(value => value.id === webtoonLink.data.item.id); assert.ok(webtoonItem);
@@ -272,7 +428,24 @@ try {
   expect(await call(`/api/admin/qr-notices/${noticeId}`, { method: "DELETE", cookie }), 200, "delete unlinked notice");
   assert.equal((await fetch(new URL(`/api/qr/notices/images/${imageId}`, base), { cache: "no-store" })).status, 404, "synthetic image removed");
   console.log("PASS OFF, unlink, and delete original");
+  assert.deepEqual(visibilityBrowserFailures, [], "Authenticated browser verification failures");
 } finally {
+  if (tableId && finalBrowser) {
+    if (initialTvState) {
+      const [[attempt]] = await db.execute("SELECT issuance_id FROM qr_order_auth_attempts WHERE table_id=?", [tableId]);
+      if (attempt) await db.execute(`UPDATE tv_qr_auth_code_state SET issuance_id=?,code=?,issued_at=?,last_requested_at=?,expires_at=?,state_version=?,updated_at=?
+        WHERE state_id=1 AND ((issuance_id=? AND state_version=?) OR (issuance_id IS NULL AND state_version=?))`,
+      [initialTvState.issuance_id, initialTvState.code, initialTvState.issued_at, initialTvState.last_requested_at, initialTvState.expires_at, initialTvState.state_version, initialTvState.updated_at, attempt.issuance_id, Number(initialTvState.state_version) + 1, Number(initialTvState.state_version) + 2]);
+    }
+    await db.execute("DELETE FROM qr_order_auth_attempts WHERE table_id=?", [tableId]);
+    await db.execute("DELETE FROM qr_table_order_claims WHERE table_id=?", [tableId]);
+    const [orders] = await db.execute("SELECT o.qr_order_id FROM qr_orders o JOIN qr_sessions s ON s.qr_session_id=o.qr_session_id WHERE s.table_id=? AND o.status='PENDING'", [tableId]);
+    for (const order of orders) {
+      await db.execute("DELETE FROM qr_order_item_options WHERE qr_order_item_id IN (SELECT qr_order_item_id FROM qr_order_items WHERE qr_order_id=?)", [order.qr_order_id]);
+      await db.execute("DELETE FROM qr_order_items WHERE qr_order_id=?", [order.qr_order_id]);
+      await db.execute("DELETE FROM qr_orders WHERE qr_order_id=? AND status='PENDING'", [order.qr_order_id]);
+    }
+  }
   if (tableId) {
     await db.execute("DELETE FROM qr_sessions WHERE table_id=?", [tableId]);
     if (visitId) await db.execute("DELETE FROM table_sessions WHERE session_id=? AND table_id=?", [visitId, tableId]);
@@ -285,7 +458,12 @@ try {
     await db.execute("DELETE FROM dining_tables WHERE table_id=? AND table_no=?", [tableId, tag]);
   }
   for (const id of itemIds) await db.execute("DELETE FROM qr_content_items WHERE content_item_id=? AND created_by_staff_id=?", [id, staffId]);
-  if (webtoonId) await db.execute("DELETE FROM webtoons WHERE webtoon_id=? AND slug=?", [webtoonId, tag.toLowerCase().replaceAll("_", "-")]);
+  if (webtoonId && finalBrowser && adminCookie) {
+    const current = await call(`/api/admin/webtoons/${webtoonId}`, { cookie: adminCookie });
+    expect(current, 200, "read test comic for cleanup");
+    assert.equal(current.data.webtoon.slug, tag.toLowerCase().replaceAll("_", "-"));
+    expect(await call(`/api/admin/webtoons/${webtoonId}`, { method: "DELETE", cookie: adminCookie, body: { revision: current.data.webtoon.revision } }), 200, "clean test comic and assets");
+  } else if (webtoonId) await db.execute("DELETE FROM webtoons WHERE webtoon_id=? AND slug=?", [webtoonId, tag.toLowerCase().replaceAll("_", "-")]);
   if (staffId) {
     const [browserNotices] = await db.execute("SELECT notice_id FROM qr_notices WHERE updated_by_staff_id=? AND translations_json LIKE ?", [staffId, `%${tag} browser%`]);
     for (const row of browserNotices) noticeIds.push(String(row.notice_id));
@@ -299,7 +477,12 @@ try {
     await db.execute("DELETE FROM staff WHERE staff_id=? AND staff_code=?", [staffId, tag]);
     const [[remaining]] = await db.execute("SELECT COUNT(*) n FROM staff WHERE staff_id=? AND staff_code=?", [staffId, tag]); assert.equal(Number(remaining.n), 0);
   }
-  if (baseline) assert.equal(await snapshot(), baseline, "existing TEST notice and content rows changed during verification");
+  if (baseline) assert.equal(await snapshot(), baseline, "existing TEST notice, content or webtoon rows changed during verification");
+  if (testVisitorHash) {
+    await db.execute("DELETE FROM qr_visit_sessions WHERE token_hash=? AND NOT EXISTS (SELECT 1 FROM qr_wait_orders WHERE qr_wait_orders.visitor_id=qr_visit_sessions.visitor_id)", [testVisitorHash]);
+    const [[remaining]] = await db.execute("SELECT COUNT(*) n FROM qr_visit_sessions WHERE token_hash=?", [testVisitorHash]);
+    assert.equal(Number(remaining.n), 0, "only the fixture browser visitor and its analytics are removed");
+  }
   await db.end();
   console.log("Synthetic staff, sessions, trust, audit, content and notices cleaned up; existing notice and content hashes preserved");
 }

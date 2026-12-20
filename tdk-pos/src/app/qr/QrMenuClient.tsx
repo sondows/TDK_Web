@@ -24,7 +24,7 @@ import QrBottomNavigation from "@/app/qrorder/QrBottomNavigation";
 import QrHomeContent, { type QrHomeContentItem } from "@/app/qrorder/QrHomeContent";
 import QrWebtoonSection from "@/app/qrorder/QrWebtoonSection";
 import QrMenuAddIcon from "@/components/QrMenuAddIcon";
-import { qrTitleCenteredBackdropLocalTop, qrTitleElasticOffset, qrTitleHeroOverlap, qrTitleInitialCardTop, qrTitleInitialDocumentScroll, qrTitleInitialScroll, type QrPublicTitleSettings } from "@/lib/qr-title-model";
+import { qrTitleCenteredBackdropLocalTop, qrTitleHeroOverlap, qrTitleInitialCardTop, qrTitleInitialDocumentScroll, qrTitleInitialScroll, type QrPublicTitleSettings } from "@/lib/qr-title-model";
 import type { QrPublicNotice } from "@/lib/qr-notice-model";
 import { DEFAULT_QR_AUTH_GUIDE, type QrAuthGuide } from "@/lib/qr-auth-guide-model";
 import { createQrAuthRequestStorage } from "@/lib/qr-auth-request-storage";
@@ -32,6 +32,7 @@ import { QR_OTHER_REPRESENTATIVE_MESSAGE } from "@/lib/qr-table-order-claim-poli
 import { QR_ORDERING_UNAVAILABLE, type QrOrderingStatus } from "@/lib/qr-ordering-policy";
 import { canRequestQrPromotionPreview, mapQrPromotionDiscounts, qrPromotionRequestKey } from "@/lib/qr-promotion-preview-model";
 import { isCurrentQrPromotionResponse, requestQrPromotionPreview, type QrPromotionPreview } from "@/lib/qr-promotion-preview-request";
+import { resolvePromotionName } from "@/lib/promotion-name-localization";
 import { qrAgeGuidanceText, qrAuthErrorKey, qrText } from "@/lib/qr-copy";
 
 const copy: Record<QrLocale, Record<string, string>> = {
@@ -259,7 +260,6 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
   const catalogRequestSequenceRef = useRef(0);
   const categoryTabNavRef = useRef<HTMLElement>(null);
   const qrMainRef = useRef<HTMLElement>(null);
-  const elasticResetTimerRef = useRef<number | null>(null);
   const categoryTabRefs = useRef(new Map<number, HTMLButtonElement>());
   const menuRowRefs = useRef(new Map<number, HTMLElement>());
   const menuBottomSpacerRef = useRef<HTMLDivElement>(null);
@@ -283,9 +283,11 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
     const main = hero.closest<HTMLElement>("main");
     if (!main) return;
     const previousMinHeight = main.style.minHeight;
-    root.style.overscrollBehaviorY = "contain";
+    const previousHeroHeight = main.style.getPropertyValue("--qr-order-hero-height");
+    root.style.overscrollBehaviorY = tableOrderMode ? "none" : "contain";
 
     let heroHeight = hero.getBoundingClientRect().height;
+    if (tableOrderMode) main.style.setProperty("--qr-order-hero-height", `${heroHeight}px`);
     let heroWidth = hero.getBoundingClientRect().width;
     let overlap = qrTitleHeroOverlap(heroWidth);
     let cardTop = qrTitleInitialCardTop(heroHeight);
@@ -304,9 +306,31 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
     };
     let initialScroll = tableOrderMode ? centeredScroll() : qrTitleInitialScroll(heroHeight, overlap, cardTop);
     reserveScrollRange(initialScroll);
-    if (navigation?.type !== "back_forward") {
+    if (tableOrderMode || navigation?.type !== "back_forward") {
       window.scrollTo({ top: initialScroll, behavior: "instant" });
     }
+
+    let initialFrame = 0;
+    const cancelInitialAlignment = () => { if (initialFrame) window.cancelAnimationFrame(initialFrame); initialFrame = 0; };
+    if (tableOrderMode) {
+      initialFrame = window.requestAnimationFrame(() => {
+        initialFrame = 0;
+        const target = centeredScroll();
+        reserveScrollRange(target);
+        window.scrollTo({ top: target, behavior: "instant" });
+      });
+      window.addEventListener("touchstart", cancelInitialAlignment, { passive: true });
+      window.addEventListener("wheel", cancelInitialAlignment, { passive: true });
+      window.addEventListener("pointerdown", cancelInitialAlignment, { passive: true });
+      window.addEventListener("keydown", cancelInitialAlignment);
+    }
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (!tableOrderMode || !event.persisted) return;
+      const target = centeredScroll();
+      reserveScrollRange(target);
+      window.scrollTo({ top: target, behavior: "instant" });
+    };
+    window.addEventListener("pageshow", onPageShow);
 
     const resizeObserver = new ResizeObserver(() => {
       const nextHeight = hero.getBoundingClientRect().height;
@@ -316,6 +340,7 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
       const nextCardTop = qrTitleInitialCardTop(nextHeight);
       const currentScroll = window.scrollY;
       const oldInitialScroll = initialScroll;
+      if (tableOrderMode) main.style.setProperty("--qr-order-hero-height", `${nextHeight}px`);
       const nextInitialScroll = tableOrderMode ? centeredScroll() : qrTitleInitialScroll(nextHeight, nextOverlap, nextCardTop);
       reserveScrollRange(nextInitialScroll);
       const oldContentTop = tableOrderMode ? heroHeight : heroHeight - overlap;
@@ -342,7 +367,15 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
       resizeObserver.disconnect();
       window.removeEventListener("resize", onViewportResize);
       window.visualViewport?.removeEventListener("resize", onViewportResize);
+      window.removeEventListener("pageshow", onPageShow);
+      window.removeEventListener("touchstart", cancelInitialAlignment);
+      window.removeEventListener("wheel", cancelInitialAlignment);
+      window.removeEventListener("pointerdown", cancelInitialAlignment);
+      window.removeEventListener("keydown", cancelInitialAlignment);
+      cancelInitialAlignment();
       main.style.minHeight = previousMinHeight;
+      if (previousHeroHeight) main.style.setProperty("--qr-order-hero-height", previousHeroHeight);
+      else main.style.removeProperty("--qr-order-hero-height");
       root.style.overscrollBehaviorY = previousOverscroll;
     };
   }, [tableOrderMode, titleData.photos.length]);
@@ -387,61 +420,6 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
       window.removeEventListener("scroll", onScroll);
       if (frame) window.cancelAnimationFrame(frame);
       content.style.removeProperty("--qr-menu-backdrop-top");
-    };
-  }, [tableOrderMode, titleData.photos.length]);
-
-  useEffect(() => {
-    if (!tableOrderMode || !titleData.photos.length) return;
-    const content = document.querySelector<HTMLElement>("[data-qr-content]");
-    if (!content) return;
-    const previousTransition = content.style.transition;
-    const previousTransform = content.style.transform;
-    let startY: number | null = null;
-    let active = false;
-    const finish = () => {
-      startY = null;
-      if (!active) return;
-      active = false;
-      content.style.transition = "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)";
-      content.style.transform = "translateY(0px)";
-      if (elasticResetTimerRef.current !== null) window.clearTimeout(elasticResetTimerRef.current);
-      elasticResetTimerRef.current = window.setTimeout(() => {
-        content.style.transform = previousTransform;
-        content.style.transition = previousTransition;
-        elasticResetTimerRef.current = null;
-      }, 240);
-    };
-    const onStart = (event: TouchEvent) => {
-      const target = event.target;
-      if (!(target instanceof Element) || target.closest("button, a, input, select, textarea, [role=button], [contenteditable=true], [data-qr-fixed-hero]")) {
-        startY = null;
-        return;
-      }
-      startY = event.touches[0]?.clientY ?? null;
-    };
-    const onMove = (event: TouchEvent) => {
-      const y = event.touches[0]?.clientY;
-      if (startY === null || y === undefined || window.scrollY > 1 || y <= startY) return;
-      if (y - startY < 4 && !active) return;
-      active = true;
-      event.preventDefault();
-      if (elasticResetTimerRef.current !== null) window.clearTimeout(elasticResetTimerRef.current);
-      content.style.transition = "none";
-      content.style.transform = `translateY(${qrTitleElasticOffset(y - startY)}px)`;
-    };
-    content.addEventListener("touchstart", onStart, { passive: true });
-    content.addEventListener("touchmove", onMove, { passive: false });
-    content.addEventListener("touchend", finish, { passive: true });
-    content.addEventListener("touchcancel", finish, { passive: true });
-    return () => {
-      content.removeEventListener("touchstart", onStart);
-      content.removeEventListener("touchmove", onMove);
-      content.removeEventListener("touchend", finish);
-      content.removeEventListener("touchcancel", finish);
-      if (elasticResetTimerRef.current !== null) window.clearTimeout(elasticResetTimerRef.current);
-      elasticResetTimerRef.current = null;
-      content.style.transform = previousTransform;
-      content.style.transition = previousTransition;
     };
   }, [tableOrderMode, titleData.photos.length]);
 
@@ -512,7 +490,7 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
     document.body.style.overflow = "hidden";
     document.documentElement.style.overflow = "hidden";
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !clearCartDialogOpen) closeCartSheet();
+      if (event.key === "Escape" && !clearCartDialogOpen && !window.history.state?.tdkQrCartWebtoon) closeCartSheet();
     };
     const onPopState = (event: PopStateEvent) => {
       // A nested QR notice sheet may pop back to this still-open cart entry.
@@ -1777,7 +1755,7 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
     <p className="text-lg font-bold">{qrText(locale, "browseEnded")}</p>
   </main>;
 
-  return <main className="isolate min-h-svh bg-white text-slate-900" data-qr-menu-main ref={qrMainRef} style={{ paddingBottom: tableOrderMode ? `calc(${cartPeekHeight}px + env(safe-area-inset-bottom))` : `${cartPeekHeight + 40}px`, ...(titleData.photos.length > 0 ? { paddingTop: tableOrderMode ? "75vw" : "calc(75vw - clamp(32px, 8vw, 40px))" } : {}) }}>
+  return <main className="isolate min-h-svh bg-white text-slate-900" data-qr-menu-main ref={qrMainRef} style={{ paddingBottom: tableOrderMode ? `calc(${cartPeekHeight}px + env(safe-area-inset-bottom))` : `${cartPeekHeight + 40}px`, ...(titleData.photos.length > 0 ? { paddingTop: tableOrderMode ? "var(--qr-order-hero-height, 75vw)" : "calc(75vw - clamp(32px, 8vw, 40px))" } : {}) }}>
     {tableOrderMode && quickAddFeedback && <div aria-live="polite" className="fixed inset-x-0 z-20 mx-auto w-fit max-w-[calc(100vw-2rem)] rounded-full bg-slate-900/90 px-4 py-2 text-center text-sm font-semibold text-white shadow-lg" role="status" style={{ bottom: `calc(${cartPeekHeight}px + env(safe-area-inset-bottom) + 0.5rem)` }}>{quickAddFeedback}</div>}
     {titleData.photos.length > 0 && <QrTitleCarousel exitDisabled={tableOrderMode && !cartReady} fixedHero locale={locale} onExitRequest={!waitingMode ? requestQrExit : undefined} photos={titleData.photos} />}
     <div className="relative z-10" data-qr-content>
@@ -1874,7 +1852,7 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
               <div className="col-start-1 row-start-1 flex min-w-0 flex-col">
                 <strong className="block min-w-0 break-words text-sm leading-5">{displayMenuName(menu)}</strong>
                 {optionNames.length > 0 && <span className="mt-0.5 block min-w-0 break-words text-xs font-normal leading-4 text-slate-500">{optionNames.join(" · ")}</span>}
-                {lineDiscounts.map(discount => <span className="mt-0.5 block min-w-0 break-words text-xs font-semibold leading-4 text-red-700" key={`${discount.promotionId}-name`}>{discount.name}</span>)}
+                {lineDiscounts.map(discount => <span className="mt-0.5 block min-w-0 break-words text-xs font-semibold leading-4 text-red-700" key={`${discount.promotionId}-name`}>{resolvePromotionName(discount, locale)}</span>)}
               </div>
               <div className="col-start-2 row-start-1 flex h-9 w-[104px] items-center justify-center gap-1 self-center">
                 <button aria-label={menu.name + " " + t.qty + " -"} className="h-9 w-9 shrink-0 rounded-full bg-slate-100 font-bold" onClick={() => changeCartQty(line, -1)} type="button">-</button>
@@ -1889,7 +1867,7 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
               <button aria-label={menu.name + " " + t.remove} className="col-start-4 row-start-1 grid h-9 w-9 shrink-0 place-items-center rounded-lg text-[#8B95A3] transition-colors hover:text-[#687280] active:text-[#687280] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#687280]" onClick={() => removeCartLine(line)} type="button"><svg aria-hidden="true" className="h-5 w-5" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2m3 0-1 14H6L5 6m5 4v7m4-7v7" /></svg></button>
             </div>;
           })}{promotionPreview.mappedDiscounts?.unassigned.map((discount, index) => <div className="flex items-baseline justify-between gap-2 py-2 text-xs font-semibold text-red-700" data-qr-promotion-unassigned="true" key={`${discount.promotionId}-${index}`}>
-            <span className="min-w-0 break-words">{discount.name}</span><span className="shrink-0 whitespace-nowrap tabular-nums">−{formatQrCartPrice(discount.amount, locale)}</span>
+            <span className="min-w-0 break-words">{resolvePromotionName(discount, locale)}</span><span className="shrink-0 whitespace-nowrap tabular-nums">−{formatQrCartPrice(discount.amount, locale)}</span>
           </div>)}</div>}
         </div>
         <div className="shrink-0 border-t border-slate-200 bg-white px-4 pb-2 pt-3"><div className="mx-auto max-w-xl">
@@ -1914,7 +1892,7 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
           {!waitingMode && !tableOrderMode && <a className="mt-3 flex min-h-11 items-center justify-center rounded-xl bg-amber-50 text-sm font-bold text-amber-900" href="/qr/wait">{qrText(locale, "waitQrLink")}</a>}
         </div></div>
       </div>
-    {tableOrderMode && <QrWebtoonSection showHistoryCards={false} homeHref="/qrorder" storeName={titleData.storeName} />}
+    {tableOrderMode && <QrWebtoonSection showHistoryCards={false} homeHref="/qrorder" returnToCart={cartSheetOpen} storeName={titleData.storeName} />}
     {tableOrderMode && <QrBottomNavigation mode="order" inactive={!cartSheetOpen} homeDisabled={!cartReady || cartTableId === null || tableOrderBusy} sendDisabled={!cartReady || !cart.length || tableOrderBusy || cartTableId === null || !orderingStatus?.availability.allowed || orderingStatus.authUnavailable || ["OWN_PENDING", "OTHER_PENDING", "OTHER_CONFIRMED", "STALE"].includes(representativeState)} covered={visitorDialogOpen || qrAuthDialogOpen} onHome={() => {
       try { if (cartStorageKey) localStorage.setItem(cartStorageKey, JSON.stringify(cart)); }
       catch { if (cart.length) { setHistoryNoticeMessage("장바구니를 저장할 수 없어 이동하지 못했습니다. 브라우저 저장 공간을 확인해 주세요."); return; } }

@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import { readFile, readdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { inflateSync } from "node:zlib";
 import { build } from "esbuild";
 import QRCode from "qrcode";
 import sharp from "sharp";
@@ -13,6 +14,20 @@ import { withPromotionChrome } from "./promotion-admin-browser.mjs";
 // replacing Next Image. No database, production tokens, or user data are used.
 const value = "https://example.com/tdkqrs/23456789ABCDEFGH";
 const png = await QRCode.toDataURL(value, { width: 1000, margin: 4, errorCorrectionLevel: "H" });
+function pdfImagePositions(pdf) {
+  const raw = pdf.toString("latin1");
+  const marker = /stream\r?\n/g;
+  const positions = [];
+  while (marker.exec(raw) !== null) {
+    const end = raw.indexOf("endstream", marker.lastIndex);
+    try {
+      const stream = inflateSync(pdf.subarray(marker.lastIndex, end)).toString("latin1");
+      const image = stream.match(/([\d.]+) 0 0 -[\d.]+ ([\d.]+) ([\d.]+) cm\s+0 0 0 RG[\s\S]*?\/X\d+ Do/);
+      if (image) positions.push({ x: Number(image[2]), y: Number(image[3]) });
+    } catch { /* Binary image streams are not page drawing commands. */ }
+  }
+  return positions;
+}
 const entry = `
   import React from 'react'; import {createRoot} from 'react-dom/client';
   import Modal from './src/app/admin/qr-codes/QrCodeLabelPrintModal';
@@ -86,6 +101,64 @@ try {
     assert.ok(pdf.includes(Buffer.from("/Subtype /Image")), "PDF must embed an image");
     assert.equal((pdf.toString("latin1").match(/\/Type \/Page\b/g) || []).length, 2);
     await send("Emulation.setEmulatedMedia", { media: "screen" });
+    const setRange = async (axis, value) => evaluate(`(() => {const e=document.querySelector('#qr-label-offset-${axis}'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e, '${value}'); e.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+    const setSize = async value => evaluate(`(() => {const e=document.querySelector('[aria-label="QR 크기(mm)"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e, '${value}'); e.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+    await setSize(35);
+    const positions = [[0,0],[-1,0],[1,0],[0,-1],[0,1],[-1,0.5]];
+    const pdfPositions = {};
+    for (const [x,y] of positions) {
+      await setRange('x', x); await setRange('y', y);
+      await send("Emulation.setEmulatedMedia", { media: "print" });
+      const rects = await evaluate(`(() => [...document.querySelectorAll('.qr-label-print-job-page')].map(page=>{const a=page.getBoundingClientRect(), b=page.querySelector('img').getBoundingClientRect();return {x:b.x-a.x,y:b.y-a.y}}))()`);
+      const px = 96/25.4;
+      for (const rect of rects) { assert.ok(Math.abs(rect.x - (2.5+x)*px)<0.15, JSON.stringify({x,y,rect})); assert.ok(Math.abs(rect.y - (2.5+y)*px)<0.15, JSON.stringify({x,y,rect})); }
+      if ((x === 0 && y === 0) || (x === -1 && y === 0.5)) {
+        const result = await send("Page.printToPDF", { preferCSSPageSize: true, printBackground: true });
+        const buffer = Buffer.from(result.data, "base64");
+        pdfPositions[x === 0 ? "center" : "offset"] = pdfImagePositions(buffer);
+        await writeFile(resolve(`.codex-backups/qr-align-${x === 0 ? 'center' : 'offset'}.pdf`), buffer);
+      }
+      await send("Emulation.setEmulatedMedia", { media: "screen" });
+      const previewTransform = await evaluate("getComputedStyle(document.querySelector('.qr-label-preview .qr-label-print-content')).transform");
+      const [tx,ty] = previewTransform.match(/matrix\(([^)]+)\)/)[1].split(',').map(Number).slice(4);
+      assert.ok(Math.abs(tx-x*px)<0.02 && Math.abs(ty-y*px)<0.02);
+    }
+    assert.equal(pdfPositions.center.length, 2); assert.equal(pdfPositions.offset.length, 2);
+    for (let i=0;i<2;i++) {
+      const mmPerUnit = 0.24 * 25.4 / 72;
+      assert.ok(Math.abs((pdfPositions.offset[i].x-pdfPositions.center[i].x)*mmPerUnit+1)<0.02);
+      assert.ok(Math.abs((pdfPositions.offset[i].y-pdfPositions.center[i].y)*mmPerUnit-0.5)<0.02);
+    }
+    await navigate('/?count=2');
+    await wait('document.querySelector("#qr-label-offset-x")?.value === "-1" && document.querySelector("#qr-label-offset-y")?.value === "0.5"', 'offsets restored');
+    await wait('[...document.querySelectorAll("button")].some(b => b.textContent.trim() === "2장 인쇄" && !b.disabled)', "restored images ready");
+    assert.equal(await evaluate("document.body.innerText.includes('일부가 잘릴 수 있습니다')"), true);
+    await evaluate('window.confirmCount=0; window.confirm=()=>{window.confirmCount++;return false}');
+    await click('[...document.querySelectorAll("button")].find(b=>b.textContent.trim()==="2장 인쇄")');
+    assert.equal(await evaluate("window.confirmCount"), 1); assert.equal(await evaluate("window.printCalls"), 0);
+    await evaluate('window.confirm=()=>true');
+    await click('[...document.querySelectorAll("button")].find(b=>b.textContent.trim()==="2장 인쇄")');
+    await wait('window.printCalls === 1', 'confirmed clipping print');
+    await evaluate("window.dispatchEvent(new Event('afterprint')); window.printCalls=0");
+    await wait('[...document.querySelectorAll("button")].some(b => b.textContent.trim() === "2장 인쇄" && !b.disabled)', 'print dialog closed');
+    await send("Emulation.setDeviceMetricsOverride", {width:360,height:800,deviceScaleFactor:1,mobile:true});
+    assert.equal(await evaluate("document.querySelector('[role=dialog]').scrollWidth <= document.querySelector('[role=dialog]').clientWidth"), true);
+    await send("Emulation.clearDeviceMetricsOverride");
+    await click('[...document.querySelectorAll("button")].find(b=>b.textContent.trim()==="위치 초기화")');
+    assert.equal(await evaluate('document.querySelector("#qr-label-offset-x").value'), "0");
+    assert.equal(await evaluate('document.querySelector("#qr-label-offset-y").value'), "0");
+    assert.equal(await evaluate("document.body.innerText.includes('일부가 잘릴 수 있습니다')"), false);
+    await setSize(38); await setRange('x', -1);
+    assert.equal(await evaluate("document.body.innerText.includes('일부가 잘릴 수 있습니다')"), false);
+    await setSize(40);
+    assert.equal(await evaluate("document.body.innerText.includes('일부가 잘릴 수 있습니다')"), true);
+    await setSize(35); await setRange('x', 3);
+    assert.equal(await evaluate("document.body.innerText.includes('일부가 잘릴 수 있습니다')"), true);
+    await evaluate("localStorage.setItem('tdk:qr-label-offset-x-mm:v1','3.5'); localStorage.setItem('tdk:qr-label-offset-y-mm:v1','0.25')");
+    await navigate('/?count=2');
+    await wait('[...document.querySelectorAll("button")].some(b => b.textContent.trim() === "2장 인쇄" && !b.disabled)', 'invalid stored values restored');
+    assert.equal(await evaluate('document.querySelector("#qr-label-offset-x").value'), "0");
+    assert.equal(await evaluate('document.querySelector("#qr-label-offset-y").value'), "0");
     await click('[...document.querySelectorAll("button")].find(b=>b.textContent.trim()==="2장 인쇄")');
     await wait('window.printCalls === 1', "print request after recheck");
     assert.equal(await evaluate("document.querySelectorAll('.qr-label-print-job img').length"), 2);

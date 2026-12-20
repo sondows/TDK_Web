@@ -15,6 +15,7 @@ function route(member, visits = []) {
     "@/lib/qr-menu-catalog": { loadQrMenuCatalog:async () => ({}) },
     "@/lib/qr-wait-order-data": { enrichQrCatalog:() => ({}), validateQrWaitCart:() => [{ line:{ menuId:1, qty:1 }, unitPrice:1000 }], qrWaitCartTotal:() => 1000 },
     "@/lib/promotion-store": { findOpenPromotionSession:async () => null, publicPromotionRules:async () => [], previewOrderPromotions:async () => [] },
+    "@/lib/qr-promotion-names": { loadQrPromotionNames:async () => new Map(), withQrPromotionNames:item => item },
     "@/db/schema": { tableSessions:{ sessionId:"id", tableId:"table", status:"status", sessionKind:"kind" } },
     "drizzle-orm": { and:(...args) => args, eq:(...args) => args },
     "@/db": { db:{ transaction:async fn => fn({ select:() => ({ from:() => ({ where:() => ({ limit:async () => visits }) }) }) }) } },

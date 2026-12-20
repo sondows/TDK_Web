@@ -1,5 +1,8 @@
+import type { PromotionNameTranslations } from "@/lib/promotion-name-localization";
+
 export type QrConfirmedPromotion = {
   name: string;
+  nameTranslations?: PromotionNameTranslations;
   promotionId: number;
   revision: number;
   amount: number;

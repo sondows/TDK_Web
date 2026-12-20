@@ -214,7 +214,86 @@ try {
     return sale;
   };
 
-  if (process.argv.includes("--hos-detail-consistency")) {
+  if (process.argv.includes("--promotion-names-only")) {
+    const names = { en: "Buy 2, Get 1 Free", ja: "2個購入で1個無料", "zh-CN": "买二送一", "zh-TW": "買二送一" };
+    const getRule = async id => (await call(`/api/admin/promotions/${id}`, { cookie: admin })).data.promotion;
+    const createTranslated = (await call("/api/admin/promotions", { cookie: admin, body: { ...config, name: tag + " translated draft", enabled: false, nameTranslations: names }, status: 201 })).data.promotion;
+    assert.deepEqual(createTranslated.nameTranslations, names);
+    assert.equal(createTranslated.nameTranslationsRevision, 1);
+    assert.deepEqual((await getRule(createTranslated.id)).nameTranslations, names);
+    assert.deepEqual(rule.nameTranslations, {});
+    assert.equal(rule.nameTranslationsRevision, 0);
+    const visit = await table();
+    const customer = await qrCustomer(visit);
+    await order(visit.sessionId, [sea(2)]);
+    assert.equal((await summary(visit.sessionId)).discount, 0);
+    const beforeEvents = await events(visit.sessionId);
+    const beforeVersions = await query("SELECT * FROM promotion_versions WHERE promotion_id=? ORDER BY revision", [rule.id]);
+    const updateNames = async translations => revise({ ...config, nameTranslations: translations, nameTranslationsRevision: rule.nameTranslationsRevision });
+    await updateNames(names);
+    assert.equal(rule.revision, 1);
+    assert.equal(rule.nameTranslationsRevision, 1);
+    assert.deepEqual((await getRule(rule.id)).nameTranslations, names);
+    assert.deepEqual(await events(visit.sessionId), beforeEvents);
+    assert.deepEqual(await query("SELECT * FROM promotion_versions WHERE promotion_id=? ORDER BY revision", [rule.id]), beforeVersions);
+    await call(`/api/admin/promotions/${rule.id}`, { cookie: admin, method: "PATCH", body: { ...config, revision: rule.revision, nameTranslations: {}, nameTranslationsRevision: 0 }, status: 409 });
+    for (const invalid of [{ fr: "non" }, { en: "x".repeat(151) }, { en: "two\nlines" }]) {
+      await call(`/api/admin/promotions/${rule.id}`, { cookie: admin, method: "PATCH", body: { ...config, revision: rule.revision, nameTranslations: invalid, nameTranslationsRevision: rule.nameTranslationsRevision }, status: 400 });
+    }
+    await revise(config);
+    assert.deepEqual(rule.nameTranslations, names, "legacy rule update preserves translations");
+    assert.equal(rule.revision, 1);
+    const qrPreview = async () => (await call("/api/qr/promotion-preview", { body: { mode: "entrance", cart: [{ menuId, qty: 3, options: [] }] } })).data;
+    const entrance = await qrPreview();
+    assert.deepEqual([entrance.subtotal, entrance.discount, entrance.expectedTotal], [3000, 1000, 2000]);
+    assert.deepEqual(entrance.rules[0].nameTranslations, names);
+    assert.deepEqual(entrance.discounts[0].nameTranslations, names);
+    const tablePreview = (await call("/api/qr/promotion-preview", { cookie: customer, body: { mode: "table", cart: [{ menuId, qty: 3, options: [] }] } })).data;
+    assert.deepEqual(tablePreview.discounts[0].nameTranslations, names);
+    const pendingId = await pending(visit, menuId, seaweed, 3);
+    const history = async () => (await call("/api/qr/table-orders", { cookie: customer })).data;
+    const pendingHistory = await history();
+    assert.deepEqual(pendingHistory.pendingPromotions[pendingId][0].nameTranslations, names);
+    assert.equal(pendingHistory.pendingPromotions[pendingId][0].name, config.name);
+    const hosPreview = (await call(api + `?promotionOrderId=${pendingId}`, { cookie: hos })).data;
+    assert.equal(hosPreview.preview[0].name, config.name);
+    await order(visit.sessionId, [sea(1)]);
+    const cumulative = await summary(visit.sessionId);
+    assert.deepEqual([cumulative.gross, cumulative.discount, cumulative.expectedAmount], [3000, 1000, 2000]);
+    assert.equal(cumulative.rules[0].name, config.name);
+    assert.equal(cumulative.rules[0].revision, 1);
+    const confirmed = (await history()).confirmedPromotions;
+    assert.ok(confirmed.length);
+    assert.ok(confirmed.every(item => item.name === config.name && JSON.stringify(item.nameTranslations) === JSON.stringify(names)));
+    await approve(pendingId);
+    const approved = await summary(visit.sessionId);
+    assert.deepEqual([approved.gross, approved.discount, approved.expectedAmount], [6000, 2000, 4000]);
+    assert.equal(approved.rules[0].name, config.name);
+    const approvedHistory = await history();
+    assert.ok(approvedHistory.orders.some(item => item.qrOrderId === pendingId && item.status === "ACCEPTED"));
+    assert.ok(approvedHistory.confirmedPromotions.every(item => item.name === config.name && JSON.stringify(item.nameTranslations) === JSON.stringify(names)));
+    const hosConfirmed = (await call(`/api/hos/tables/${visit.id}`, { cookie: hos })).data;
+    assert.equal(hosConfirmed.promotionDiscount, 2000);
+    const changed = { ...names, en: "Updated promotion" };
+    await updateNames(changed);
+    assert.equal(rule.revision, 1);
+    assert.deepEqual((await history()).confirmedPromotions[0].nameTranslations, changed);
+    await updateNames({ en: "", ja: names.ja });
+    assert.deepEqual((await qrPreview()).discounts[0].nameTranslations, { ja: names.ja });
+    await updateNames(null);
+    assert.deepEqual((await getRule(rule.id)).nameTranslations, {});
+    assert.equal((await qrPreview()).discounts[0].nameTranslations, undefined);
+    await updateNames(names);
+    await revise({ ...config, enabled: false });
+    assert.deepEqual(rule.nameTranslations, names);
+    await revise({ ...config, enabled: true });
+    assert.deepEqual(rule.nameTranslations, names);
+    await revise({ ...config, name: tag + " renamed" });
+    assert.equal((await qrPreview()).discounts[0].name, tag + " renamed");
+    assert.ok((await history()).confirmedPromotions.every(item => item.name === config.name && item.nameTranslations === undefined));
+    assert.deepEqual((await summary(visit.sessionId)).rules.map(item => item.name), [config.name]);
+    console.log("PASS real TEST promotion names: Korean/translated create, revision conflict, deletion, legacy edit/toggle, QR entrance/table/pending/approved/confirmed metadata, historical name fallback, staff Korean and cumulative 2+1 across translation-only change");
+  } else if (process.argv.includes("--hos-detail-consistency")) {
     const { verifyHosDetailConsistency } = await import("./hos-detail-consistency.mjs");
     await verifyHosDetailConsistency({ call, table, order, sea, cancelQty, readBill, act, cash, complete, pos, hos, query });
   } else if (process.argv.includes("--hos-integration-scope")) {
@@ -1495,7 +1574,10 @@ try {
   const qrStatus = (await call("/api/qr/order-auth", { cookie: customer })).data;
   if (qrStatus.availability.allowed && !qrStatus.authUnavailable) {
     assert.equal(qrStatus.representativeState, "OWN_CONFIRMED");
-    const send = { requestId: randomUUID(), cart: [{ menuId, qty: 1, options: [] }] };
+    const catalog = (await call("/api/qr/menu-catalog", { cookie: customer })).data;
+    const selectedMenu = catalog.menus.find(item => item.menuId === menuId);
+    assert.match(selectedMenu?.optionRevision ?? "", /^[a-f0-9]{64}$/);
+    const send = { requestId: randomUUID(), cart: [{ menuId, qty: 1, options: [], optionRevision: selectedMenu.optionRevision }] };
     const submitted = await call("/api/qr/table-orders", { cookie: customer, body: send, status: 201 });
     const repeat = await call("/api/qr/table-orders", { cookie: customer, body: send });
     assert.equal(repeat.data.qrOrderId, submitted.data.qrOrderId);

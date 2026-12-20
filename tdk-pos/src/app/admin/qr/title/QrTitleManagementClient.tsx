@@ -34,6 +34,7 @@ type Props = {
   previewNotices: QrPublicNotice[];
   previewSettings: QrPublicTitleSettings;
   initialAiDisplay: boolean;
+  aiAvailabilityMessage: string;
   initialTopItems: QrContentItemRecord[];
   initialBottomItems: QrContentItemRecord[];
   initialWebtoons: WebtoonChoice[];
@@ -77,7 +78,7 @@ async function cropToWebp(imageUrl: string, crop: Area) {
   return new Promise<Blob>((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error("편집한 사진을 만들 수 없습니다.")), "image/webp", 0.94));
 }
 
-export default function QrTitleManagementClient({ screenId, screenLabel, initialSettings, initialPhotos, initialError, previewNotices, previewSettings, initialAiDisplay, initialTopItems, initialBottomItems, initialWebtoons, contentLoadError }: Props) {
+export default function QrTitleManagementClient({ screenId, screenLabel, initialSettings, initialPhotos, initialError, previewNotices, previewSettings, initialAiDisplay, aiAvailabilityMessage, initialTopItems, initialBottomItems, initialWebtoons, contentLoadError }: Props) {
   const [photos, setPhotos] = useState(initialPhotos);
   const [pendingFiles, setPendingFiles] = useState<File[]>([]);
   const [error, setError] = useState(initialError);
@@ -229,7 +230,7 @@ export default function QrTitleManagementClient({ screenId, screenLabel, initial
     </div>
     <div className="space-y-6">
       <QrContentAreaManager screen={screenId} position="top" initialItems={initialTopItems} initialWebtoons={initialWebtoons} initialError={contentLoadError} onItemsChange={onTopItemsChange} />
-      <QrHistoryAiDisplayControl initialValue={initialAiDisplay} onEnabledChange={setAiDisplay} screenId={screenId} />
+      <QrHistoryAiDisplayControl initialValue={initialAiDisplay} availabilityMessage={aiAvailabilityMessage} onEnabledChange={setAiDisplay} screenId={screenId} />
       {screenId === "order_history" && <QrContentAreaManager screen="order_history" position="bottom" initialItems={initialBottomItems} initialWebtoons={initialWebtoons} initialError={contentLoadError} onItemsChange={onBottomItemsChange} />}
     </div>
     <section className="mx-auto w-full max-w-[390px] overflow-hidden rounded-[2rem] border-[8px] border-slate-800 bg-slate-50 shadow-xl">

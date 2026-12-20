@@ -13,7 +13,7 @@ async function waitFor(check, description) {
   throw new Error(`Chrome timed out: ${description}`);
 }
 
-export async function withPromotionChrome({ base, cookie, viewport }, verify) {
+export async function withPromotionChrome({ base, cookie, viewport, commandTimeoutMs = 15000 }, verify) {
   const chrome = process.env.CHROME_PATH ?? "C:/Program Files/Google/Chrome/Application/chrome.exe";
   const profileRoot = resolve(".codex-backups");
   const profile = await mkdtemp(join(profileRoot, "promotion-chrome-"));
@@ -60,7 +60,7 @@ export async function withPromotionChrome({ base, cookie, viewport }, verify) {
     });
     send = (method, params = {}) => new Promise((resolveRequest, reject) => {
       const id = ++sequence;
-      const timeout = setTimeout(() => { pending.delete(id); reject(new Error(`DevTools timeout: ${method}`)); }, 15000);
+      const timeout = setTimeout(() => { pending.delete(id); reject(new Error(`DevTools timeout: ${method}`)); }, commandTimeoutMs);
       pending.set(id, response => {
         clearTimeout(timeout);
         pending.delete(id);
@@ -108,12 +108,15 @@ export async function withPromotionChrome({ base, cookie, viewport }, verify) {
     socket?.close();
     if (browser.exitCode === null) browser.kill();
     await Promise.race([exited, sleep(5000, undefined, { ref: false })]);
-    await rm(profile, { recursive: true, force: true, maxRetries: 5 });
+    await rm(profile, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }).catch(error => {
+      if (error?.code !== "EBUSY") throw error;
+      console.warn(`Chrome test profile remains locked: ${profile}`);
+    });
   }
 }
 
-export function verifyPromotionInBrowser({ base, cookie, menuId, name }) {
-  return withPromotionChrome({ base, cookie }, async ({ navigate, evaluate, wait, button, click }) => {
+export function verifyPromotionInBrowser({ base, cookie, menuId, name, direct = false }) {
+  return withPromotionChrome({ base, cookie, ...(direct ? { commandTimeoutMs: 55000 } : {}) }, async ({ navigate, evaluate, wait, button, click }) => {
     const field = label => `[...document.querySelectorAll('section[aria-label="행사 설정"] label')]
       .find(e => [...e.childNodes].some(n => n.nodeType === Node.TEXT_NODE && n.textContent.trim() === ${JSON.stringify(label)}))
       ?.querySelector("input,select")`;
@@ -124,24 +127,33 @@ export function verifyPromotionInBrowser({ base, cookie, menuId, name }) {
       element.dispatchEvent(new Event(element.tagName === "SELECT" ? "change" : "input", { bubbles: true }));
     })()`);
     const row = title => `[...document.querySelectorAll("tbody tr")].find(r => r.cells[0]?.textContent === ${JSON.stringify(title)})`;
-    await navigate("/tdkadm/menus");
     const link = `document.querySelector('a[href="/tdkadm/menus/promotions"]')`;
-    await wait(`!!(${link}) && !(${link}).closest("[inert]")`, "promotion link under ADM menu");
-    await click(link);
-    await waitFor(() => evaluate(`(${link})?.getAttribute("aria-current") === "page" && !!(${button("행사 등록")})`), "promotion list loaded");
+    if (direct) await navigate("/tdkadm/menus/promotions");
+    else {
+      await navigate("/tdkadm/menus");
+      await wait(`!!(${link}) && !(${link}).closest("[inert]")`, "promotion link under ADM menu");
+      await click(link);
+    }
+    await waitFor(() => evaluate(direct ? `location.pathname === '/tdkadm/menus/promotions' && !!(${button("행사 등록")})` : `(${link})?.getAttribute("aria-current") === "page" && !!(${button("행사 등록")})`), "promotion list loaded");
     await click(button("행사 등록"));
-    await waitFor(() => evaluate(`!!(${field("행사 이름")})`), "creation form");
-    await setField("행사 이름", name);
+    await waitFor(() => evaluate(`!!(${field("행사 이름(한국어)")})`), "creation form");
+    await setField("행사 이름(한국어)", name);
     await setField("적용 메뉴", String(menuId));
-    await click(field("행사 사용"));
-    await click(button("계산"));
-    await waitFor(() => evaluate(`document.body.innerText.includes("정상 3,000원 · 할인 1,000원 · 예상 2,000원")`), "2+1 preview");
-    await click(button("저장"));
+    await click(button("행사이름 불러오기"));
+    await wait(`!!document.querySelector('dialog[open] textarea[aria-label="외국어 행사 이름 붙여넣기"]')`, "foreign names import dialog");
+    await evaluate(`(()=>{const e=document.querySelector('dialog[open] textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(e,${JSON.stringify("Buy 2, Get 1 Free\n\n2個購入で1個無料\n\n买二送一\n\n買二送一")});e.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+    await click(button("적용", `document.querySelector('dialog[open]')`));
+    await wait(`(${field("영어")})?.value==='Buy 2, Get 1 Free'`, "foreign names imported into draft");
+    await click(`document.querySelector('section[aria-label="행사 설정"] button[role="switch"][aria-label="행사 사용"]')`);
+    await waitFor(() => evaluate(`document.querySelector('[data-preview="gross"]')?.textContent === "3,000원" && document.querySelector('[data-preview="discount"]')?.textContent === "-1,000원" && document.querySelector('[data-preview="final"]')?.textContent === "2,000원"`), "automatic 2+1 preview");
+    await click(button("등록", `document.querySelector('section[aria-label="행사 설정"]')`));
     await waitFor(() => evaluate(`!!(${row(name)})`), "new promotion row");
     await click(button("수정", row(name)));
-    await waitFor(() => evaluate(`!!(${field("행사 이름")})`), "edit form");
+    await waitFor(() => evaluate(`!!(${field("행사 이름(한국어)")})`), "edit form");
+    assert.equal(await evaluate(`(${field("영어")})?.value`), "Buy 2, Get 1 Free");
+    assert.equal(await evaluate(`(${field("중국어 번체")})?.value`), "買二送一");
     const edited = name + " 수정";
-    await setField("행사 이름", edited);
+    await setField("행사 이름(한국어)", edited);
     await setField("구매 수량 N", "3");
     await click(button("저장"));
     await waitFor(() => evaluate(`(${row(edited)})?.cells[3].textContent === "3+1"`), "updated 3+1 rule");

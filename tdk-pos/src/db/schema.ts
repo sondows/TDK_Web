@@ -726,6 +726,8 @@ export const discountRules = mysqlTable(
 export const promotions = mysqlTable("promotions", {
   promotionId: bigint("promotion_id", { mode: "number", unsigned: true }).autoincrement().primaryKey(),
   name: varchar("name", { length: 150 }).notNull(),
+  nameTranslationsJson: longtext("name_translations_json"),
+  nameTranslationsRevision: int("name_translations_revision", { unsigned: true }).notNull().default(0),
   menuId: bigint("menu_id", { mode: "number", unsigned: true }).notNull().references(() => menus.menuId),
   kind: mysqlEnum("kind", ["N_PLUS_M", "AMOUNT", "PERCENT", "FIXED_PRICE"]).notNull(),
   revision: int("revision", { unsigned: true }).notNull().default(1),
@@ -737,7 +739,8 @@ export const promotions = mysqlTable("promotions", {
   value: int("value", { unsigned: true }),
   createdAt: datetime("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
   updatedAt: datetime("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
-}, table => [index("idx_promotion_menu").on(table.menuId, table.enabled)]);
+}, table => [index("idx_promotion_menu").on(table.menuId, table.enabled),
+  check("name_translations_json", sql`JSON_VALID(${table.nameTranslationsJson})`)]);
 
 export const promotionEvents = mysqlTable("promotion_events", {
   eventId: bigint("event_id", { mode: "number", unsigned: true }).autoincrement().primaryKey(),

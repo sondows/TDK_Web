@@ -3,7 +3,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { readJsonResponse } from "@/lib/api-response";
 import { isQrLabelPrintSettings, parseQrLabelSizeInput, parseQrLabelSizeMm, rememberQrLabelSize, restoreQrLabelSize, QR_LABEL_DEFAULT_SIZE_MM,
-  QR_LABEL_MAX_SIZE_MM, QR_LABEL_MIN_SIZE_MM, QR_LABEL_SIZE_STORAGE_KEY, type QrLabelFormat, type QrLabelPrintSettings } from "@/lib/qr-label-print-model";
+  QR_LABEL_MAX_SIZE_MM, QR_LABEL_MIN_SIZE_MM, QR_LABEL_SIZE_STORAGE_KEY, QR_LABEL_OFFSET_X_STORAGE_KEY, QR_LABEL_OFFSET_Y_STORAGE_KEY,
+  QR_LABEL_OFFSET_MIN_MM, QR_LABEL_OFFSET_MAX_MM, parseQrLabelOffsetMm, qrLabelPositionFits, type QrLabelFormat, type QrLabelPrintSettings } from "@/lib/qr-label-print-model";
 import { QR_LABEL_BATCH_MAX, qrLabelPrintSnapshotChanged, qrLabelSortTableNo, sortQrLabelPrintItems, type QrLabelPrintItem } from "@/lib/qr-label-print-job";
 import QrLabelArtwork from "./QrLabelArtwork";
 import QrLabelPrintDocument from "./QrLabelPrintDocument";
@@ -29,6 +30,13 @@ function getQrLabelSizeServerSnapshot() {
   return QR_LABEL_DEFAULT_SIZE_MM;
 }
 
+function getOffsetSnapshot(key: string) {
+  try { return parseQrLabelOffsetMm(localStorage.getItem(key)); } catch { return 0; }
+}
+const getOffsetXSnapshot = () => getOffsetSnapshot(QR_LABEL_OFFSET_X_STORAGE_KEY);
+const getOffsetYSnapshot = () => getOffsetSnapshot(QR_LABEL_OFFSET_Y_STORAGE_KEY);
+const getOffsetServerSnapshot = () => 0;
+
 type SelectedCode = { qrCodeId: number; managementNumber: string; tableNo: string | null; preparationTableNo?: string | null };
 type LabelCode = Omit<QrLabelPrintItem, "qrDataUrl"> & { qrDataUrl: string };
 type BatchResponse = { success: boolean; codes?: LabelCode[]; settings?: QrLabelPrintSettings; affectedQrCodeIds?: number[]; message?: string };
@@ -50,6 +58,12 @@ export default function QrCodeLabelPrintModal({ selectedCodes, onClose }: Props)
   const [qrSizeDraft, setQrSizeDraft] = useState<string | null>(null);
   const qrSizeInput = qrSizeDraft ?? String(qrSizeMm);
   const [qrSizeStorageWarning, setQrSizeStorageWarning] = useState("");
+  const storedX = useSyncExternalStore(subscribeQrLabelSize, getOffsetXSnapshot, getOffsetServerSnapshot);
+  const storedY = useSyncExternalStore(subscribeQrLabelSize, getOffsetYSnapshot, getOffsetServerSnapshot);
+  const [offsetOverride, setOffsetOverride] = useState<{ x: number; y: number } | null>(null);
+  const offsetX = offsetOverride?.x ?? storedX;
+  const offsetY = offsetOverride?.y ?? storedY;
+  const [offsetStorageWarning, setOffsetStorageWarning] = useState("");
   const [loadedPrintIds, setLoadedPrintIds] = useState<Set<number>>(() => new Set());
   const [loading, setLoading] = useState(true);
   const [printRequested, setPrintRequested] = useState(false);
@@ -63,6 +77,20 @@ export default function QrCodeLabelPrintModal({ selectedCodes, onClose }: Props)
   const qrSizeInputValid = parsedQrSizeInput !== null;
   const allImagesReady = orderedItems.length > 0 && loadedPrintIds.size === orderedItems.length;
   const canPrint = Boolean(settings && qrSizeInputValid && orderedItems.length > 0 && allImagesReady && !loading && !error && !printRequested);
+  const clippingRisk = !qrLabelPositionFits(qrSizeMm, offsetX, offsetY);
+
+  const saveOffsets = (x: number, y: number) => {
+    setOffsetStorageWarning("");
+    try {
+      localStorage.setItem(QR_LABEL_OFFSET_X_STORAGE_KEY, String(x));
+      localStorage.setItem(QR_LABEL_OFFSET_Y_STORAGE_KEY, String(y));
+      setOffsetOverride(null);
+      qrLabelSizeListeners.forEach(listener => listener());
+    } catch {
+      setOffsetOverride({ x, y });
+      setOffsetStorageWarning("브라우저 저장소를 사용할 수 없어 위치를 이번 창에서만 유지합니다.");
+    }
+  };
 
   const saveQrSize = (size: number) => {
     setQrSizeDraft(null);
@@ -143,6 +171,7 @@ export default function QrCodeLabelPrintModal({ selectedCodes, onClose }: Props)
   };
 
   const handlePrint = async () => {
+    if (clippingRisk && !window.confirm("현재 QR 크기와 위치 설정에서는 일부가 잘릴 수 있습니다. 그래도 인쇄하시겠습니까?")) return;
     setLoading(true);
     setError("");
     setMessage("");
@@ -177,8 +206,8 @@ export default function QrCodeLabelPrintModal({ selectedCodes, onClose }: Props)
   const duplicateTableNumbers = [...tableCounts].filter(([, count]) => count > 1).map(([tableNo]) => tableNo);
 
   return <>
-    <QrLabelPrintDocument format={format} items={orderedItems} qrSizeMm={qrSizeMm} xOffsetMm={0}
-      yOffsetMm={0} onImageLoad={markImageLoaded} onImageError={markImageFailed} />
+    <QrLabelPrintDocument format={format} items={orderedItems} qrSizeMm={qrSizeMm} xOffsetMm={offsetX}
+      yOffsetMm={offsetY} onImageLoad={markImageLoaded} onImageError={markImageFailed} />
     <div className="qr-no-print fixed inset-0 z-[110] flex items-end justify-center bg-slate-950/45 p-0 sm:items-center sm:p-4"
       onMouseDown={event => { if (event.target === event.currentTarget && !loading && !printRequested) onClose(); }}>
       <section aria-label="라벨 프린터 인쇄" aria-modal="true" className="max-h-[92dvh] w-full overflow-y-auto rounded-t-2xl bg-white p-5 shadow-2xl sm:max-w-xl sm:rounded-2xl" role="dialog">
@@ -206,9 +235,19 @@ export default function QrCodeLabelPrintModal({ selectedCodes, onClose }: Props)
               {!qrSizeInputValid && <span className="mt-1 block text-xs text-red-700">20–40 사이의 정수만 입력할 수 있습니다.</span>}
               {qrSizeStorageWarning && <span className="mt-1 block text-xs text-amber-800">{qrSizeStorageWarning}</span>}
             </dd>
+            <dt className="self-center text-slate-500"><label htmlFor="qr-label-offset-x">가로 위치</label></dt><dd className="min-w-0">
+              <div className="flex items-center gap-2"><input id="qr-label-offset-x" className="min-w-0 flex-1" type="range" min={QR_LABEL_OFFSET_MIN_MM} max={QR_LABEL_OFFSET_MAX_MM} step={0.5} value={offsetX} onChange={event => saveOffsets(Number(event.target.value), offsetY)} /><output className="w-16 shrink-0 text-right tabular-nums">{offsetX > 0 ? "+" : ""}{offsetX.toFixed(1)}mm</output></div>
+            </dd>
+            <dt className="self-center text-slate-500"><label htmlFor="qr-label-offset-y">세로 위치</label></dt><dd className="min-w-0">
+              <div className="flex items-center gap-2"><input id="qr-label-offset-y" className="min-w-0 flex-1" type="range" min={QR_LABEL_OFFSET_MIN_MM} max={QR_LABEL_OFFSET_MAX_MM} step={0.5} value={offsetY} onChange={event => saveOffsets(offsetX, Number(event.target.value))} /><output className="w-16 shrink-0 text-right tabular-nums">{offsetY > 0 ? "+" : ""}{offsetY.toFixed(1)}mm</output></div>
+              <button className="mt-2 rounded-lg border px-3 py-1.5 text-xs" onClick={() => saveOffsets(0, 0)} type="button">위치 초기화</button>
+              <span className="mt-1 block text-xs text-slate-500">음수는 왼쪽·위, 양수는 오른쪽·아래로 이동합니다. 이 브라우저에 저장됩니다.</span>
+              {offsetStorageWarning && <span className="mt-1 block text-xs text-amber-800">{offsetStorageWarning}</span>}
+            </dd>
             <dt className="text-slate-500">출력 형식</dt><dd>QR코드만</dd>
             <dt className="text-slate-500">출력 순서</dt><dd>테이블 번호 오름차순 · 미연결 QR은 마지막</dd>
           </dl>
+          {clippingRisk && <p className="mt-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-900" role="status">현재 QR 크기와 위치 설정에서는 일부가 잘릴 수 있습니다. QR 크기나 위치를 조절해 주세요.</p>}
           {currentAssignments > 0 && preparedAssignments > 0 && <p className="mt-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">현재 연결 QR과 교체 준비 QR이 함께 선택되어 있습니다. 각 행의 구분을 확인해 주세요.</p>}
           {duplicateTableNumbers.length > 0 && <p className="mt-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">같은 테이블에 여러 QR이 선택된 경우 관리번호순으로 인쇄합니다: {duplicateTableNumbers.map(value => `${value}T`).join(", ")}</p>}
           <div className="mt-3 max-h-48 overflow-y-auto rounded-lg border" aria-label="인쇄 순서">
@@ -218,7 +257,7 @@ export default function QrCodeLabelPrintModal({ selectedCodes, onClose }: Props)
             </div>)}
           </div>
           {orderedItems[0] && <div className="mt-4 flex justify-center overflow-hidden rounded-xl border bg-slate-50 p-3"><QrLabelArtwork format={format} qrDataUrl={orderedItems[0].qrDataUrl}
-            qrSizeMm={qrSizeMm} preview /></div>}
+            qrSizeMm={qrSizeMm} xOffsetMm={offsetX} yOffsetMm={offsetY} preview centerPreview /></div>}
           <p className="mt-3 text-xs text-slate-500">인쇄 창에서 Xprinter XP-TT437B를 선택하고 용지 40×40mm, 배율 100%, 여백 없음으로 설정하세요.</p>
         </>}
         <div className="mt-5 flex justify-end gap-2"><button className="rounded-lg border px-4 py-2 text-sm" disabled={loading || printRequested} onClick={onClose} type="button">취소</button>

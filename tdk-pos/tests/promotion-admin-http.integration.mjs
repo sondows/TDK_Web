@@ -168,12 +168,20 @@ try {
   assert.deepEqual(await history(), before);
   assert.equal(Number(before[0].discount_delta), 1000);
   assert.equal(JSON.parse(before[0].price_snapshot).unitPrice, 1000);
-  const menuPage = await fetch(new URL("/tdkadm/menus", base), { headers: { cookie: manager }, redirect: "manual" });
-  assert.equal(menuPage.status, 200);
+  const always = expect(await patch(first.id, { ...input, enabled: false, startsAt: null, endsAt: null, revision: current.revision }), 200).promotion;
+  assert.equal(always.startsAt, null);
+  assert.equal(always.endsAt, null);
+  assert.equal((await read()).startsAt, null);
+  assert.equal((await read()).endsAt, null);
+  assert.deepEqual(await history(), before);
+  if (!process.argv.includes("--api-only")) {
+    const menuPage = await fetch(new URL("/tdkadm/menus", base), { headers: { cookie: manager }, redirect: "manual", signal: AbortSignal.timeout(30000) });
+    assert.equal(menuPage.status, 200);
+  }
   console.log("PASS HTTP/DB: access, settings, overlap, preview, version and applied snapshot preservation");
 
   if (process.argv.includes("--browser")) {
-    await verifyPromotionInBrowser({ base, cookie: manager, menuId, name: tag + " Chrome 2+1" });
+    await verifyPromotionInBrowser({ base, cookie: manager, menuId, name: tag + " Chrome 2+1", direct: process.argv.includes("--api-only") });
     console.log("PASS Chrome: ADM navigation, 2+1 preview, creation, edit, stop and restart");
   }
 } finally {

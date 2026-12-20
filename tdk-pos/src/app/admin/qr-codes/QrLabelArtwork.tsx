@@ -1,7 +1,7 @@
 import Image from "next/image";
 import { QR_LABEL_SHEET_MM, QR_LABEL_QR_SIZE_MM, type QrLabelFormat } from "@/lib/qr-label-print-model";
 
-export default function QrLabelArtwork({ format, qrDataUrl, tableNo, qrSizeMm, xOffsetMm = 0, yOffsetMm = 0, preview = false, onImageLoad, onImageError }: {
+export default function QrLabelArtwork({ format, qrDataUrl, tableNo, qrSizeMm, xOffsetMm = 0, yOffsetMm = 0, preview = false, centerPreview = false, onImageLoad, onImageError }: {
   format: QrLabelFormat;
   qrDataUrl: string;
   tableNo?: string | null;
@@ -9,13 +9,15 @@ export default function QrLabelArtwork({ format, qrDataUrl, tableNo, qrSizeMm, x
   xOffsetMm?: number;
   yOffsetMm?: number;
   preview?: boolean;
+  centerPreview?: boolean;
   onImageLoad?: () => void;
   onImageError?: () => void;
 }) {
   const withTableNo = format === "TABLE_NO";
   const imageSize = qrSizeMm ?? QR_LABEL_QR_SIZE_MM[format];
   return <div className={`qr-label-print-root ${preview ? "qr-label-preview" : ""}`} style={{ width: `${QR_LABEL_SHEET_MM}mm`, height: `${QR_LABEL_SHEET_MM}mm`,
-    boxSizing: "border-box", border: preview ? "1px dashed #cbd5e1" : 0, backgroundColor: "#fff" }}>
+    boxSizing: "border-box", border: preview ? "1px dashed #cbd5e1" : 0, backgroundColor: "#fff",
+    ...(centerPreview ? { display: "flex", alignItems: "center", justifyContent: "center", overflow: "hidden" } : {}) }}>
     <div className={`qr-label-print-content ${withTableNo ? "qr-label-print-with-table" : "qr-label-print-only"}`}
       style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center",
         gap: withTableNo ? "0.7mm" : 0, transform: `translate(${xOffsetMm}mm, ${yOffsetMm}mm)` }}>

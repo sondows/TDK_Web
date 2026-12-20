@@ -6304,3 +6304,234 @@ TEST DB는 설정 파일의 DB명이 TDK_POS_TEST인 것을 확인하고 읽기 
 검증: `tests/qr-label-print-browser.integration.mjs`는 합성 QR 및 API, 실제 Next Image, 기존 POS 인쇄 스타일과 사용 가능한 .next CSS를 사용한다. 수정 전 print media에서 이미지 visibility hidden으로 실패했고 수정 후 visible, opacity 1, 조상 display 및 페이지 내 40mm 정사각형을 확인했다. 이미지 오류·지연, 단일 인쇄 요청과 2장 출력, print 시 DOM 유지가 통과했다. Chrome PDF 뷰어에서 2페이지 각각에 QR 패턴이 표시되는 것을 시각적으로 확인했고 뷰어 화면 픽셀 검사를 통과했다. 뷰어 캡처는 `.codex-backups/qr-print-fix3-pdf-view.png`이며 합성 QR만 포함한다. Chrome 내장 QR 디코더가 없어 PDF QR 디코딩과 실제 스캔은 미검증이다. 인증된 TEST ADM, 실제 인쇄 미리보기 대화상자 및 프린터 출력도 미검증이다. QR 관련 단위 테스트 16건, TypeScript, 대상 ESLint, git diff --check 통과.
 
 운영 적용: 운영 실행 코드 버전·인증 후 CSP·DOM과 CSS는 확인하지 못했다. 변경 사항은 운영에 배포되지 않았다. 운영 배포가 필요하며 별도 승인 후 실제 CSS 로딩, 미리보기·PDF 및 Xprinter 출력과 스캔을 재확인해야 한다. 운영 DB, QR 식별자, 토큰, 테이블 연결은 변경하지 않았다.
+
+### QR-PRINT-ALIGN-1 — 라벨 위치 보정 (IN_PROGRESS)
+
+1. PASS: 기존 미리보기·인쇄 보정 경로와 크기·저장 방식을 확인했다.
+2. PASS: 브라우저별 가로·세로 0.5mm 위치 조절, 초기화 및 잘림 경고와 확인을 추가했다.
+3. PASS: 합성 QR 격리 Chrome의 경계값·인쇄 DOM·PDF 위치, CSS 충돌 회귀와 정적 검사를 검증했다. 인증된 TEST·운영 및 실물 장비 검증은 아래와 같이 미수행이다.
+
+목적은 Xprinter에서 QR이 치우칠 때 드라이버 설정 변경 없이 라벨 팝업에서 위치를 조정하는 것이다. `QrCodeLabelPrintModal.tsx`에 가로·세로 -3~+3mm/0.5mm 슬라이더, 값과 방향 안내, 위치 초기화를 추가하고 `QrLabelArtwork.tsx`의 기존 translate(mm)를 미리보기 및 각 인쇄 페이지에 한 번씩 전달한다. 미리보기의 QR은 라벨 중앙 기준으로 이동하고 경계를 벗어나면 잘린 모습으로 나타난다. 조정값은 각기 독립된 localStorage 키에 저장되며 잘못된 값은 0으로 읽는다. 저장소를 사용할 수 없으면 현재 창에서 유지하고 안내한다. DB·서버 설정·API는 변경하지 않았다.
+
+`qr-label-print-model.ts`의 경계 계산은 각 축별 `QR 크기 + 2 × |보정값| ≤ 40mm`이며 경계에 정확히 맞는 경우를 허용한다. 벗어나면 경고를 표시하고 인쇄 버튼에서 확인을 요청하며 취소하면 인쇄하지 않는다. 크기나 보정값을 자동 변경하지 않는다. 기존 QR 생성·주소·식별자·테이블 연결, QR 이미지 준비 및 시간 제한, FIX-3 인쇄 CSS와 40×40mm/20~40mm 크기 정책은 유지한다.
+
+검증: 모델 및 QR 생성 단위 테스트 17건, TypeScript, 대상 ESLint, git diff --check 통과. 실제 Next Image와 합성 API/QR을 사용하는 격리 Chrome에서 2개 라벨 각각의 중앙·좌우 ±1mm·상하 ±1mm·(-1,+0.5)mm 좌표 및 미리보기 이동값을 비교했고, Chrome PDF 두 페이지의 이미지 변환 좌표에서도 (-1,+0.5)mm 이동을 각각 확인했다. 경계 38mm/-1mm 및 40mm/0mm 허용, 40mm/-1mm와 35mm/±3mm 경고, 확인 취소/계속, 초기화, 재진입 복원·범위 밖 값의 0 처리, 360px 에뮬레이션 가로 스크롤 없음, 인쇄 CSS 충돌 및 이미지 오류/지연 회귀를 확인했다. PDF 및 프린트 픽셀에 QR이 나타났으나 디코더 부재로 실제 QR 디코딩은 미검증이다.
+
+미검증: 인증된 TEST ADM과 운영 화면, 모바일 실기기, Xprinter 출력·스캔, POS 잔액 화면의 실제 인쇄. 테스트 PDF는 합성 데이터만 사용한다. 운영 배포·서버 재시작·운영 DB 수정·QR 재발급은 하지 않았다. 운영 반영에는 별도 배포와 실제 용지·스캔 재검증이 필요하다.
+
+### QR-NOTICE-FIX-1 — 안내 콘텐츠 조회·저장 오류 조사 (IN_PROGRESS)
+
+1. PASS: 세 영역의 공통 조회·저장 경로와 TEST/운영 스키마를 읽기 전용으로 비교했다.
+2. PASS: 조회 오류의 빈 목록 오인과 진단 로그를 보완하고 TEST 인증 API·DB 및 고객 표시 회귀를 검증했다. 실제 운영 스키마 수정은 별도 승인 전 금지다.
+3. BLOCKED: 운영 마이그레이션·배포 및 인증된 실제 운영/TEST 브라우저 확인은 미수행이다. 운영 DB 변경·배포·재시작은 하지 않았다.
+
+사용자 증상은 상단·하단·주문 안내 콘텐츠의 목록 및 저장 실패다. 관리자 초기 로딩은 `QrTitleSettingsPage`에서 `listQrContentItems`를 호출하며, 저장·재조회는 `/api/admin/qr-content` 및 개별 항목 API를 사용한다. 현재 소스 공통 조회는 `qr_content_items.notice_id`와 `qr_notices`를 조인한다. 운영 `TDK_POS` 읽기 전용 조회에서 notice_id 없음, content_type이 text/webtoon만 허용됨, notice 인덱스·FK 없음, 콘텐츠 연결 0건·안내문 1건·웹툰 1건을 확인했다. 동일 형태의 읽기 전용 조인은 운영에서 `ER_BAD_FIELD_ERROR`, TEST에서는 성공했다. TEST에는 nullable unsigned bigint notice_id, notice enum, 인덱스와 FK가 있고 연결 3건·안내문 1건·웹툰 1건이다. 이 DB 불일치는 현재 소스가 운영 DB를 사용한다면 세 영역 조회 및 notice 저장을 실패시키는 확인된 원인이다. 운영 실행 빌드·실제 인증 API 응답·서버 로그를 확인하지 못해 운영 500 발생 코드와 배포 버전은 단정하지 않는다.
+
+변경: `QrContentAreaManager.tsx`는 초기 조회 실패를 정상 빈 목록과 구분하고 안내 및 새로고침을 표시하며, 데이터 확인 전 등록과 빈 미리보기 전파를 막는다. `QrTitleSettingsPage.tsx`, 관리자 qr-content API와 `qr-content-errors.ts`는 SQL·파라미터·사용자 콘텐츠 없이 작업명과 제한된 오류 코드만 서버에 기록한다. 사용자 응답에는 DB 내부 정보가 노출되지 않는다. API 인증과 데이터 모델은 유지한다. 운영 DB 구조 변경은 없으므로 이 코드만으로 운영 저장이 복구되지는 않는다.
+
+TEST 검증: 분리 복사한 개발 서버(3017)와 실제 TDK_POS_TEST에서 정상 관리자 기기 등록·로그인을 이용해 안내문 원본, 세 영역 연결·활성화·목록 조회·연결 해제, 웹툰 연결, 고객 QR 5개 언어·이미지·번역 변경 폴백을 HTTP로 확인했다. TEST에 기존 데이터가 있어 혼합 순서 변경은 건너뛰었고 혼합 조회 순서는 검증했다. 각 실행의 합성 직원·세션·토큰·연결·안내문·이미지·테이블·QR은 정리됐고 기존 안내문 및 연결 전체 행 해시가 일치했다. TEST 마이그레이션을 2회 실행하고 합성 거래 롤백, 세 영역·FK·CHECK 및 기존 콘텐츠·안내문·웹툰 전체 행 해시 보존을 확인했다. 별도 합성 컴포넌트 Chrome 테스트는 조회 실패 시 빈 목록을 표시하지 않고 등록을 막는 점과 정상 빈 목록을 구분했다. 관련 단위 15건, TypeScript, 대상 ESLint, git diff --check 통과.
+
+인증된 TEST 브라우저는 격리 서버에서 처음 DevTools Page.navigate 시간 초과, 이후 `/tdkadm/qr/notices` HTTP 500, 재진단 시 페이지 요청 시간 초과로 완료하지 못했다. 각 테스트의 기존 DB 행 해시는 보존됐으나 격리 환경 페이지 오류 원인은 미확정이다. 중복 연결 동시 저장, 혼합 순서 변경, 실제 관리자 전체 화면/운영 API·브라우저 검증도 미완료다.
+
+운영 반영 준비: 기존 `db-migrations/20261217_qr_notice_links_PROPOSED_PRODUCTION.sql`은 notice_id, enum, CHECK, 인덱스, FK 변경 제안이다. 적용 전 최신 스키마·행 건수와 참조 상태를 재확인하고, 복원 가능한 검증된 백업과 복구 절차·잠금/중단 계획을 확보한 뒤 별도 운영 DB 변경 승인이 필요하다. MariaDB ALTER는 자동 커밋될 수 있으므로 중간 실패 시 전체 롤백을 가정하지 않고 각 단계 상태 확인과 백업 복구 계획이 필요하다. 운영 코드 배포 여부는 실제 버전 대조 후 결정하며 배포도 별도 승인 대상이다. 승인 없는 운영 ALTER/데이터 변경·배포·재시작 없음.
+
+### QR-NOTICE-PROD-MIGRATION — 운영 DB 변경 사전 준비 (IN_PROGRESS)
+
+1. PASS: 운영·TEST의 스키마, 데이터 보존 기준값 및 기존 SQL을 읽기 전용으로 점검했다.
+2. BLOCKED: TEST에서 기존 적용 상태의 기능 및 이전 재적용 결과는 확인했으나, 운영 이전 구조의 별도 격리 DB와 복원된 백업은 확인하지 못했다.
+3. BLOCKED: 복구 검증과 별도 명시적 운영 DB 승인 전에는 운영 DDL·쓰기, 배포 및 운영 저장 검증을 수행하지 않는다.
+
+2026-12-18 읽기 전용 `TDK_POS` 재확인: MariaDB 10.11.18, 콘텐츠·안내문·웹툰 InnoDB/utf8mb4_unicode_ci, 콘텐츠 연결 0건, 안내문 1건, 웹툰 1건, 고아 웹툰 연결 0건이다. qr_content_items에 notice_id·관련 인덱스/FK가 없고 content_type은 text/webtoon이다. 안내문 키는 BIGINT UNSIGNED이며 기존 콘텐츠 행이 없어 정렬·활성화 연결 값도 없다. SELECT 조인은 `ER_BAD_FIELD_ERROR`다. 일관된 읽기 전용 스냅샷의 전체 행 SHA-256: items `4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945`, notices `77d65a11c53b16acc95997dec8d8c7e8a06b229d0641f526ed68f6bbb6e92a7b`, webtoons `51731f7baa28e2dc58d96a9abdd4af5e4553b5979c04d9868cbfd9ddcdd1e581`. 기준값은 변경될 수 있어 적용 전 재조회해야 한다. 운영 DDL 미적용이므로 적용 후 비교값은 없다.
+
+기존 후보 `20261217_qr_notice_links_PROPOSED_PRODUCTION.sql` SHA-256 `644f538eceefa6ddd63baf29dab4e2295c95d74dec9aa823c7c88ebff8652c69`; TEST SQL과 주석만 다르고 실행문은 같다. notice_id·ENUM·CHECK·인덱스·FK 추가/변경이며 기존 행 삭제는 없다. 재실행 시 MODIFY가 발생하고 CHECK의 문자열 및 FK의 이름만 확인하므로 임의 부분 적용 상태의 동등성은 미보장이다. DDL은 암묵적 커밋되며 일괄 롤백을 가정하지 않는다. [사전 검토 및 중단·복구 계획](docs/qr-notice-prod-migration-plan.md)을 작성했다.
+
+최신 백업 존재·체크섬·격리 복원 기록은 확인하지 못했다. NAS의 백업 복원 검증 표식을 읽기 전용 SSH로 확인하려 했으나 비대화식 인증이 거부됐다. 로컬 Docker/MariaDB는 없고 TEST DB 계정은 전역 스키마 생성 및 TEST DROP 권한이 없어 안전하게 정리할 수 있는 별도 이전 구조 DB를 만들지 않았다. 기존 TEST는 이미 마이그레이션 상태이며 이전 FIX-1의 TEST SQL 2회 재적용·전체 행 해시 보존 결과만 있다. 이번에 TEST DDL을 반복하지 않았다.
+
+이번 재검증: 격리 TEST 서버에서 실제 관리자 인증, 세 영역 연결/조회/해제, 웹툰 연결 및 고객 QR 5개 언어 API 통과, 합성 데이터 정리 및 기존 안내문·연결 해시 일치. 기존 데이터가 있어 혼합 순서 변경은 미검증이다. 오류 화면 격리 Chrome, 단위 테스트 15건, TypeScript, 대상 ESLint 및 git diff --check 통과. 이전 인증 TEST 관리자 브라우저는 HTTP 500/시간 초과로 미완료다. 운영 실행 이미지 버전·인증 API·관리자 화면, 운영 적용 후 저장/출력, QR 주문 전체 회귀는 미검증이다.
+
+별도 운영 DB 변경 승인이 없고 백업 복원 검증도 없으므로 운영 DDL·운영 쓰기·배포·재시작은 수행하지 않았다. 운영 반영 전 구체적 SQL, 잠금 및 부분 실패 복구 계획과 최신 데이터 기준을 재확인하고 복구 가능한 백업 및 격리 최초 적용 검증을 확보해야 한다.
+
+### QR-NOTICE-PROD-APPLY — 운영 DB 스키마 반영 (2026-12-18)
+
+1. PASS: 사용자는 notice_id·notice 유형·인덱스·FK와 최소 관련 스키마의 운영 DB 변경을 명시적으로 승인했다. 운영 배포·재시작·기존 데이터 삭제는 승인하지 않았다.
+2. PASS: 사용자가 백업 완료 및 정기 백업 사실을 확인하고, 파일 확인을 생략하라고 추가로 지시했다. NAS 비대화식 SSH는 인증 거부, 공유 목록은 접근 거부여서 백업 파일·시각·체크섬·실제 격리 복원은 독립 확인하지 못했다. 기존 TEST의 재적용 검증 및 기능 결과는 있었으나 이전 구조의 격리 최초 적용은 수행하지 못했다.
+3. PASS: 운영 DB `TDK_POS`와 서버 버전, InnoDB, 변경 전 스키마·참조·고아 여부 및 행 수·해시를 확인한 뒤 SHA-256 `644f538eceefa6ddd63baf29dab4e2295c95d74dec9aa823c7c88ebff8652c69`의 `db-migrations/20261217_qr_notice_links_PROPOSED_PRODUCTION.sql` 12개 구문을 순차 실행했다. 각 구문 성공, 메타데이터 잠금 대기 5초 제한. 실행 관리 코드는 `scripts/qr-notice-prod-apply.mjs`이며 별도 읽기 전용 사전 점검도 통과했다.
+4. PASS: notice_id BIGINT UNSIGNED NULL, content_type text/webtoon/notice, `idx_qr_content_items_notice`, `fk_qr_content_items_notice` 및 DELETE RESTRICT와 수정된 CHECK를 확인했다. 기존 인덱스·FK가 유지됐고 운영 조인은 ER_BAD_FIELD_ERROR 없이 성공했다. 변경 전후 콘텐츠 0건·안내문 1건·웹툰 1건과 각 전체 행 해시가 모두 일치했다. 운영 연결 행이 없으므로 변경 전후 정렬·활성화 비교 대상은 없다.
+5. PASS: 현재 로컬 소스의 실제 `listQrContentItems`로 운영 DB의 홈 상단·홈 하단·주문 상단을 읽어 각각 0건, 관리자 안내문 1건과 웹툰 선택 1건을 확인했다. 이는 운영 실행 이미지나 인증된 API의 검증은 아니다.
+6. BLOCKED: 운영의 비인증 관리자 API는 세 영역과 안내문 목록에서 403, 관리자 페이지는 로그인 307이다. 인증된 운영 API·ADM 조회/저장·새로고침, 고객 표시와 실행 코드 버전은 미검증이다. 운영 연결 생성·수정·삭제, 코드 배포·서버 재시작은 하지 않았다. 배포 필요 여부는 운영 실행 버전을 확인해야 결정할 수 있다.
+
+### QR-ORDER-SCROLL-ALIGN — 주문 화면 스크롤 위치 (IN_PROGRESS)
+
+1. PASS: 주문 화면과 홈의 DOM, 초기 정렬·배경·스크롤 범위와 기존 TEST를 분석했다.
+2. PASS: 주문 화면에서 실제 사진 높이를 기준으로 중심 및 최대 하향 경계를 계산하고 별도 탄성 이동을 제거했다. 홈 주문내역 구현은 변경하지 않았다.
+3. BLOCKED: 합성 응답의 실제 컴포넌트 좌표 검증과 정적 검사는 통과했지만 인증된 TEST 화면과 삼성 인터넷 실기기 검증은 미완료다.
+
+삼성 인터넷에서 사용자는 주문하기 박스가 사진 중앙보다 아래에 있고 흰 영역이 연결되지 않는다고 보고했다. 기존 주문 화면은 사진 높이와 박스 높이로 중앙 스크롤을 계산하지만 문서 navigation이 back_forward이면 초기 정렬을 생략했다. 또한 스크롤 0에서 별도 touchmove가 콘텐츠 전체를 최대 72px 아래로 이동시켜 사진 하단을 넘길 수 있었다. 이것이 삼성 인터넷 실제 최초 위치 오류의 확정 원인인지는 실기기 재현이 없어 미확정이다.
+
+`QrMenuClient.tsx`의 주문 화면은 이미지의 실제 표시 높이를 CSS 변수로 설정해 스크롤 0에서 이미지 하단과 박스 상단을 맞춘다. 기존 흰 배경의 박스 중앙 기준 및 일반 흐름을 재사용하고, 터치 시 별도 transform·preventDefault를 제거해 배경과 박스가 함께 움직이도록 했다. 문서 overscroll-behavior-y는 주문 화면에서만 none이다. 최초 진입과 BFCache 복귀는 실측 중심으로 정렬하며, 첫 animation frame 전에 사용자가 터치·휠·포인터·키를 사용하면 예정된 재정렬을 취소한다. 높이만 변하는 viewport 이벤트와 일반 focus는 강제 중앙 정렬을 하지 않는다. 주문내역 홈의 Sticky·탄성 구현, 주문 API·인증·장바구니·DB는 변경하지 않았다.
+
+합성 API/이미지와 실제 `QrMenuClient`, `QrStoreTitle` 및 빌드 CSS를 사용한 격리 Chrome에서 360/390/430×844 최초 중심 오차 각각 0/0.25/0.367px, 배경과 박스 중앙 오차 0.008px 이하, 흰 배경 불투명, 35px 상향 시 박스·배경 동일 이동, 0 스크롤에서 이미지 하단과 박스 상단 오차 0px, 하향 터치 시 경계 초과 없음, 카테고리 top 0 Sticky와 박스 화면 밖 이동을 확인했다. 844×390 가로 화면 중심 오차 0px, 높이 변경·focus 후 스크롤 유지, back_forward 및 BFCache 이벤트 중심 정렬도 합성 환경에서 확인했다. 관련 단위 테스트 17건, TypeScript, 대상 ESLint, git diff --check 통과.
+
+인증된 실제 TEST QR은 격리 서버에서 합성 테이블·세션 생성 및 인증 상태 조회까지 성공했으나 Chrome Page.navigate 시간 초과 및 별도 `/qrorder` 사전 요청 60초 시간 초과로 좌표 검증을 수행하지 못했다. 합성 TEST QR 데이터는 정리됐다. 합성 응답 검증은 실제 TEST 화면을 대체하지 않는다. 실제 삼성 인터넷·모바일 기기, 운영 QR, 주문 전송·장바구니와 카테고리 클릭·QR 홈 Sticky 및 인증 만료 후 전체 경로는 이번 작업에서 미검증이다. 운영 DB·배포·기존 서버·인증 정책은 변경하지 않았다. 운영 반영 전 실제 TEST 및 삼성 인터넷 검증이 필요하다.
+
+### QR-CONTENT-VISIBILITY-FIX — 고객 안내 콘텐츠와 AI 표시 진단
+
+1. PASS — 화면별 연결·권한 경로, 운영/TEST 저장값과 AI 서비스 가용성을 읽기 전용 확인하고 주문 화면의 실제 가림을 재현했다.
+2. PASS — 공통 상단 안내 영역의 위치 지정과 배경 위 레이어만 수정했다. 실제 AI 가용성을 QR 관리자 설정에 표시하고 기존 고객 노출 조건을 유지했다. 합성 Chrome의 수정 전 실패 및 수정 후 통과를 확인했다.
+3. BLOCKED — 인증 TEST API 및 5개 언어 응답, 합성 모바일 DOM·스크롤 및 대상 정적 검사 통과. 실제 인증 관리자/고객 브라우저 개발 환경 오류와 전체 API 매니페스트 기존 실패로 통합 완료 판정은 보류한다.
+
+사용자 증상: ADM의 안내 콘텐츠 및 AI 표시 ON 상태에서 고객 주문하기와 주문내역에 두 기능이 보이지 않는다. `/qrorder`는 QR 홈과 주문내역을 겸하는 동일 화면이고, `/qrorder/order`는 주문하기다. ADM QR 홈 설정은 `order_history/top`, `order_history/bottom`, 주문 설정은 `order/top`에 독립적으로 연결한다. 새 영역이나 콘텐츠 복제는 필요하지 않다.
+
+안내 콘텐츠 DB/서비스 확인(2026-12-19): TEST는 홈 상단 notice ID 193, 홈 하단 webtoon ID 60, 주문 상단 webtoon ID 85가 모두 ON이다. 운영은 홈 상단 webtoon ID 2 및 notice ID 1, 주문 상단 webtoon ID 3 및 notice ID 4가 모두 ON이며 하단은 0건이다. 운영 웹툰 제목은 `라면사리 맛있게 먹는 방법~`, TEST는 `라면사리 맛있게 먹으려면~`이다. 두 DB 모두 `notice_id` BIGINT UNSIGNED, text/webtoon/notice ENUM, notice 인덱스 및 원본 FK가 존재하고 실제 관리자·고객 콘텐츠 서비스 조회가 성공했다. 5개 언어에서 같은 활성 연결 순서를 반환했고, 웹툰 제목은 현지화되며 안내문 제목은 한국어 fallback이다. 두 DB에서 원본 웹툰 QR 사용 상태는 ON이다. 연결 notice는 영역의 사용 상태와 유효한 원본 블록을 기준으로 표시되며 원본의 기존 자동 표시용 is_active는 별개다. 운영 실행 이미지, 실제 운영 인증 HTTP와 사용자 브라우저는 미검증이다.
+
+주문하기 수정 전: 인증 여부와 별개로 합성 응답으로 공급한 상단 웹툰의 버튼 DOM이 존재하고 초기 위치는 정상이나, `QrMenuClient`의 absolute z-0 불투명 흰 배경이 위치 지정 없는 `QrHomeContent` 상단 영역을 덮어 Chrome 캡처에서 글자 픽셀이 검출되지 않았다. 홈/주문내역은 `QrOrderHistory`의 별도 relative z-10 콘텐츠 컨테이너가 이미 배경 위에 있어서 동일 가림을 단정할 수 없다. 고객 API는 QR 세션을 검사하고 no-store이며 화면·위치·ON·원본 데이터 조건을 적용한다. 홈은 주기·포커스·가시성 변경에 재조회하고 주문은 진입 및 언어 변경에 조회한다.
+
+수정: `QrHomeContent.tsx` 상단 section에 `relative z-[1]`을 추가해 백드롭 위, 타이틀 및 Sticky 카테고리 아래에서 정상 페인트되도록 했다. 스크롤 위치 공식·고정 배경·장바구니·주문 API·인증·콘텐츠 저장 구조는 그대로 사용한다. 수정 후 합성 Chrome의 웹툰 제목 픽셀, 360/390/430×844 초기 중심 오차 0/0.25/0.367px, 타이틀 중심과 흰 배경 시작점 오차 0.008px 이하, 흰색 불투명 배경, 상향 35px, 스크롤 0 경계, 터치, Sticky 및 가로 화면/BFCache 정렬 통과.
+
+AI 별도 진단: TEST의 홈 및 주문 표시 설정은 저장값 1/1이며 실제 getter도 true/true, 주문 AI·테이블 AI 사용 true, 승인된 주문 모델 2개가 있으나 기본 주문 모델 null, API 키 메타 없음/apiReady=false, 요청 기본 한도 테이블 10·고객 별도 한도 null, 주문 일/월 설정 50,000/100,000원, 현재 월 GLOBAL/CUSTOMER 예산 행 없음. 운영의 표시 설정 행은 모두 없어서 getter 기준 홈 false·주문 true(기본값), 주문 및 테이블 AI false, 기본 모델 null, API 키 메타/관리 모델/현재 월 예산 행 없음, 기본 테이블 한도 10 및 비용 설정 null이다. 두 DB의 실제 `getAiRuntimeSettings()`는 orderAvailable=false, budgetEnforcementReady=false를 반환했다. 현재 구현은 고객 주문 AI 가용성 및 예산 집행을 의도적으로 차단하며 실제 도우미 버튼도 준비 안내만 제공한다. QR 주문의 표시 조건은 표시 설정·주문 AI·테이블 AI·서비스·예산, 홈은 표시 설정·서비스·예산이다. 주문 가능 정책과 세션 인증은 기존대로 별도 적용된다. 고객 기능 활성화 우회 및 유료 호출은 하지 않았다.
+
+ADM 안내 개선: `QrTitleSettingsPage.tsx`가 실제 런타임을 조회하고 각 QR 화면의 현재 차단 사유를 `QrTitleManagementClient.tsx` 및 `QrHistoryAiDisplayControl.tsx`의 표시 스위치 아래에 전달한다. 서비스 미준비일 때 API 키 미준비와 주문 기본 모델 미설정도 표시한다. AI 표시 설정/미리보기·고객 조건은 기존대로 동작한다. API 키, 기본 모델, 가격·비용·예산 설정 및 실제 고객 AI 서비스 구현은 별도 준비가 필요하다.
+
+검사: 관련 단위 37건, TypeScript, 대상 ESLint, git diff --check 통과. 인증된 격리 TEST HTTP에서 관리자 계정 신뢰·PIN 로그인, 합성 notice 생성·4개 번역 저장·revision 충돌·ON 및 재조회, QR 정상 스캔, 3개 영역 5개 언어 및 이미지/본문/정렬·웹툰 조회, 양 화면 ADM AI 표시값 true와 DB 일치까지 성공했다. 브라우저 및 나머지 정리 검증 결과는 아래에 추가한다.
+
+추가 회귀: 합성 API/실제 QrOrderHistory Chrome에서 상단 웹툰 글자 렌더링, AI 가용·비가용·표시 OFF 세 분기 통과. 주문 화면에서도 AI 표시 true/false 및 스크롤 정렬 분기를 확인했다. 주문내역/패널/호스트 관련 추가 36건은 통과했다. 전체 API 매니페스트 검사 3건은 기존 비용·지식·공통옵션 경로의 목록 불일치 및 기존 AI 비용 UI 직접 응답 파싱으로 실패했다. 이번 변경은 API 경로나 해당 파일을 수정하지 않았다.
+
+첫 인증 브라우저 시도는 ADM `/tdkadm/qr/order-title`에서 Next.js 개발 프록시 `Failed to proxy ... socket hang up`으로 HTTP 500 및 DOM 대기 시간 초과가 발생했다. 두 번째 시도에도 ADM DOM 대기 시간 초과가 발생했고, 별도로 `/qrorder`, `/qrorder/order`의 DevTools Page.navigate 시간 초과를 기록했다. 두 시도 모두 합성 데이터 정리 및 기존 안내문·연결 전체 행 해시 일치를 확인했다. 기존 인증/라우팅을 우회하지 않았다. 합성 ADM Chrome에서는 AI ON/OFF 응답 및 가용성 안내 표시/숨김이 통과했다.
+
+최종 인증 TEST API 단독 재검사 PASS: 실제 `/api/qr/order-auth`는 allowed=true, authEnabled=true, authUnavailable=false, NO_REPRESENTATIVE를 반환했다. 정상 QR 세션에서도 AI 런타임은 차단 상태다. 두 표시 설정을 인증 관리자 PUT으로 OFF/ON 저장하고 실제 DB 및 GET 일치를 확인한 후 원래 값·갱신 담당자·시각을 복원했다. 안내문 원본 수정 시 번역 fallback, 세 영역 OFF 후 고객 API에서 제외, 연결 해제 및 삭제 후 미표시, 이미지 삭제, 합성 계정/테이블/세션/연결 정리와 기존 전체 행 해시 보존을 최종 확인했다. TEST에 기존 연결이 있어 혼합 순서 변경은 미수행이다.
+
+최종 읽기 전용 재조회에서 TEST의 연결 3건과 AI 표시값 1/1이 복구돼 있었다. 연결 안내문 원본의 legacy is_active는 TEST 0, 운영 1이었다. TEST의 연결 notice도 실제 고객 조회에 반환되어 기존 연결별 사용 정책을 확인했다. 최종 TypeScript 및 변경 파일 ESLint 통과.
+
+판정: 주문하기의 확인된 안내문 CSS 오류는 수정 및 합성 렌더링 회귀 통과. 홈/주문내역은 원본 및 연결 조회·합성 렌더링이 정상이나 운영 사용자 증상과 실제 인증 화면은 미확정이다. AI 안전 차단 유지 및 관리자 사유 표시 구현 완료, 실제 고객 AI 활성화는 별도 개발·설정 사항이다. 인증 TEST HTTP 검증 완료, 실제 인증 브라우저 및 삼성 인터넷 실기기·주문 회차/합계 실제 주문 회귀는 미완료다. 운영 DB의 QR-NOTICE 스키마 추가 적용은 필요하지 않으며 수정 코드의 운영 배포 및 화면 재검증은 별도다. 운영 DB 쓰기·배포·서버 재시작·유료 AI 호출·커밋/푸시는 하지 않았다. 격리 검증 복사본은 `.codex-backups/qr-notice-fix-test-visibility20261219`에 남겨 복구 가능한 체크포인트로 사용한다.
+
+### PROMOTION-ADM-LAYOUT — 행사 관리 화면 개선
+
+1. PASS — 기존 목록·등록/수정, 기간·할인 미리보기·사용 전환 API와 할인 계산 규칙을 확인했다. 할인·관리·POS/QR 회귀 단위 26건 통과.
+2. PASS — 1,100px 이내 목록·등록 영역과 네 그룹, 토글, 상시 처리, 자동 미리보기 및 좁은 화면 배치를 UI 범위에서 개선했다. 실제 컴포넌트와 합성 API의 Chrome 검사 및 TypeScript·대상 ESLint 통과.
+3. BLOCKED — 실제 인증 TEST 행사 API·POS/HOS/QR 주요 할인 및 합성 PC/모바일 UI 통과. 인증 ADM 실화면 및 전체 주문 회귀의 기존 결제 취소 기대값 불일치로 전체 통합 완료는 보류한다.
+
+기존 구조: `PromotionsClient.tsx`는 `POST/PATCH /api/admin/promotions`, 두 필드 enabled/revision 전환 및 `POST /api/admin/promotions/preview`를 사용한다. 미리보기 API는 현재 메뉴 가격, 입력 규칙, KST 기간·수량 한도를 검증하고 기존 `calculatePromotion`을 호출해 행사 적용 시 가상 결제금액과 현재 행사 상태를 반환한다. 양 날짜 null은 상시, 하나만 있는 시작·종료 지정도 허용한다. API·DB·할인 엔진·POS/HOS/QR 주문 경로를 그대로 사용한다.
+
+UI 변경: `PromotionsClient.tsx`와 새 범위 한정 `promotions.module.css`에서 최대 너비 1,100px, 목록 8열 및 우측 관리 버튼, 기존 ADM 녹색 슬라이딩 토글 형태, 상태 색상/문구, 기본 정보·할인 조건·행사 기간·할인 미리보기 4개 그룹과 우측 하단 닫기/등록·저장 버튼을 구현했다. 등록 기본 상시, 기간 선택 시 기존 KST 날짜 입력 활성화, 상시 선택은 저장 payload 양쪽 null이다. 동일 편집 중 기간 모드에 돌아오면 작성 중 날짜를 복구한다. 다른 행사 유형 및 한쪽 날짜만 있는 기존 데이터를 유지한다. 미리보기는 입력 변경 250ms 후 기존 API로 계산하고 이전 요청을 취소하며 요청별 결과를 검사해 늦은 응답이 새 계산을 덮지 않도록 했다. API 오류는 미리보기 안에 표시하고 재시도를 지원한다.
+
+합성 Chrome 실사용 컴포넌트: 1,440/1,024/768/430/390/360px에서 실제 영역 너비 1,100/689/433/406/366/336px, 페이지·문서 가로 넘침 없음, 수량 104px·일시 260px 확인. 데스크톱 표와 좁은 컨테이너의 카드형 목록, 6종 상태, 네 그룹, 2+1/정액/정률/행사가 계산, 지연 응답 무시, 등록·수정·사용 토글/중지/재개, 상시/기간 전환·임시 날짜 복원·한쪽 날짜 기존 데이터 및 입력값 확인. 1,440/390 화면 캡처 시각 검토 완료. 실제 브라우저 검증과 별도로 실제 TEST API 검증 진행 중이다.
+
+인증 TEST HTTP PASS: `tests/promotion-admin-http.integration.mjs --api-only`에서 실제 TEST DB와 관리 권한, 상시 신규 등록·기간 지정 수정·상시 복귀, 네 할인 유형 및 수량별 미리보기, 사용 중지/재개, 중복 기간 차단·revision 충돌·메뉴 가격/사용 상태, 행사용 원본 이벤트와 버전 보존 및 합성 데이터 삭제 확인. `tests/promotion-orders.integration.mjs --pos-preview-only`는 실제 POS 수량 0~6 미리보기, 정상/무료 품목 및 누적 주문, HOS 주문/회차 할인·권한·결제/취소, 일행/합석과 이동/복사 회귀 및 합성 데이터 정리 통과.
+
+첫 인증 ADM 브라우저는 격리 Next.js 개발 서버가 `/admin/menus/promotions`를 컴파일하던 중 프록시 socket hang up과 DevTools Page.navigate 시간 초과가 발생했다. API 요청 및 합성 데이터 정리는 통과했다. 앱의 원래 인증·경로를 사용하여 최신 복사본의 별도 개발 번들러로 재시도 중이다.
+
+Webpack 격리 복사본 재시도는 기존 `instrumentation.ts` → DB/mysql2 의존성에서 `Module not found: Can't resolve 'string_decoder'`가 발생하여 TEST 서버 준비 단계에서 실패했다. 제품 서버 설정·의존성·인증 정책을 변경하지 않았다. 최종 합성 Chrome 목록은 모바일에서 조건/기간을 한 행에 배치한 상태로 다시 통과했다.
+
+QR 제출까지 포함한 기존 전체 주문 회귀 첫 실행은 POS/HOS 및 QR 미리보기·HOS 확정 주문 할인까지 통과한 뒤 QR 실제 제출이 `OPTION_CHANGED` 409로 실패했다. 현재 고객 `QrMenuClient`가 카탈로그 `optionRevision`을 전송하고 `captureQrOrderOptions`가 이를 필수 검증하는 반면 기존 통합 테스트의 주문 fixture가 누락한 것이 확인되었다. `tests/promotion-orders.integration.mjs`의 테스트 요청만 실제 `/api/qr/menu-catalog`에서 해당 메뉴 리비전을 조회해 전송하도록 보완했고 제품 코드와 안전 정책은 유지했다. 첫 실행 합성 TEST 데이터 정리 통과, 전체 재검증 중이다.
+
+전체 재검증: 실제 QR 주문 제출 및 동일 요청 재전송, HOS 승인과 확정 할인, QR 입구·테이블 미리보기, POS/HOS 할인·회차/일행 할인, 결제/매출/영수증 및 현금·카드·이체·복합결제, 쿠폰 주문/결제 경합 사례가 통과했다. 이후 이체 5,000원+17,000원 전액 결제 후 1,000원 품목을 취소하는 기존 테스트(`promotion-orders.integration.mjs` 1745행 전후)가 기대 200과 실제 409의 차이로 중단됐다. 현 `order-cancellation-payment-guard.ts`는 취소 후 21,000원 주문에 기존 결제 22,000원이 남는 상황을 차단한다. 기존 결제 보호 정책에 해당하며 이번 UI의 서버 경로 변경은 없다. 결제 보호와 해당 기대값은 별도 검토 대상으로 기록하고 이번 UI 변경 범위에서 유지했다. 재검증 합성 TEST 데이터 정리 통과.
+
+변경 파일: `PromotionsClient.tsx`, `promotions.module.css`, `tests/promotion-admin-layout-browser.mjs`, `tests/promotion-admin-isolated.cjs`, `tests/promotion-admin-browser.mjs`, `tests/promotion-admin-http.integration.mjs`, `tests/promotion-orders.integration.mjs`, `PLANS.md`. 기존 작업 변경은 보존했다. 최종 관련 단위 26건, TypeScript, 변경 파일 ESLint, git diff --check 통과. 스크린샷은 `.codex-backups/promotion-adm-{list,layout}-{1440,390}.png`, 최신 격리 검증 소스는 `.codex-backups/promotion-layout-test-webpack20261219`에 남겼다. 합성 Chrome에서 실제 컴포넌트와 CSS를 확인했으며 운영/실기기 및 정상 인증 ADM 페이지는 개발 환경 문제로 미검증이다. 운영 DB·스키마·API·서버 및 배포·공통 CSS·할인 계산 로직은 변경하지 않았다. 커밋/푸시는 하지 않았다.
+
+### PROMOTION-NAME-LOCALIZATION — 행사 이름 다국어 등록 및 QR 표시
+
+1. PASS — 기존 행사 DB·버전·할인 누적·QR 표시 경로, 메뉴 번역 일괄 입력 및 TEST 스키마를 확인했다.
+2. PASS — 기존 한국어 및 할인 revision/이벤트 보존, 표시 전용 JSON/독립 revision 저장과 TEST additive migration, 기존 API 확장을 검증했다.
+3. PASS — ADM 4개 외국어 입력·일괄 붙여넣기·확인 및 기존 QR 화면 언어별 이름 표시를 실제 컴포넌트 합성 Chrome에서 검증했다.
+4. BLOCKED — TEST 실제 DB/API 저장·조회·동시성·할인 누적·HOS 승인, 합성 브라우저 및 정적 검사는 통과. 인증 ADM 실화면의 격리 Next.js 개발 프록시 오류로 전체 실화면 판정은 보류한다.
+
+설계: 기존 메뉴 번역 일괄 parser와 QR 지원 언어를 재사용한다. 메뉴 번역 원본 테이블은 메뉴/분류 전용이며 기존 안내문·웹툰의 JSON 저장 방식을 활용해 promotions에 외국어 이름 JSON과 독립 revision을 추가한다. 할인 엔진의 누적 키는 행사 ID·규칙 revision·가격이므로 번역 전용 저장 시 규칙 revision 및 기존 promotion_versions/promotion_events snapshot을 변경하지 않는다. QR 응답에 현재 한국어 이름이 일치하는 표시 메타데이터만 포함하여 이전 한국어 snapshot의 의미를 보존한다. 한국어 원문 변경 후 예전 snapshot은 원래 이름을 fallback으로 사용한다. 운영 DB는 변경하지 않는다.
+
+TEST DB: MariaDB 10.11.18, `promotions` 1건·`promotion_versions` 2건·`promotion_events` 6건을 읽기 전용 확인했다. `20261219_promotion_name_localization_TEST.sql`의 additive ALTER (ALGORITHM=INSTANT, LOCK=NONE) 적용 및 재실행 성공. nullable LONGTEXT `name_translations_json`/JSON_VALID CHECK와 unsigned INT `name_translations_revision` DEFAULT 0을 확인했다. 적용 전후 및 합성 테스트 정리 후 기존 3개 테이블의 기존 전체 열 해시가 모두 일치했다. 기준 SHA-256은 promotions `a246ca5369f364e4db6ce77a8520b64759026943d75e2837c584f7c088c99f34`, versions `c51829b25a052ac577e4c41af0ce62c4007afd014579b8bdf37a8d6ed44a0c96`, events `e32959f2effa1202796127bed545cd1da5cd207931e09a02d41859aefca843a1`이다. MariaDB/mysql2가 JSON을 객체로 반환하는 경우를 첫 HTTP 테스트에서 발견해 문자열 및 객체 반환을 모두 처리하도록 보완했다.
+
+API: 기존 관리자 POST/GET/PATCH 응답에 `nameTranslations` 및 `nameTranslationsRevision`을 추가했다. 기존 요청에서 이름 map 자체가 생략되면 기존 번역을 유지하고, 명시적 빈 map/null 및 언어별 빈 값은 삭제한다. 제공한 객체는 전체 외국어 입력의 교체이며 누락된 언어는 비어 있는 값이다. 수정 시 독립 revision 검사로 오래된 번역 저장을 409로 차단한다. 기존 2필드 enabled/revision 전환은 번역을 보존한다. 한 언어 최대 150자·한 줄, 4개 지정 locale만 허용한다. 번역 변경과 규칙 저장은 동일 트랜잭션이며 번역만 수정 시 기존 규칙 revision을 그대로 사용한다. `promotion-engine.ts`, `promotion-store.ts`, 주문/승인/결제 POST/PATCH 및 공통 번역 편집기를 변경하지 않았다.
+
+ADM: 기존 최대 1,100px 화면과 4개 그룹을 유지하고 기본 정보에 한국어 필수 이름, 외국어 선택 4개(320px 기준) 및 기존 메뉴 일괄 parser 재사용 버튼을 추가했다. 630px 이하 콘텐츠에서 1열, 그 외 2열. 정확히 4개 언어 / 1줄, 빈 줄 구분, 오류 및 기존 값 덮어쓰기 확인, 적용은 편집 상태에만 반영하고 기존 등록/저장으로 DB 저장. 외국어 입력 변경에 할인 미리보기 요청이 종속되지 않는다. Chrome에서 360/390/430/768/1024/1440px 가로 넘침 및 숫자/기간 기존 너비와 외국어 280~350px, 잘못된 3개/5개/누락 입력·덮어쓰기·저장/재편집 테스트 통과. 네 할인 유형과 상시/기간·토글·미리보기 지연 응답 회귀도 통과.
+
+QR: `/api/qr/promotion-preview` 규칙 및 할인 항목, `/api/qr/table-orders` GET의 대기·확정 할인 항목에 선택적 `nameTranslations`만 추가한다. ID/현재 한국어 이름이 일치하는 표시 메타데이터를 한 번에 읽고 조회 오류 시 기존 한국어로 대체한다. 카트의 품목별/미배정 할인, 주문내역 대기/확정 회차의 품목별/미배정 및 하단 주문 집계에 현재 locale 해석을 적용했다. 실제 메뉴 목록·상세에는 기존 행사 이름 출력 영역을 찾지 못했으므로 별도 표시 영역 추가 없음. POS·HOS는 기존 한국어 name을 계속 사용하며 KDS 코드에서 별도 행사명 출력 경로를 찾지 못했다. 합성 QR 실제 컴포넌트 Chrome에서 5개 언어 실시간 전환, 한국어-only 대체, 기존 스크롤·Sticky 및 AI 분기 통과.
+
+TEST 실제 인증 HTTP 최초 통합 성공: 한국어-only 및 5개 언어 등록, 수정·삭제, 기존 요청 및 ON/OFF 보존, 잘못된 locale·길이·여러 줄 입력 400, 오래된 번역 revision 409, 재조회 유지, 입구/테이블 미리보기와 대기·확정 QR 내역의 외국어 데이터, POS/HOS 한국어 name 및 과거 한국어 snapshot fallback. POS 2개 주문 뒤 번역만 수정하고 1개 추가 주문의 총 3,000원·할인 1,000원·결제 2,000원 유지. 번역만 저장 전후 규칙 revision 및 버전/이벤트 전체 동일. 첫 실행의 JSON 반환 형식 오류 수정 후 통과했고 합성 행을 삭제했다. HOS 실제 승인까지 확대해 재검증 중이다.
+
+운영 제안: `db-migrations/20261219_promotion_name_localization_PROPOSED_PRODUCTION.sql`은 TEST SQL과 같은 2개 컬럼 추가문이다. 별도 승인 후 운영 DB 선택·버전/컬럼·백업·행/버전/이벤트 해시 및 잠금 가능 상태를 확인하고 DDL 적용, JSON CHECK/기본값/기존 행 해시 검증 후 코드 배포한다. 운영 ADM·QR 인증 화면 및 5개 언어 전환·직원 이름/누적 할인 확인이 필요하다. 코드 복구 시 새 nullable 표시 컬럼을 유지할 수 있으며 기존 할인 규칙/이벤트 또는 번역 데이터의 삭제·역마이그레이션은 별도 검토한다. 운영 DB 및 배포는 미수행이다.
+
+최종 통합: HOS 실제 QR 승인 후 QR 주문내역에 다국어 메타데이터가 반환되고, POS 3개+QR 승인 3개 누적 6,000원·할인 2,000원·결제 4,000원 및 HOS 할인 2,000원을 확인했다. 별도 기존 관리자 API 회귀에서 등록/수정/기간/상태/중복/버전/4종 할인과 과거 이벤트 보존 통과. 정상 인증 ADM 브라우저 재시도는 `/tdkadm/menus/promotions`의 격리 Next.js 컴파일 중 프록시 socket hang up과 HTTP 500, 목록 DOM 대기 시간 초과로 미완료다. 그 환경에서 인증/라우팅을 우회하거나 제품 코드의 개발 설정을 변경하지 않았다. 모든 합성 TEST 계정·메뉴·테이블·행사·이벤트 정리 후 읽기 전용 최종 조회에서 기존 행사/버전/이벤트 1/2/6건 및 최초 SHA-256 3개 모두 동일 확인. 신규 단위와 기존 할인/번역/QR/직원 표시 단위 총 34건, TypeScript, 변경 파일 ESLint, git diff --check 통과. 실제 장비 및 운영 배포 후 화면은 미검증이다.
+
+변경 파일: `src/app/admin/menus/promotions/{PromotionsClient.tsx,PromotionNameFields.tsx,promotions.module.css}`, `src/db/schema.ts`, `src/lib/{promotion-admin,promotion-name-localization,qr-promotion-names,qr-promotion-preview-model,qr-confirmed-promotion-display}.ts`, `src/app/api/qr/{promotion-preview,table-orders}/route.ts`(조회/미리보기 표시 메타데이터), `src/app/qr/QrMenuClient.tsx`, `src/app/qrorder/QrOrderHistory.tsx`, TEST/운영 제안 SQL, 관련 단위·브라우저·마이그레이션·API 통합 테스트 및 `PLANS.md`. 기존 작업의 변경은 보존했다. 최신 검증 복사본 `.codex-backups/promotion-layout-test-names20261219`, 합성 ADM 캡처 `.codex-backups/promotion-names-layout-{1440,390}.png`. 운영 DB 변경, 서버 재시작·배포 및 OpenAI 번역 호출은 하지 않았다. Git 커밋·푸시는 하지 않았다.
+
+### PROMOTION-NAME-LOCALIZATION-PROD — 운영 DB 마이그레이션
+
+1. PASS — 사용자 승인으로 운영 DB에 동일 TEST 검증 SQL의 두 컬럼만 적용할 수 있다. 읽기 전용 조회에서 `TDK_POS`, MariaDB 10.11.18, InnoDB 3개 대상, 기존 행사 1건·버전 2건·이벤트 18건, 신규 컬럼 미적용을 확인했다. 운영 제안 SQL SHA-256 `54cdbf2c80501ae865bef73603b663deabd47500b2e244ccd1f38e90487abba1` 및 TEST DDL 동일성 확인.
+2. PASS — `scripts/promotion-name-prod-apply.mjs --apply`에서 일관된 읽기 전용 스냅샷으로 영향 대상 3개 테이블의 CREATE 정의와 전체 행을 `.codex-backups/promotion-name-production/before-2026-12-19T10-33-33-205Z.json`에 저장했다. 백업 25,680바이트, SHA-256 `4429978754fcd861876fd1e1ac00640d72690b12aaa10aae449ae365bfd09f59`, 파일 재읽기 및 테이블별 행/해시 검증 통과. 백업 이후 기존 데이터 재조회 일치 확인 후 승인된 단일 ALTER를 실행했다. INSTANT/LOCK=NONE 및 metadata lock wait 5초 제한. 대상 테이블 논리 백업이며 별도 전체 운영 DB 복원 시험은 미수행이다.
+3. PASS — `name_translations_json` LONGTEXT NULL, `name_translations_revision` unsigned INT NOT NULL DEFAULT 0, JSON_VALID CHECK 적용 확인. 기존 행사 1건에 NULL/0 초기값 확인. 기존 컬럼·인덱스·외래키 및 CHECK 보존, 기존 행사/버전/이벤트 1/2/18건과 SHA-256 `299e5598908d0b1e20322d05f4dd3dfe6ac78a69f4d92ffe418e283343ed0190`, `1a891f776d9575840fb88316eaf5e08b0ccbffef0c9ddeea5f4222f0dde3e460`, `58ada1bcf2809519c1c81479174c4c113f44ef1a0c09df7721519c9faee00379` 적용 전후 일치. 별도 읽기 전용 재조회로 적용 완료 및 동일 해시를 확인했다. 운영 스키마 반영 완료, 코드 배포·서버 재시작 및 인증 운영 ADM/QR 표시 검증은 미수행이다.
+
+### QR-HISTORY-NOTICE-ACCORDION — 주문내역 상단 안내문 접기·펼치기
+
+1. PASS — QR-NOTICE 통합 렌더러, ADM 등록/표시 및 고객 데이터, 주문내역 활성화/스크롤 경로 확인과 수정 전 브라우저 캡처.
+2. PASS — 주문내역 상단 전용 아코디언, 공통 본문/웹툰 장면 재사용, 진입/재활성화 초기화 및 자동 갱신 상태 유지.
+3. PASS — TEST 고객 API 및 실제 컴포넌트 Chrome 검증, 모바일 360/390/430px와 기존 주문하기/타이틀/AI 회귀, 캡처 및 결과 기록. 운영 반영 없음.
+4. BLOCKED — 인증된 실제 QR 페이지 브라우저 검증은 격리 개발 서버 페이지 탐색 시간 초과 및 대체 webpack 컴파일 오류로 미완료.
+
+원인: `QrHomeContent`가 상단 `notice`의 고객 API title을 사용하지 않고 `QrNoticeBlocks`를 바로 호출해 모든 본문/이미지가 최초부터 렌더링되었다. 기존 API는 활성화된 링크만 조회하고 등록 순서 및 5개 언어/한국어 대체 title과 blocks를 전달한다. 기존 주문하기도 동일 공통 컴포넌트를 사용하고 하단은 웹툰 카드 및 본문을 그대로 표시한다. 레거시 `text`에는 별도 title 필드가 없어서 첫 번째 비어 있지 않은 번역 행을 제목으로 사용하며 100자 초과는 생략 표시하고 확장 시 원문 전체를 표시한다.
+
+구현: `QrOrderHistory` 상단 호출에만 제어형 아코디언을 전달한다. 콘텐츠 ID Set으로 독립 상태 관리, 전체 너비 최소 44px 버튼/문서·책 아이콘/위아래 화살표/얇은 구분선/긴 제목 줄바꿈, 접힌 본문은 hidden 및 미마운트 처리한다. `QrNoticeBlocks`의 글자 크기/정렬/강조/이미지 렌더링과 기존 `WebtoonReader`의 장면 JSX를 `WebtoonScenes`로 추출해 그대로 재사용했다. 웹툰을 펼치면 기존 인증 상세 API를 조회해 인라인 표시하며 기존 전체화면 읽기 경로도 제공한다. 실패 시 재시도, 접기/언어 변경 시 요청 취소. ADM 설정, DB/API 및 주문/승인/결제/할인 계산 변경 없음.
+
+초기화: 기존 history activate 경로인 최초 진입/pathname 복귀, 주문 완료 후 재진입, 웹툰 홈, visibility hidden→visible, BFCache pageshow에 연결했다. visible 상태에서 다른 앱으로 이동하는 브라우저는 실제 blur→focus에 별도 접힘 초기화를 적용하며 타이틀 스크롤 보정에는 관여하지 않는다. 단순 focus 갱신, 5초 주문 polling, 45초 안내문 갱신, 스크롤, 언어 전환에서는 ID 상태를 유지하고 OFF/삭제되어 조회되지 않는 항목만 제거한다. 연속 활성화가 타이틀 rAF 진행 중에도 초기화되도록 독립 처리했다.
+
+합성 API를 사용하는 실제 QR 컴포넌트 Chrome: 360/390/430px, 실제 터치 이벤트, 최초 접힘·화살표, 본문 미마운트/높이 0, 여러 항목 독립 토글, 혼합/텍스트/이미지/레거시/웹툰 장면·오버레이와 전체보기 홈 복귀, 긴 제목 줄바꿈·가로 넘침 없음, 글자 크기/굵기/정렬, 5개 언어 변경, OFF/ON, 새로고침·주문하기 이동/복귀·가시성 복귀·blur/focus·BFCache, 자동 갱신 펼침 유지 통과. 기존 QR 주문하기 타이틀 중앙/흰 배경·스티키/터치 및 AI 분기, 카트/주문내역 다국어 행사 이름 및 한국어 대체 회귀 통과. 단위 테스트 50건, TypeScript 및 변경 파일 ESLint, git diff --check 통과. 화면 캡처(390px, 합성 이미지/주문 데이터) `.codex-backups/qr-history-notice-{before,collapsed,expanded}.png`.
+
+인증 브라우저: 기본 격리 TEST에서 실제 관리자 인증, 안내문 등록·번역·재조회·충돌·순서 및 3개 영역 5개 언어 고객 HTTP, OFF/연결 해제/삭제와 기존 데이터 해시 보존 확인. 실제 인증 QR 페이지 `/qrorder`, `/qrorder/order`는 DevTools Page.navigate timeout으로 미완료. 격리 복사본 webpack 개발 모드 재시도는 instrumentation의 `iconv-lite` → `string_decoder` 모듈 해석 오류로 DB 준비 이전에 중단되어 해당 임시 서버만 종료했다. 제품 서버/인증/환경설정에 변경하지 않았다. 신규 TEST fixture는 모두 정리되었다. API-only 실제 TEST 통합 재실행 종료 코드 0. 기존 TEST 콘텐츠가 있는 영역의 혼합 항목 재정렬 테스트는 기존 데이터 순서를 보호하기 위해 SKIP했으며 기존 순서 제공 및 합성 화면 표시 순서는 검증했다. 임시 데이터 정리와 기존 안내문·연결 행 해시 일치를 확인했다. 실물 스마트폰에서의 앱 전환, 실제 주문 전송/결제 전체 회차 테스트와 운영 배포 후 확인은 미검증이다.
+
+변경 파일: `src/app/qrorder/{QrHomeContent,QrOrderHistory}.tsx`, `src/app/webtoon/WebtoonReader.tsx`, `src/lib/qr-copy.ts`, `tests/{qr-order-scroll-component-browser.mjs,qr-notice-final2-http.integration.mjs,qr-notice-fix-isolated.cjs}`, `PLANS.md`. 기존 수정 내용 보존, 운영 DB 변경/배포/서버 재시작 없음.
+
+### QR-HISTORY-NOTICE-FINAL — 주문내역 상단 안내문 최종 검증
+
+1. PASS — 이전 구현/검증 기록 및 격리 서버 장애 조사. 기존 정상 `127.0.0.1:3000/api/db-test` HTTP 200 및 `TDK_POS_TEST` 확인. ADB/Android SDK 및 실물 스마트폰 조작 경로 미확인.
+2. PASS — 인증 TEST 실제 페이지에서 상단 안내문/레거시/다국어/ON·OFF/재활성화 및 Chrome 모바일 360/390/430px 검증.
+3. PASS — 기존 QR 타이틀·스크롤, 웹툰 목록/상세/ADM 미리보기, 주문하기·실제 TV 인증 전송 회귀 및 정적·단위 테스트. 타이틀 고정 부모 문제만 수정.
+4. PASS — 기존 데이터 보존/임시 데이터 정리 확인, 캡처 및 운영 반영 가능 여부와 미검증 사항 기록. 운영 반영 없음.
+5. BLOCKED — 실물 스마트폰 및 실제 OS 앱 전환 검증은 물리 기기 연결/제어 경로를 확인하지 못하여 미수행.
+
+기존 서비스 확인: `localhost:3000/api/db-test`가 200 및 `TDK_POS_TEST`를 반환했고 정상적인 임시 관리자 trust/PIN 로그인 및 QR 스캔 세션으로 실제 `/qrorder`, `/qrorder/order` 화면의 안내문 열기·이미지·새로고침 회귀가 통과했다. 다른 후보 포트는 연결되지 않았다. 이전 격리 서버는 인증 API 정상, `/qrorder` 컴파일 단계에서 Page.navigate timeout이 발생했고 webpack 대체 환경은 `iconv-lite` → `string_decoder` 모듈 해석 오류가 확인되었다. 이전 기본 격리 환경 컴파일 지연의 내부 원인은 로그만으로 확정할 수 없다. 현재 정상 서비스에 인증 정책 변경 없이 접속 가능하여 격리 환경을 수정할 필요가 없었다.
+
+실제 RED 확인: 390px에서 최초 매장 이미지 중심 146.25px·타이틀 중심 146.50px·배경 146.50px, 430px 재배치 오차 0.37px였으나 주문내역 스크롤 800px에서 타이틀 top -132.5px로 고정이 풀렸다. `QrStoreTitle`은 sticky top-0이 적용되어 있지만 `QrOrderHistory` 내부 폭/드래그 래퍼가 하단 안내문·웹툰 이전에 닫혀 sticky의 containing block을 끝내는 구조였다. 상단 안내문 접힘으로 주문 목록 부모 높이가 짧아지면서 노출된 기존 구조 문제다. `QrOrderHistory.tsx` 래퍼를 하단 콘텐츠까지 연장하고 하단 영역에 기존 패널 드래그가 적용되지 않도록 제외했다. 폭·타이틀 디자인·스냅·기존 렌더러·API·DB 및 주문 처리 유지. 합성 Chrome 및 실제 TEST에서 재검증 중.
+
+기존 테스트 보완: 실제 스캔은 빈 방문일 때 주문하기를 우선 표시하므로 정상 QR 세션과 리다이렉트의 고객 경로를 사용하여 TEST 브라우저 최초 화면 및 홈 이동을 확인한다. 자동화의 scrollIntoView smooth 상태에서 움직이는 제목 좌표를 터치했던 오류와 웹툰 caption 줄 분리 텍스트를 연속 문자열로 검사했던 오류, DevTools DOM 객체 반환 오류, ADM 미리보기 hydration 대기 문제를 테스트 코드에서 수정했다. 첫 실제 확장 검증 단계 중 5개 언어 및 레거시 대체, 실제 관리자 API OFF/ON, 5초/45초 polling과 일반 스크롤, 브라우저 새로고침·실제 탭 전환, 실제 TV 인증을 통한 주문 전송/주문내역 복귀·접힘이 통과했다. 테스트 주문과 세션·테이블·안내문·웹툰을 정리했고 기존 안내문/연결 및 웹툰/자산 해시 비교는 최신 재실행에서 확인한다.
+
+최신 실제 인증 Chrome 전체 실행 종료 코드 0: 실제 TEST 스캔은 `/qrorder/order`를 응답하나 서비스가 안내한 리다이렉트 origin이 접속 origin과 달랐다. 따라서 HTTP 302에서 실제 발급된 QR 쿠키와 기존 목적 경로를 사용하고 브라우저는 TEST origin 안에서만 이동했다(인증 변경 없음). 360/390/430px 모두 등록된 제목 우선·등록 순서 배열 일치, 44px 이상 제목 실제 터치, 100자 레거시 다중 줄/화살표 중앙 정렬, 빈 줄 제외/zh-TW 미번역 한국어 대체, 본문 미마운트/높이 0, 독립 확장·접힘, 본문 이미지 로드·가로 넘침 없음 및 아래 콘텐츠 이동/타이틀 위치 유지, 하단 웹툰까지 타이틀 sticky 통과. 실제 관리자 API에서 공백 제목·공백 레거시 원문 400, ON/OFF와 다시 ON 시 접힘 확인. 5개 언어 실시간 표시, 5초 주문/45초 안내문 실제 polling 후 펼침 및 scroll 유지, 실제 탭 hidden→visible·새로고침·주문하기/웹툰 홈 이동·앱 복귀 이벤트 시 초기화 통과. 실제 웹툰 목록/썸네일/인라인 및 전체화면 장면, 한국어·영어 자막과 말풍선, 세로 scroll 및 홈, 실제 ADM 동일 Reader 3개 이미지와 자막 미리보기 통과. 기존 주문하기 일반 상단 렌더러, 메뉴 분류 sticky, 장바구니와 AI 미준비 미표시, 기존 TV 인증 흐름으로 합성 TEST 대기 주문 1건 생성·주문내역 복귀 후 접힘 및 주문명 표시 통과. 합성 직원·세션·주문·테이블·QR 코드·웹툰 이미지·안내문을 정리했으며 기존 안내문, 연결, 웹툰 및 자산 전체 행 해시 일치 확인. 기존 콘텐츠 혼합 순서 변경은 기존 TEST 원본 보호를 위해 건너뛰었으며 실제 고객 DOM 등록 순서 비교를 통과했다. 실제 인증 캡처 `.codex-backups/qr-history-final-authenticated-{collapsed,expanded}.png`, `.codex-backups/qr-history-final-adm-webtoon-preview.png`.
+
+고정 기준 부모 수정 후 합성 Chrome 신규 하단 이미지 도달 시 sticky top 0 및 360/390/430px 전체 아코디언 회귀 통과. 실제 TEST의 별도 기존 회귀에서 390px 스크롤 800px의 타이틀 top이 -132.5px → 0px로 복구되었으며 최초/이동/430px 재배치 실측 최대 중심 오차 0.37px, 주문하기 최대 하단·탄성 제한, 타이틀 사라진 뒤 카테고리 top 0/메뉴 스크롤, 분류 선택까지 확인했다. 분류 선택의 smooth scroll 완료 이전 언어 전환 스크롤 값을 측정하는 기존 자동화 경합을 발견하여 분류 스크롤 완료 및 카트 전환 후 측정하도록 보완한 최종 실행 중. 제품 주문하기 코드는 변경하지 않았다.
+
+별도 실제 QR 타이틀 중심·스크롤 회귀 최종 실행 종료 코드 0. 안내문 fixture 제거 후 실제 TEST 390px에서 scroll max 293px 및 history title top 0, 430px 복귀 중심 161.25/161.6172/161.6094px, 주문 화면에서 1000→1180px 스크롤 중 카테고리 top 0 유지, 메뉴 top -540.5→-720.5px, 제목 최대 하단 및 터치 경계, 분류 선택/장바구니 열기·닫기/언어 전환·자동 갱신 scroll 유지, 홈 반복 복귀·브라우저 뒤로·웹툰 홈 및 실제 탭 복귀까지 통과. 캡처 3개 파일 존재 및 육안 확인. 제품 변경은 `src/app/qrorder/QrOrderHistory.tsx` 한 파일(하단 sticky 범위 및 하단 드래그 제외). 관련 테스트 변경 `tests/qr-history-notice-final-browser.mjs`(신규 검증), `tests/qr-notice-final2-http.integration.mjs`, `tests/qr-center-scroll-browser.integration.mjs`, `tests/qr-order-scroll-component-browser.mjs`. 기존 구현의 다른 3개 제품 파일 유지.
+
+최종 정적/단위: 50/50 PASS, TypeScript noEmit PASS, ESLint PASS, 합성 Chrome 아코디언 및 기존 타이틀·스크롤·AI·행사 표시 전체 PASS. 별도 TEST DB 읽기 전용 최종 확인에서 이번 및 관련 검증 prefix의 임시 직원 0·테이블 0·웹툰 0·TV 인증 idle 확인. 정상 테스트 서비스는 재시작하지 않았다. 임시 주문 및 직접 생성한 관계 데이터는 정리했다. 브라우저의 일반 익명 방문/관심도 통계는 기존 TEST 수집 및 보존 정책에 따르며 소유를 확정할 수 없는 통계 행은 삭제하지 않았다.
+
+판정: 실제 TEST 인증 페이지와 모바일 Chrome, 기존 타이틀/웹툰/주문하기 및 정상 TV 인증 주문 전송 회귀까지 모두 통과해 코드 기준 운영 반영 준비 가능. 실물 기기/OS 복귀 미검증 및 기존 TEST 콘텐츠 순서 자체 변경 시험 SKIP을 명시한다(등록 순서 실제 DOM/API 검증 PASS). 운영 DB 변경/배포/서버 재시작 없음. 사용자 별도 승인 시 운영 반영 진행.
+
+### QR-BOTTOM-NAV-CART-WEBTOON — QR 하단 메뉴 통일 및 장바구니 웹툰
+
+1. PASS — 기존 메뉴/표시 조건/장바구니 및 웹툰 복귀 구조 확인. 사용자 확인으로 주문내역 첫 칸 선풍기 유지, 주문하기 장바구니 접힘 시 하단 메뉴 숨김 유지.
+2. PASS — 기존 공통 메뉴 4열 통일 및 장바구니 웹툰 연결/복귀 상태 보존. 기존 디자인·다국어·주문 인증 및 할인 로직 유지.
+3. PASS — 실제 인증 TEST 모바일 360/390/430px 좌표·높이/5언어, 안전 영역, 웹툰 왕복 및 장바구니 데이터/주문전송/기존 QR 회귀 검증.
+4. PASS — 실제 390px 캡처 3개 및 검증·미검증 기록. 운영 DB/배포 없음.
+
+구조: 주문내역은 `QrBottomNavigation` 4열 고정 바(선풍기·웹툰·언어·주문하기), 주문하기/장바구니는 동일 공통 바의 3열 mode=order가 장바구니 패널 안에 있었다. 기존 정책상 접히면 nav 전체 화면 밖/inert, 주문내역 첫 칸은 실제 선풍기 제어이며 사용자의 명시 확인으로 둘 다 유지했다. `QrBottomNavigation.tsx` 공통 grid-cols-4, 장바구니 웹툰을 2열에 배치, 홈/책/언어 SVG 및 `qrText(locale,"webtoons")` 재사용. 기존 inline 책 아이콘·브랜드와 공유 아이콘의 경로 한 곳(마지막 1.5 부호)이 달라 이를 기존 주문내역 아이콘과 정확히 일치시켰다. 기존 72px 터치행+1px 구분선+safe-area, 24px SVG, 11px 글자, 색상/비활성 정책을 유지.
+
+복귀: `QrMenuClient`의 기존 `cartSheetOpen` 상태를 `QrWebtoonSection`에 전달한다. 펼친 장바구니에서 웹툰 목록을 열면 기존 cart history state를 복제한 중첩 entry만 생성해 Portal 목록/리더를 연다. 목록/리더 홈 또는 주문하기 복귀, 브라우저 뒤로/앞으로, Escape는 원래 장바구니 화면을 유지한다. 기존 주문내역 웹툰 홈 초기화 및 주문하기 상단 웹툰 링크의 기존 목적지는 유지. 장바구니 React 상태, 테이블별 localStorage, 방문 인원 override, 옵션·할인 preview·선택 언어와 인증을 동일 마운트에서 유지하며 별도 데이터 저장/주문 요청 없음. DB, API, 할인/승인/결제 로직 변경 없음.
+
+실제 TEST 기본 서비스 200/TDK_POS_TEST 확인. 실제 360/390/430px의 5언어 좌표 및 폰트, 24px 비영(非零) safe-area 비교 PASS: 각 너비에 두 메뉴의 중심 45/135/225/315, 48.75/146.25/243.75/341.25, 53.75/161.25/268.75/376.25px, 높이 73px(안전 영역 모의 24px 추가 시 97px), 아이콘 24px, 글자 11px. 접힌 주문하기는 offscreen/inert 유지. 기존 활성 TEST 2+1 메뉴 3개와 기본 옵션 김치찌개 1개로 장바구니 구성, 실제 목록/본문/홈 및 웹툰 언어 전환·뒤로/앞으로 및 주문하기 버튼 복귀 후 저장 품목/수량/옵션·할인·총액·언어·세션 및 무자동 주문 확인. 최초 테스트는 fixture 방문 인원 source NULL(입력 불가)여서 해당 임시 행만 UNSET으로 지정, 복귀 직후 인증 링크 준비 대기 및 수량 JSON 필드 순서 비교를 테스트에서 보완. 제품 기능은 변경하지 않았다. 기존 실제 TEST 타이틀 고정/스냅·카테고리/장바구니 열고 닫기·언어·스크롤/홈 반복 복귀/웹툰/탭 복귀 회귀 종료 코드 0. 기존 합성 Chrome 안내문 아코디언/웹툰 및 5언어 회귀 PASS. 실제 주문 전송 및 추가 삭제/비우기·드래그 최종 테스트 실행 중.
+
+최종 실제 TEST 인증 Chrome `node tests/qr-notice-final2-http.integration.mjs --bottom-nav-browser` 종료 0. 3개 폭·5개 언어 모두 메뉴의 열 중심, 높이/아이콘/글자/간격, 가로 넘침 없음, 빈 장바구니 전송 비활성 및 홈 복귀, 24px 모의 safe-area 일치 통과. 할인 2+1 도시락김 3개와 기본 옵션 흑돼지김치찌개 1개로 정상 13,000원·할인 1,000원·결제 12,000원, 결제금액과 nav 무중첩을 360/390/430px에서 확인. 실제 웹툰 터치/목록·썸네일·상세 3개 이미지 및 홈 복귀/목록에서 언어 전환 후 복귀/뒤로·앞으로/웹툰 주문하기 버튼을 거쳐 메뉴, 수량, 기존 옵션, 선택한 성인·어린이 수, 할인/총액, 한국어·영어 전환, QR 세션/테이블 유지 및 무자동 제출 확인. 추가 수량 +/-와 복원, 개별 삭제·전체 비우기 및 확인, 장바구니 터치 드래그 닫기와 재열기 통과. 정상 TV 인증을 통해 명시적으로 1건 전송했고 대기 주문 수량·선택 옵션 ID·방문 인원·정상금액 대조 완료. 승인 처리와 결제 실제 E2E는 이번 범위에서 수행하지 않았다(해당 코드 변경 없음).
+
+실제 캡처 390×844 `.codex-backups/qr-bottom-nav-{history,order,cart}-390.png` (캡처 시 TEST 개발 표시기만 숨김). 주문하기는 명시적으로 합의된 접힘/메뉴 숨김 화면. 신규 검사 360/390/430px 모두 4열 확인, 주문내역/장바구니 좌표 45/135/225/315, 48.75/146.25/243.75/341.25, 53.75/161.25/268.75/376.25px. 73px nav·24px 아이콘·11px 글자 및 97px 모의 안전 영역 nav. TEST 인증 fixture 직원/테이블/웹툰/안내문/주문 및 브라우저 방문 쿠키에 정확히 연결된 익명 visitor 정리. 최초·종료 기존 안내문·연결·웹툰·자산 해시 일치, 별도 TEST 읽기 전용 조회 fixture 직원 0/테이블 0/웹툰 0/TV idle. 정상 서비스 재시작 없음.
+
+최종 74건 QR 메뉴·장바구니·언어·안내문·웹툰·타이틀·할인 단위 테스트 및 22건 주문 승인·인증·운영 정책·방문 인원 단위 테스트 PASS(총 96). 기본 TS alias loader에서 상대 경로 확장자 미해석 오류 2개는 기존 `qr-promotion-test-loader.mjs`로 재실행 통과. TypeScript/ESLint/diff --check PASS. 기존 실제 TEST center-scroll 통합 종료 0, 합성 API 실제 컴포넌트 아코디언/스크롤/AI 및 5개 언어 행사 이름/한국어 대체 PASS. 제품 파일 `src/app/qrorder/QrBottomNavigation.tsx`, `src/app/qrorder/QrWebtoonSection.tsx`, `src/app/qr/QrMenuClient.tsx`. 테스트 `src/app/qrorder/qr-bottom-navigation.test.mjs`, `tests/qr-center-scroll-browser.integration.mjs`, `tests/qr-notice-final2-http.integration.mjs`, `tests/qr-bottom-navigation-browser.mjs` 및 PLANS. 실물 스마트폰/기기 safe-area는 Chrome 에뮬레이션 검증과 구분하여 미수행. 운영 DB/배포/커밋·푸시 없음.
+
+### ADM-TRANSLATION-IMPORT-TEMPLATE — 외국어 일괄 불러오기 기본 입력 양식
+
+1. PASS — 메뉴명/간단/상세/원산지 및 분류 공통 편집기, 파싱·덮어쓰기·저장 흐름 확인.
+2. PASS — 4개 기본 문구 textarea 값, 재진입 초기화 및 기본 문구 미변경 차단. 기존 파서/다른 사용처 및 저장 방식 유지.
+3. PASS — 단위 및 실제 TEST 인증 ADM 브라우저 5개 팝업·유효성·Ctrl+A/다중 줄 브라우저 입력·덮어쓰기/저장/재조회 회귀 검증, 실제 캡처 2장.
+4. PASS — 변경 파일·검증/미검증·데이터 보존 결과 기록. 운영 반영 없음.
+
+기존 구조: `MenuDescriptionManagementClient` 네 탭과 `MenuCategoryManagementClient` 분류명 외국어 편집기가 `MenuTranslationEditor.tsx`의 공통 import dialog 및 초안/덮어쓰기/전체 번역 저장 흐름을 사용한다. `menu-translation-text.ts`는 CRLF/LF·빈 줄·길이·메뉴명 단일 행 검사 및 설명/분류명 단일 개행 보존을 제공하고 행사명 importer도 같은 parser를 사용한다.
+
+변경: 공통 `MENU_TRANSLATION_IMPORT_TEMPLATE`를 `영어\n\n일어\n\n중국어간체\n\n중국어번체` 실제 textarea 값으로 매 열기 시 초기화. 열기 후 textarea에 키보드 포커스, 기존 초안과 저장값은 그대로 유지. 공통 parser의 `rejectDefaultLabels` 옵션을 메뉴·분류 편집기에서만 사용해 정확히 네 블록 분리 후 앞뒤 공백 제거된 블록이 기본 언어 문구와 동일하면 `default-template` 반환. `기본 입력 양식을 실제 번역문으로 변경해 주세요.` 오류를 표시하고 overwrite/초안 변경 이전에 종료. 다른 호출처(행사명) 기본 파싱 정책 및 DB/API/팝업 CSS/기존 저장은 유지. 정상 설명문 내부의 단일 개행과 분류명 개행은 유지된다.
+
+실제 TEST 검증: 기존 `localhost:3000/api/db-test` 200 및 TDK_POS_TEST 확인. 일반 ADM trust/PIN 인증 후 비활성 임시 메뉴·분류와 4개 한국어 원문 및 5개 대상 각각 기존 4언어 번역을 생성. `node tests/menu-translation-template-browser.integration.mjs` 최종 실행 종료 0. 메뉴명 제목/간단/상세/원산지/분류명 외국어 불러오기 모두 실제 value·초기 focus 확인, Ctrl+A 키 이벤트로 전체 선택·Backspace 삭제·Chrome CDP Input.insertText 다중 줄 입력, 기본/일부 기본 언어 문구 오류(지정 문구), 빈/3개/5개/누락 블록 오류, 메뉴명 여러 줄 제한, 정상 4개 복사 입력 순서, 기존값 덮어쓰기 확인·취소, 취소 후 재진입 양식, 초안에만 적용 및 DB 기존 값 유지, 기존 전체 저장으로 네 언어 저장, 5개 필드 새로고침 후 재조회, 간단·상세·원산지·분류명 개행 보존 확인. 임시 직원·인증 세션·신뢰 토큰·메뉴·분류 및 번역 정리, 기존 메뉴/분류/QR 원문/외국인용 원문/기존·신규 번역 테이블 전체 행 해시 일치. 단위 테스트 36건(행사 importer 포함), TypeScript noEmit, ESLint, git diff --check PASS.
+
+변경 파일 `src/app/admin/menus/MenuTranslationEditor.tsx`, `src/lib/menu-translation-text.ts`, `src/lib/menu-translation-text.test.mjs`, `tests/menu-translation-template-browser.integration.mjs`, `PLANS.md`. 실제 인증 TEST 1280×900 캡처 `.codex-backups/menu-translation-template-menu.png`, `.codex-backups/menu-translation-template-category.png` (캡처 시 Next 개발 표시기만 숨김). 실제 OS 클립보드 및 실물 모바일 장치 입력은 미수행, 브라우저 키 입력/네이티브 텍스트 삽입으로 검증. 운영 DB 및 운영 배포/기존 서버 재시작·커밋/푸시 없음.

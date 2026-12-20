@@ -4,7 +4,7 @@ import { useState } from "react";
 import { readJsonResponse } from "@/lib/api-response";
 import type { QrTitleScreenId } from "@/lib/qr-title-model";
 
-export default function QrHistoryAiDisplayControl({ initialValue, screenId, onEnabledChange }: { initialValue: boolean; screenId: QrTitleScreenId; onEnabledChange?: (enabled: boolean) => void }) {
+export default function QrHistoryAiDisplayControl({ initialValue, availabilityMessage, screenId, onEnabledChange }: { initialValue: boolean; availabilityMessage: string; screenId: QrTitleScreenId; onEnabledChange?: (enabled: boolean) => void }) {
   const [enabled, setEnabled] = useState(initialValue);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -31,6 +31,7 @@ export default function QrHistoryAiDisplayControl({ initialValue, screenId, onEn
     <button aria-checked={enabled} aria-label="AI 도우미 표시" className={`relative h-7 w-12 shrink-0 rounded-full transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 disabled:opacity-60 ${enabled ? "bg-green-600" : "bg-slate-300"}`} disabled={busy} onClick={() => void toggle()} role="switch" type="button">
       <span className={`absolute left-1 top-1 h-5 w-5 rounded-full bg-white shadow transition-transform ${enabled ? "translate-x-5" : ""}`} />
     </button>
+    {enabled && <p className="w-full text-sm text-slate-600">{availabilityMessage}</p>}
     {error && <p className="w-full text-sm text-red-700" role="alert">{error}</p>}
   </section>;
 }

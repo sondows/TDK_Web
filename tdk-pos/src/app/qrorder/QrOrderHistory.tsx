@@ -17,6 +17,7 @@ import QrHomeContent, { type QrHomeContentItem } from "./QrHomeContent";
 import QrSectionDivider from "@/app/qr/QrSectionDivider";
 import { mapQrPromotionDiscounts, type QrPromotionDiscount } from "@/lib/qr-promotion-preview-model";
 import { mapConfirmedPromotions, type QrConfirmedPromotion } from "@/lib/qr-confirmed-promotion-display";
+import { resolvePromotionName } from "@/lib/promotion-name-localization";
 import { qrPeopleText, qrText } from "@/lib/qr-copy";
 import { useQrCustomerLanguage } from "@/app/qr/QrCustomerLanguageProvider";
 import { qrRequestPeopleLabel } from "@/lib/qr-order-history-model";
@@ -303,6 +304,13 @@ export default function QrOrderHistory({ titleData, showAiAssistant = false }: {
   const { locale } = useQrCustomerLanguage();
   const [displayCatalog, setDisplayCatalog] = useState<{ translations: QrMenuTranslations; menus: Array<{ menuId: number; name: string }>; modifierGroups: Array<{ modifierOptionId: number; optionName: string; linkedMenuId?: number | null }> } | null>(null);
   const [homeContent, setHomeContent] = useState<{ locale: string; top: QrHomeContentItem[]; bottom: QrHomeContentItem[] }>({ locale: "", top: [], bottom: [] });
+  const [expandedNoticeIds, setExpandedNoticeIds] = useState<Set<string>>(() => new Set());
+  const toggleNotice = (id: string) => setExpandedNoticeIds(previous => {
+    const next = new Set(previous);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    return next;
+  });
   useEffect(() => {
     let controller: AbortController | null = null;
     const refresh = () => {
@@ -339,6 +347,11 @@ export default function QrOrderHistory({ titleData, showAiAssistant = false }: {
       controller = current;
       void Promise.all([fetchArea("top", current.signal), fetchArea("bottom", current.signal)]).then(([top, bottom]) => {
         if (current.signal.aborted) return;
+        if (top) setExpandedNoticeIds(previous => {
+          const visibleIds = new Set(top.map(item => item.id));
+          const next = new Set([...previous].filter(id => visibleIds.has(id)));
+          return next.size === previous.size ? previous : next;
+        });
         setHomeContent(previous => ({
           locale,
           top: top ?? (previous.locale === locale ? previous.top : []),
@@ -417,7 +430,7 @@ export default function QrOrderHistory({ titleData, showAiAssistant = false }: {
     const mouseDrag = event.pointerType === "mouse" && event.button === 0;
     const touchHeaderDrag = event.pointerType === "touch" && Boolean(target.closest('[data-qr-menu-background-anchor="title"]'));
     if ((!mouseDrag && !touchHeaderDrag) ||
-      target.closest("button, a, input, select, textarea, [role=button], [role=dialog], [contenteditable=true]")) return;
+      target.closest("button, a, input, select, textarea, [role=button], [role=dialog], [contenteditable=true], [data-qr-history-bottom-content]")) return;
     if (panelDragRef.current) return;
     const geometry = readOrderPanelGeometry(titleData.photos.length > 0, panelTitleHeightRef.current);
     const panelTop = panelSectionRef.current?.getBoundingClientRect().top ?? geometry.baseTop;
@@ -512,7 +525,15 @@ export default function QrOrderHistory({ titleData, showAiAssistant = false }: {
     let activationFrame = 0;
     let disposed = false;
     let wasHidden = document.visibilityState === "hidden";
+    let wasBlurred = false;
+    const collapseNotices = () => {
+      queueMicrotask(() => {
+        if (!disposed) setExpandedNoticeIds(previous => previous.size ? new Set<string>() : previous);
+      });
+    };
     const activate = () => {
+      // Notice activation is independent from the pending title-alignment frame.
+      collapseNotices();
       if (activationQueued || activationFrame) return;
       if (panelGeometryFrameRef.current !== null) {
         window.cancelAnimationFrame(panelGeometryFrameRef.current);
@@ -591,12 +612,20 @@ export default function QrOrderHistory({ titleData, showAiAssistant = false }: {
       }
     };
     const onPageShow = (event: PageTransitionEvent) => { if (event.persisted) activate(); };
+    // Some browsers lose window focus during an app switch without hiding the document.
+    const onWindowBlur = () => { wasBlurred = true; };
+    const onWindowFocus = () => {
+      if (wasBlurred && document.visibilityState !== "hidden") collapseNotices();
+      wasBlurred = false;
+    };
     const visualViewport = window.visualViewport;
     visualViewport?.addEventListener("resize", resize);
     window.addEventListener("resize", resize);
     window.addEventListener("scroll", updateSnapIndex, { passive: true });
     document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("pageshow", onPageShow);
+    window.addEventListener("blur", onWindowBlur);
+    window.addEventListener("focus", onWindowFocus);
     activateHistoryRef.current = activate;
     resize();
     activate();
@@ -605,6 +634,8 @@ export default function QrOrderHistory({ titleData, showAiAssistant = false }: {
       if (activationFrame) window.cancelAnimationFrame(activationFrame);
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("pageshow", onPageShow);
+      window.removeEventListener("blur", onWindowBlur);
+      window.removeEventListener("focus", onWindowFocus);
       activateHistoryRef.current = null;
       observer?.disconnect();
       visualViewport?.removeEventListener("resize", resize);
@@ -890,7 +921,7 @@ export default function QrOrderHistory({ titleData, showAiAssistant = false }: {
               onPointerDown={startPanelDrag} onPointerMove={movePanelDrag} onPointerUp={event => finishPanelDrag(event.nativeEvent)}
               style={{ touchAction: "pan-y pinch-zoom" }}>
             <QrStoreTitle fixedHero historyTableNo={payload?.tableNo} locale={locale} orderHistoryHeader showOrderHistoryAiAssistant={showAiAssistant}
-              historyTopContent={<QrHomeContent items={homeContent.locale === locale ? homeContent.top : []} position="top" />}
+              historyTopContent={<QrHomeContent accordion={{ expandedIds: expandedNoticeIds, onToggle: toggleNotice }} items={homeContent.locale === locale ? homeContent.top : []} position="top" />}
               onShareTableQr={payload?.canViewOrders && accessState === null ? openShare : undefined} screenSettings={titleData.screenSettings} settings={titleData} />
             <div className="mx-auto mt-4 max-w-lg px-4 pb-4">
       {accessState === "AUTH_EXPIRED" && <p className="mt-3 rounded-xl bg-red-50 p-3 text-sm text-red-700" role="alert">{qrText(locale, "authExpired")}</p>}
@@ -920,11 +951,11 @@ export default function QrOrderHistory({ titleData, showAiAssistant = false }: {
           {request.note && request.status === "REJECTED" && <p className="mt-1 text-xs text-red-600">{request.note}</p>}
           <ul className="mt-1 divide-y divide-slate-100">{requestItems.map((item, index) =>
             <li className="grid grid-cols-[minmax(0,1fr)_3rem_5.5rem] items-center gap-x-2 py-1 text-sm" key={item.qrOrderItemId}>
-              <span className="min-w-0 break-words">{displayOrderName(item.menuId, item.itemName)}{mapped.byLine.get(index)?.map(discount => <small className="block text-red-700" key={discount.promotionId}>{discount.name}</small>)}</span>
+              <span className="min-w-0 break-words">{displayOrderName(item.menuId, item.itemName)}{mapped.byLine.get(index)?.map(discount => <small className="block text-red-700" key={discount.promotionId}>{resolvePromotionName(discount, locale)}</small>)}</span>
               <span className="whitespace-nowrap text-center font-semibold tabular-nums">× {item.qty}</span>
               <span className="whitespace-nowrap text-right tabular-nums">{won(item.totalAmount)}{mapped.byLine.get(index)?.map(discount => <small className="block text-red-700" key={discount.promotionId}>− {won(discount.amount)}</small>)}</span>
             </li>)}</ul>
-          {mapped.unassigned.map(discount => <p className="flex justify-between text-xs text-red-700" key={discount.promotionId}><span>{discount.name}</span><span>− {won(discount.amount)}</span></p>)}
+          {mapped.unassigned.map(discount => <p className="flex justify-between text-xs text-red-700" key={discount.promotionId}><span>{resolvePromotionName(discount, locale)}</span><span>− {won(discount.amount)}</span></p>)}
         </article><QrSectionDivider fullWidth /></div>; })}
       </section>}
       {payload?.canViewCurrentVisitOrders && accessState !== "PAYMENT_COMPLETED" && <section aria-label={qrText(locale, "orderHistory")} className="mt-3">
@@ -948,7 +979,7 @@ export default function QrOrderHistory({ titleData, showAiAssistant = false }: {
               <div className="grid grid-cols-[minmax(0,1fr)_3rem_5.5rem] items-center gap-x-2">
                 <div className="flex min-w-0 flex-col">
                   <span className={`min-w-0 break-words font-medium ${item.effectiveQty <= 0 ? "text-slate-400 line-through" : ""}`}>{displayOrderName(item.menuId, item.itemName)}</span>
-                  {discounts.map((discount, index) => <span className="text-xs text-red-700" key={index}>{discount.name}</span>)}
+                  {discounts.map((discount, index) => <span className="text-xs text-red-700" key={index}>{resolvePromotionName(discount, locale)}</span>)}
                 </div>
                 {item.effectiveQty > 0 ? <span className="whitespace-nowrap text-center font-semibold tabular-nums">× {item.effectiveQty}</span>
                   : <span className="text-center text-xs text-slate-400">{qrText(locale, "cancel")}</span>}
@@ -976,16 +1007,18 @@ export default function QrOrderHistory({ titleData, showAiAssistant = false }: {
                 </>}
               </div>
               <ul className="mt-1 divide-y divide-slate-200">{roundItems.map(renderPosItem)}</ul>
-              {roundMapped.unassigned.map((discount, position) => <div className="flex justify-between text-xs text-red-700" key={position}><span>{discount.name}</span><span>− {won(discount.amount)}</span></div>)}
+              {roundMapped.unassigned.map((discount, position) => <div className="flex justify-between text-xs text-red-700" key={position}><span>{resolvePromotionName(discount, locale)}</span><span>− {won(discount.amount)}</span></div>)}
             </article>
             <QrSectionDivider fullWidth />
           </div>;
         }) : null}
       </section>}
             </div>
+            <div data-qr-history-bottom-content>
+              <QrHomeContent items={homeContent.locale === locale ? homeContent.bottom : []} position="bottom" />
+              <QrWebtoonSection showHistoryCards={false} storeName={titleData.storeName} onReturnHome={onWebtoonHome} />
             </div>
-            <QrHomeContent items={homeContent.locale === locale ? homeContent.bottom : []} position="bottom" />
-            <QrWebtoonSection showHistoryCards={false} storeName={titleData.storeName} onReturnHome={onWebtoonHome} />
+            </div>
           </div>
         </div>
     </section>
@@ -1006,13 +1039,13 @@ export default function QrOrderHistory({ titleData, showAiAssistant = false }: {
           <div className="flex min-w-0 flex-col">
             <span className="min-w-0 break-words font-medium">{displaySummaryName(item)}</span>
             {item.optionLabel && <span className="min-w-0 break-words text-xs text-slate-500">{item.optionLabel}</span>}
-            {aggregatePromotions.byRow.get(index)?.map((discount, position) => <span className="text-xs text-red-700" key={position}>{discount.name}</span>)}
+            {aggregatePromotions.byRow.get(index)?.map((discount, position) => <span className="text-xs text-red-700" key={position}>{resolvePromotionName(discount, locale)}</span>)}
           </div>
           <span className="whitespace-nowrap text-center font-semibold tabular-nums">× {item.qty}</span>
           <span className="whitespace-nowrap text-right tabular-nums"><strong>{won(item.totalAmount)}</strong>{aggregatePromotions.byRow.get(index)?.map((discount, position) => <small className="block text-red-700" key={position}>− {won(discount.amount)}</small>)}</span>
         </div>
       </li>)}</ul> : <p className="py-3 text-center text-sm text-slate-500">{qrText(locale, "noConfirmed")}</p>}
-      {aggregatePromotions.unassigned.map((discount, index) => <div className="flex justify-between border-t border-[#E1E5E3] py-2 text-xs text-red-700" key={index}><span>{discount.name}</span><span>− {won(discount.amount)}</span></div>)}
+      {aggregatePromotions.unassigned.map((discount, index) => <div className="flex justify-between border-t border-[#E1E5E3] py-2 text-xs text-red-700" key={index}><span>{resolvePromotionName(discount, locale)}</span><span>− {won(discount.amount)}</span></div>)}
     </QrOrderSummaryPanel>}
 
     <QrBottomNavigation fanDisabled={!canUseOrderAction} orderDisabled={!canUseOrderAction} />

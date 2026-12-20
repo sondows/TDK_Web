@@ -5,12 +5,27 @@ import { useQrCustomerLanguage } from "@/app/qr/QrCustomerLanguageProvider";
 import { useRouter } from "next/navigation";
 import { readJsonResponse } from "@/lib/api-response";
 import { qrText } from "@/lib/qr-copy";
+import type { QrLocale } from "@/lib/qr-customer-language";
 import type { WebtoonCaptionBox } from "@/lib/webtoon-model";
 import QrWebtoonBottomMenu from "@/app/qrorder/QrWebtoonBottomMenu";
 import WebtoonFittedCaption from "./WebtoonFittedCaption";
 import WebtoonBrandHeader from "./WebtoonBrandHeader";
 
 export type ReaderWebtoon = { id: string; slug: string; title: string; thumbnailUrl: string | null; sceneGapPx?: number; panels: Array<{ id: string; imageUrl: string; caption?: string; captionBox?: WebtoonCaptionBox; overlays: Array<{ id: string; kind: string; text: string; x: number; y: number; width: number; fontSize: number; align: string; color: string; bubbleEnabled: boolean; bubbleColor: string }> }> };
+export function WebtoonScenes({ webtoon, locale }: { webtoon: ReaderWebtoon; locale: QrLocale }) {
+  return <>
+  {webtoon.thumbnailUrl && <section className="w-full pt-3" style={{ paddingBottom: webtoon.panels.length ? Math.max(0, Math.min(100, webtoon.sceneGapPx ?? 0)) : 0 }}>
+    <div className="relative aspect-video w-full">
+      <img alt="" className="absolute inset-0 block h-full w-full object-contain" draggable={false} src={webtoon.thumbnailUrl} />
+    </div>
+  </section>}
+  {webtoon.panels.map((panel, index) => <section className="w-full bg-white" key={panel.id} style={{ paddingBottom: index < webtoon.panels.length - 1 ? Math.max(0, Math.min(100, webtoon.sceneGapPx ?? 0)) : 0 }}><div className="relative w-full">
+    <img alt="" className="block h-auto w-full" draggable={false} src={panel.imageUrl} />
+    {panel.caption && panel.captionBox && <WebtoonFittedCaption box={panel.captionBox} text={panel.caption} locale={locale} />}
+    {panel.overlays.map(overlay => <div key={overlay.id} style={{ position: "absolute", left: `${overlay.x}%`, top: `${overlay.y}%`, width: `${overlay.width}%`, color: overlay.color, fontSize: `${overlay.fontSize}cqw`, textAlign: overlay.align as CanvasTextAlign, lineHeight: 1.25, overflowWrap: "anywhere", padding: "0.5cqw", background: overlay.bubbleEnabled ? overlay.bubbleColor : "transparent", borderRadius: overlay.kind === "BUBBLE" ? "9999px" : "0" }} className="[container-type:inline-size]">{overlay.text}</div>)}
+  </div></section>)}
+  </>;
+}
 function Reader({ webtoon, publicMode, onClose, onOrder }: { webtoon: ReaderWebtoon; publicMode: boolean; onClose?: () => void; onOrder?: () => void }) {
   const router = useRouter();
   const { locale, openLanguageSettings } = useQrCustomerLanguage();
@@ -37,16 +52,7 @@ function Reader({ webtoon, publicMode, onClose, onOrder }: { webtoon: ReaderWebt
       <header className="w-full pt-4 text-center">
         <h1 className="mx-4 mt-[6px] break-words text-center text-[26px] font-extrabold leading-[1.3] text-[#222222]">{webtoon.title}</h1>
       </header>
-      {webtoon.thumbnailUrl && <section className="w-full pt-3" style={{ paddingBottom: webtoon.panels.length ? Math.max(0, Math.min(100, webtoon.sceneGapPx ?? 0)) : 0 }}>
-        <div className="relative aspect-video w-full">
-          <img alt="" className="absolute inset-0 block h-full w-full object-contain" draggable={false} src={webtoon.thumbnailUrl} />
-        </div>
-      </section>}
-      {webtoon.panels.map((panel, index) => <section className="w-full bg-white" key={panel.id} style={{ paddingBottom: index < webtoon.panels.length - 1 ? Math.max(0, Math.min(100, webtoon.sceneGapPx ?? 0)) : 0 }}><div className="relative w-full">
-        <img alt="" className="block h-auto w-full" draggable={false} src={panel.imageUrl} />
-        {panel.caption && panel.captionBox && <WebtoonFittedCaption box={panel.captionBox} text={panel.caption} locale={locale} />}
-        {panel.overlays.map(overlay => <div key={overlay.id} style={{ position: "absolute", left: `${overlay.x}%`, top: `${overlay.y}%`, width: `${overlay.width}%`, color: overlay.color, fontSize: `${overlay.fontSize}cqw`, textAlign: overlay.align as CanvasTextAlign, lineHeight: 1.25, overflowWrap: "anywhere", padding: "0.5cqw", background: overlay.bubbleEnabled ? overlay.bubbleColor : "transparent", borderRadius: overlay.kind === "BUBBLE" ? "9999px" : "0" }} className="[container-type:inline-size]">{overlay.text}</div>)}
-      </div></section>)}
+      <WebtoonScenes webtoon={webtoon} locale={locale} />
       <div className="h-[calc(5.5rem+env(safe-area-inset-bottom))]" />
     </div>
     {publicMode ? <div className="absolute inset-x-0 bottom-0 z-10 flex flex-col items-center pb-[env(safe-area-inset-bottom)]">

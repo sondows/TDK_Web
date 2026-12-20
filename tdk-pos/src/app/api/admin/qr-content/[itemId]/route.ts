@@ -3,6 +3,7 @@ import { db } from "@/db";
 import { qrContentItems, qrNotices } from "@/db/schema";
 import { requireQrNoticeManager } from "@/lib/qr-notice-admin-auth";
 import { getQrContentItem, qrWebtoonExists } from "@/lib/qr-content";
+import { logQrContentError } from "@/lib/qr-content-errors";
 import {
   isQrContentId, isQrContentType, mergeQrContentTranslations,
   normalizeQrContentTranslations,
@@ -93,6 +94,7 @@ export async function PATCH(request: Request, context: Context) {
       : status === 409 ? "안내 콘텐츠가 다른 곳에서 수정되었습니다. 다시 불러와 주세요."
       : status === 400 ? "안내 콘텐츠 입력값을 확인해 주세요."
       : "안내 콘텐츠를 저장하지 못했습니다.";
+    if (status === 500) logQrContentError("update", error);
     return Response.json({ success: false, message: userMessage }, { status, headers });
   }
 }
@@ -117,6 +119,7 @@ export async function DELETE(request: Request, context: Context) {
   } catch (error) {
     const conflict = error instanceof Error && error.message === "STALE_QR_CONTENT";
     const notFound = error instanceof Error && error.message === "QR_CONTENT_NOT_FOUND";
+    if (!conflict && !notFound) logQrContentError("delete", error);
     const message = conflict ? "안내 콘텐츠가 다른 곳에서 수정되었습니다. 다시 불러와 주세요."
       : notFound ? "안내 콘텐츠를 찾을 수 없습니다." : "안내 콘텐츠를 삭제하지 못했습니다.";
     return Response.json({ success: false, message }, { status: conflict ? 409 : notFound ? 404 : 500, headers });
