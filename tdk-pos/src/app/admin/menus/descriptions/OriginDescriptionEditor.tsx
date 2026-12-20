@@ -1,7 +1,8 @@
 "use client";
 
 import { useLayoutEffect, useRef } from "react";
-import { decodeQrOriginDocument, encodeQrOriginDocument, parseQrOriginMarkdown, type QrOriginDocument } from "@/lib/qr-menu-description-model";
+import { decodeQrOriginDocument, encodeQrOriginDocument, normalizeQrOriginDocument, type QrOriginDocument } from "@/lib/qr-menu-description-model";
+import { isQrOriginElementBold, parseQrOriginClipboard } from "@/lib/qr-origin-clipboard";
 
 function renderDocument(root: HTMLElement, document: QrOriginDocument) {
   const fragment = window.document.createDocumentFragment();
@@ -35,8 +36,7 @@ function readDocument(root: HTMLElement): QrOriginDocument {
   const visit = (node: Node) => {
     if (node.nodeType === Node.TEXT_NODE) {
       const textNode = node as Text;
-      const parent=textNode.parentElement;
-      appendText(textNode.data, Boolean(parent?.closest("strong,b")) || Boolean(parent?.closest('[style*="font-weight: bold"], [style*="font-weight: 700"], [style*="font-weight:bold"], [style*="font-weight:700"]')));
+      appendText(textNode.data, isQrOriginElementBold(textNode.parentElement));
       return;
     }
     if (node.nodeType !== Node.ELEMENT_NODE) return;
@@ -53,7 +53,7 @@ function readDocument(root: HTMLElement): QrOriginDocument {
   for (const child of [...root.childNodes]) {
     visit(child);
   }
-  return { text, boldRanges };
+  return normalizeQrOriginDocument({ text, boldRanges });
 }
 
 function selectionBelongsTo(root: HTMLElement, range: Range) {
@@ -86,7 +86,7 @@ export default function OriginDescriptionEditor({ value, onChange, disabled }: {
   const editorRef = useRef<HTMLDivElement>(null);
   const lastValidDocumentRef = useRef<QrOriginDocument>(decodeQrOriginDocument(value));
   const savedSelectionRef = useRef<Range | null>(null);
-  const invalidStoredDocument = value.startsWith("\u001eTDKON_ORIGIN_RICH_V1:") && lastValidDocumentRef.current.text === value;
+  const invalidStoredDocument = value.startsWith("\u001eTDKON_ORIGIN_RICH_V1:") && decodeQrOriginDocument(value).text === value;
 
   useLayoutEffect(() => {
     const editor = editorRef.current;
@@ -195,8 +195,7 @@ export default function OriginDescriptionEditor({ value, onChange, disabled }: {
     }} onKeyUp={saveSelection} onPaste={event => {
       event.preventDefault();
       const plain=event.clipboardData.getData("text/plain"),html=event.clipboardData.getData("text/html");
-      const rich=html ? readDocument(new DOMParser().parseFromString(html,"text/html").body) : null;
-      insertDocument(rich?.boldRanges.length ? rich : parseQrOriginMarkdown(plain));
+      insertDocument(parseQrOriginClipboard(html, plain));
     }} onPointerUp={saveSelection} ref={editorRef} role="textbox" suppressContentEditableWarning />
   </div>;
 }

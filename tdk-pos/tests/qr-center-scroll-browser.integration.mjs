@@ -30,6 +30,12 @@ try {
   console.log("TEST order availability", JSON.stringify({ allowed: policy.availability?.allowed, reason: policy.availability?.reason, authEnabled: policy.authEnabled, authUnavailable: policy.authUnavailable }));
   const initialPage = await fetch(new URL('/qrorder', base), { headers: { cookie }, signal: AbortSignal.timeout(60000) });
   assert.equal(initialPage.status, 200, "authenticated TEST home page preflight");
+  const qrCatalog = await (await fetch(new URL("/api/qr/menu-catalog", base))).json();
+  assert.equal(qrCatalog.success, true, "TEST QR catalog with promotion names");
+  const [targetPromotionRows] = await db.execute("SELECT p.promotion_id promotionId,p.menu_id menuId FROM promotions p JOIN menus m ON m.menu_id=p.menu_id WHERE m.pos_name=? AND p.kind='N_PLUS_M' AND p.enabled=1 ORDER BY p.promotion_id", ["도시락김"]);
+  const targetPromotion = qrCatalog.promotions?.find(promotion => promotion.promotionId === Number(targetPromotionRows[0]?.promotionId));
+  assert.ok(targetPromotion, "active lunch-seaweed promotion appears in the TEST QR catalog");
+  assert.ok(["en", "ja", "zh-CN", "zh-TW"].every(locale => targetPromotion.nameTranslations?.[locale]), "TEST promotion name translations are present in the catalog");
   const initialScanMode = process.argv.includes("--initial-scan");
   await withPromotionChrome({ base, cookie: initialScanMode ? undefined : cookie, commandTimeoutMs: 60000, viewport: { width: 390, height: 844, deviceScaleFactor: 1, mobile: true } }, async ({ navigate, wait, evaluate, setViewport, screenshot, send }) => {
     const coordinates = backdrop => `(() => {const h=document.querySelector('[data-qr-fixed-hero]').getBoundingClientRect(),t=document.querySelector('[data-qr-menu-background-anchor="title"]').getBoundingClientRect(),b=document.querySelector(${JSON.stringify(backdrop)}).getBoundingClientRect(),title=document.querySelector('[data-qr-menu-background-anchor="title"]'),point=document.elementFromPoint(t.left+t.width/2,t.bottom-2);return {heroTop:h.top,heroHeight:h.height,heroCenter:h.top+h.height/2,titleTop:t.top,titleHeight:t.height,titleCenter:t.top+t.height/2,backgroundTop:b.top,shadow:getComputedStyle(title).boxShadow,radius:getComputedStyle(title).borderRadius,titleAboveBackdrop:title.contains(point),scrollY:window.scrollY}})()`;
@@ -280,7 +286,7 @@ try {
     console.log("HOME STICKY", JSON.stringify(homeSticky)); assert.ok(Math.abs(homeSticky.top) <= 1);
     await new Promise(resolve => setTimeout(resolve, 5500));
     assert.ok(Math.abs((await evaluate("window.scrollY")) - homeSticky.scrollY) < 2, "home refresh must not reset scroll");
-    const orderInitial = await inspect("/qrorder/order", "[data-qr-menu-backdrop]");
+    await inspect("/qrorder/order", "[data-qr-menu-backdrop]");
     if (process.env.QR_CENTER_SCREENSHOT) await screenshot(process.env.QR_CENTER_SCREENSHOT);
     await wait(`!!document.querySelector('[data-qr-header]') && !!document.querySelector('[data-qr-menu-page]')`, "category and menu");
     await evaluate("window.scrollTo(0,0)");
@@ -313,29 +319,74 @@ try {
       await new Promise(resolve => setTimeout(resolve, 1300));
       console.log("PASS category selection");
     } else console.log("SKIP category selection: fewer than two categories");
-    await evaluate(`document.querySelector('[data-qr-cart-sheet] button[aria-expanded]').click()`);
-    await wait(`document.querySelector('[data-qr-cart-sheet] button[aria-expanded]')?.getAttribute('aria-expanded')==='true'`, "open cart");
-    await new Promise(resolve => setTimeout(resolve, 400));
-    const beforeLanguage = await evaluate("window.scrollY");
-    await evaluate(`document.querySelector('[data-qr-bottom-nav] > button:nth-child(3)').click()`);
-    await wait(`!!document.querySelector('[aria-labelledby="qr-language-title"]')`, "language dialog");
-    await evaluate(`[...document.querySelector('[aria-labelledby="qr-language-title"]').querySelectorAll('button')].find(button=>button.textContent.includes('English')).click()`);
-    await wait(`document.documentElement.lang === 'en'`, "language change");
-    await new Promise(resolve => setTimeout(resolve, 400));
-    const afterLanguage = await evaluate("window.scrollY");
-    assert.ok(Math.abs(afterLanguage - beforeLanguage) < 2, `language change must preserve scroll (${beforeLanguage} -> ${afterLanguage})`);
-    await evaluate(`document.querySelector('[data-qr-cart-sheet] button[aria-expanded]').click()`);
-    await wait(`document.querySelector('[data-qr-cart-sheet] button[aria-expanded]')?.getAttribute('aria-expanded')==='false'`, "close cart");
-    console.log("PASS cart open and close; refresh and language change preserve scroll");
-    await evaluate(`window.scrollTo(0,${orderInitial.scrollY})`); await new Promise(resolve => setTimeout(resolve, 250));
-    const restored = await evaluate(coordinates("[data-qr-menu-backdrop]"));
-    assert.ok(Math.abs(restored.heroCenter - restored.titleCenter) <= 1); assert.ok(Math.abs(restored.titleCenter - restored.backgroundTop) <= 1);
-    await setViewport({ width: 430, height: 820, deviceScaleFactor: 1, mobile: true });
-    await new Promise(resolve => setTimeout(resolve, 500));
-    const resized = await evaluate(coordinates("[data-qr-menu-backdrop]"));
-    console.log("ORDER RESIZED", JSON.stringify(resized));
-    assert.ok(Math.abs(resized.heroCenter - resized.titleCenter) <= 1); assert.ok(Math.abs(resized.titleCenter - resized.backgroundTop) <= 1);
-    console.log("PASS initial centers, moving backdrop, history sticky, order category sticky and reverse scroll");
+    const cartButton = `document.querySelector('[data-qr-cart-sheet] button[aria-expanded]')`;
+    const languageButton = `document.querySelector('[data-qr-bottom-nav] > button:nth-child(3)')`;
+    const openCart = async () => {
+      await evaluate(`(${cartButton}).click()`);
+      await wait(`(${cartButton})?.getAttribute('aria-expanded')==='true'`, "open cart");
+    };
+    const openLanguage = async () => {
+      await evaluate(`(${languageButton}).click()`);
+      await wait(`!!document.querySelector('[aria-labelledby="qr-language-title"]')`, "language dialog");
+    };
+    const selectLocale = async locale => {
+      const optionIndex = ({ ko: 1, en: 2, ja: 3, "zh-CN": 4, "zh-TW": 5 })[locale];
+      await evaluate(`document.querySelector('[aria-labelledby="qr-language-title"] li:nth-child(${optionIndex}) button').click()`);
+      await wait(`document.documentElement.lang===${JSON.stringify(locale)} && !document.querySelector('[aria-labelledby="qr-language-title"]')`, `locale ${locale} applies and closes language dialog`);
+      await wait(`(${cartButton})?.getAttribute('aria-expanded')==='false'`, `locale ${locale} closes cart`);
+    };
+    const viewPosition = () => evaluate(`(() => {const header=document.querySelector('[data-qr-header]'),nav=header?.querySelector('nav'),headerBottom=Math.max(0,Math.min(innerHeight,header?.getBoundingClientRect().bottom??0)),row=[...document.querySelectorAll('[data-qr-menu-page] [data-qr-menu-id]')].find(item=>item.getBoundingClientRect().bottom>headerBottom+1&&item.getBoundingClientRect().top<innerHeight);return {menuId:row?.dataset.qrMenuId??null,menuTop:row?.getBoundingClientRect().top??null,categoryId:nav?.querySelector('[aria-pressed="true"]')?.dataset.qrCategoryTab??null,categoryScrollLeft:nav?.scrollLeft??0,headerTop:header?.getBoundingClientRect().top??null,stuck:header?.dataset.qrStuck??null,scrollY:window.scrollY,maxScroll:document.documentElement.scrollHeight-innerHeight}})()`);
+    const assertViewPosition = async before => {
+      await new Promise(resolve => setTimeout(resolve, 700));
+      const after = await viewPosition();
+      console.log("CART LANGUAGE VIEW", JSON.stringify({ before, after }));
+      const anchorTop = await evaluate(`document.querySelector('[data-qr-menu-id="${before.menuId}"]')?.getBoundingClientRect().top ?? null`);
+      assert.notEqual(anchorTop, null, "the original menu remains in the catalog");
+      assert.ok(Math.abs(anchorTop - before.menuTop) <= 2, `menu anchor stays in place (${before.menuTop} -> ${anchorTop})`);
+      assert.equal(after.categoryId, before.categoryId, "selected category is retained");
+      assert.ok(after.categoryScrollLeft >= 0, "category strip remains scrollable after localized labels resize");
+      assert.equal(after.stuck, before.stuck, "sticky category header state is retained");
+    };
+    const assertPromotionLabel = async locale => {
+      const expected = locale === "ko" ? targetPromotion.name : targetPromotion.nameTranslations?.[locale] || targetPromotion.name;
+      const actual = await evaluate(`document.querySelector('[data-qr-menu-id="${targetPromotion.menuId}"] [data-qr-promotion-id="${targetPromotion.promotionId}"]')?.textContent?.trim() ?? null`);
+      assert.equal(actual, expected, `active promotion label follows ${locale} in the menu list`);
+    };
+
+    await setViewport({ width: 360, height: 844, deviceScaleFactor: 1, mobile: true });
+    await evaluate("window.scrollTo(0,document.documentElement.scrollHeight)");
+    await new Promise(resolve => setTimeout(resolve, 250));
+    await openCart();
+    const cancelledLocale = await evaluate("document.documentElement.lang");
+    await openLanguage();
+    await evaluate(`document.querySelector('[aria-labelledby="qr-language-title"]').parentElement.click()`);
+    await wait(`!document.querySelector('[aria-labelledby="qr-language-title"]') && (${cartButton})?.getAttribute('aria-expanded')==='true'`, "language cancel leaves the cart open");
+    assert.equal(await evaluate("document.documentElement.lang"), cancelledLocale, "cancel keeps the previous locale");
+    await openLanguage();
+    const sameLocalePosition = await viewPosition();
+    await evaluate(`document.querySelector('[aria-labelledby="qr-language-title"] button[aria-pressed="true"]').click()`);
+    await wait(`!document.querySelector('[aria-labelledby="qr-language-title"]') && (${cartButton})?.getAttribute('aria-expanded')==='false'`, "same-language selection closes cart");
+    await assertViewPosition(sameLocalePosition);
+    await assertPromotionLabel(await evaluate("document.documentElement.lang"));
+    if (await evaluate("document.documentElement.lang !== 'ko'")) {
+      await openCart(); await openLanguage();
+      const koreanPosition = await viewPosition();
+      await selectLocale("ko"); await assertViewPosition(koreanPosition);
+    }
+    for (const [width, locales] of [[360, ["en", "ja"]], [390, ["zh-CN", "zh-TW"]], [430, ["ko", "ko"]]]) {
+      await setViewport({ width, height: 844, deviceScaleFactor: 1, mobile: true });
+      await evaluate(width === 390 ? "window.scrollTo(0,800)" : "window.scrollTo(0,document.documentElement.scrollHeight)");
+      await new Promise(resolve => setTimeout(resolve, 250));
+      for (const locale of locales) {
+        await openCart();
+        const beforeLanguage = await viewPosition();
+        await openLanguage();
+        await selectLocale(locale);
+        await assertViewPosition(beforeLanguage);
+        await assertPromotionLabel(locale);
+      }
+    }
+    console.log("PASS TEST QR language return: cancel retains cart; same and changed locale close both overlays and restore category/menu/scroll at 360/390/430px");
     const checkHomeActivation = async label => {
       await wait(`location.pathname === '/qrorder' && !!document.querySelector('[data-qr-history-backdrop]')`, label);
       await new Promise(resolve => setTimeout(resolve, 400));

@@ -6611,3 +6611,63 @@ Git blame 추가 확인: 실제 minHeight 제거/offsetHeight 재측정 코드�
 4. PARTIAL — 실제 햄사리 화면에 4개국어 Markdown 예시를 저장하고 DB payload 및 고객 화면의 bold 표시를 직접 확인하는 단계는 실행하지 않았다. 현재 브라우저 테스트에서 캡처한 것은 기존 메뉴 번역 UI이며 이번 굵은 글씨 변경의 전후 캡처는 없다. DB/API 스키마 변경 및 운영 반영은 없다.
 
 추가 검증 주의: 실제 인증 브라우저 회귀 테스트는 임시 메뉴 및 번역값을 만든 뒤 원본 데이터 해시 일치까지 확인했다. 햄사리에는 기존 외국어 원산지 레코드가 없어 삭제 복원이 필요한 상태는 아니었으나, 실제 메뉴 값에 대한 별도 변경 검증은 안전한 백업·복원 과정으로 진행하지 않아 미검증으로 남긴다.
+
+### ADM-ORIGIN-CLIPBOARD-FOLLOWUP — 표준 서식 붙여넣기 및 외국어 일괄 불러오기
+
+1. PASS — 기존 모델은 Markdown 변환과 TDKON_ORIGIN_RICH_V1 저장을 지원하고, 원산지 편집기는 HTML clipboard를 읽는다. 다만 일반 텍스트의 `<strong>/<b>`는 변환하지 않고, HTML 굵기 판별이 일부 인라인 CSS 표기에 한정된다. 외국어 불러오기 textarea는 text/plain만 받아 실제 HTML clipboard 서식을 버린다. 기존 테스트에는 실제 ClipboardEvent, 다국어 rich split, 저장 후 재조회 검증이 없다.
+2. IN_PROGRESS — 공통 안전 파서와 HTML/text fallback, range 보존형 4언어 분리 구현.
+3. TODO — 실제 인증 TEST ADM 브라우저에서 한국어 및 네 외국어 편집기의 synthetic clipboard 붙여넣기, 저장 및 재조회.
+4. TODO — 외국어 일괄 불러오기 HTML clipboard 및 Markdown/HTML text 입력, 즉시 저장, DB rich ranges, 고객 QR 렌더링 회귀 검증.
+5. TODO — 모델/컴포넌트 테스트, TypeScript, ESLint, diff 검사 및 checkpoint 결과 기록. 운영 DB/운영 배포는 하지 않는다.
+
+### ADM-ORIGIN-CLIPBOARD-FOLLOWUP — completion record
+
+1. PASS — Added a shared safe clipboard parser for formatted HTML and plain text. It keeps plain text and line breaks, maps `<strong>/<b>` and CSS bold weights to ranges, supports paired Markdown markers and literal safe tags, and ignores executable/embedded markup.
+2. PASS — Korean and all four foreign origin editors use the parser. Foreign bulk import now accepts HTML clipboard formatting while retaining the established en/ja/zh-CN/zh-TW order, overwrite confirmation, immediate save behavior, and `TDKON_ORIGIN_RICH_V1` storage.
+3. PASS — Authenticated TEST ADM browser verification covered synthetic `text/html` + `text/plain` ClipboardEvents, direct editor saves, reloads, exact DB V1 values/ranges, bulk import, cancellation and overwrite behavior.
+4. PASS — Customer QR browser verification covered Korean and all four foreign locales. The catalog preserved V1 values and the rendered origin sheet showed the expected bold phrases. Temporary TEST records were removed and protected table hashes matched their pre-test snapshot.
+5. PASS — `tsc --noEmit`, changed-file ESLint, origin model tests (12/12), browser test syntax check, and `git diff --check` passed. No schema, migration, production DB, or deployment changes were made.
+
+Manual copy from external ChatGPT/Word applications was not performed. Clipboard browser tests used synthetic events carrying the same HTML/plain MIME types; OS clipboard interoperability remains unverified.
+
+### TDKQRS-CART-LANGUAGE-RETURN — language selection returns from cart
+
+| Step | Work | Files/area | Acceptance | Verification | State |
+|---|---|---|---|---|---|
+| 1 | Trace cart sheet, language dialog, locale updates, catalog reload, category state and scroll behavior | QrCustomerLanguageProvider, QrMenuClient, QR browser tests | Identify shared state and any initialization/reset path | Source review | PASS |
+| 2 | Signal explicit language selection (including current-language reselect) without changing cancel behavior | QrCustomerLanguageProvider | Cart return only follows a completed supported selection | Source review; TEST browser selection/cancel checks | PASS |
+| 3 | Capture and restore menu category, horizontal category position, visible menu anchor and scroll position when language is selected from an open cart | QrMenuClient | Cart closes, the same menu position and sticky surfaces remain | Authenticated TEST browser at 360/390/430px (empty cart) | PASS |
+| 4 | Verify language cycle, same-language selection, cancel, empty/non-empty cart, options/quantity/amount/people and lower-list return | TEST QR route and browser fixtures | Selected language updates; cancel leaves cart open; all cart state and menu location survive | Actual TEST QR mobile browser | PARTIAL |
+| 5 | Run relevant unit/type/lint/browser checks and record limitations | PLANS.md | Only verified stages marked PASS; no production changes | `tsc --noEmit`, changed-file ESLint, actual TEST QR browser integration, temporary fixture cleanup | PASS |
+
+Scope: TEST only. No database schema, migration, API, or production deployment changes are intended.
+
+### TDKQRS-OPTION-DESCRIPTION-LOCALE — QR option description translations
+
+1. PASS — traced TDKADM storage: option translations are in `menu_localization_entries` with `modifier_option_id`, `field_code` (`name` or `description`), `locale_code`, `translated_text`, and a source hash based on `modifier_options.qr_description` for descriptions.
+2. PASS — traced QR loading/rendering: `/api/qr/menu-catalog` calls `loadQrMenuTranslations`; the server validates each translation against the current source and returns it under `O:<modifierOptionId>:description`. `QrMenuClient.displayOption` resolves option name and description independently and is used by the spice sheet, option picker, selected-option row, and cart display. Missing translations fall back to the Korean source, and empty descriptions add no parentheses.
+3. PASS — read-only TEST DB check: across all option localization rows, TEST contains only four `en` option names and four `en` option descriptions, all for spice group 24/options 145–148. It contains no `ja`, `zh-CN`, or `zh-TW` option translations. No translation rows or source values were changed.
+4. PASS — authenticated-free TEST catalog API check: returned the four option descriptions under `O:145:description` through `O:148:description` for `en` and returned their Korean source text. No Chinese description keys were present, matching the database.
+5. BLOCKED — the requested actual five-language comparison cannot pass against the current `TDK_POS_TEST` data: the Chinese (and Japanese) option description entries claimed to exist are not in this database. The source lookup/render path already implements the required per-language translation and fallback behavior. Adding hardcoded translations or editing the TEST translation rows would contradict the request to use the registered TDKADM data and not alter translations.
+
+No product source, database, schema, API, or production files were changed for this task. Completion requires the existing TDKADM option translation entries to be present in `TDK_POS_TEST`; once available, the same API and QR browser checks can verify all five languages.
+
+### TDKQRS-PROMOTION-NAME-LOCALE — localized event names in QR
+
+1. PASS — separated the data sources. TDKADM promotion names are stored in `promotions.name` and `promotions.name_translations_json`; menu-specific top labels are `menus.qr_title_label` with their own color. The QR menu list previously rendered only the latter, so it could show Korean text even when the matching promotion already had localized names.
+2. PASS — read-only TEST DB check found the active 도시락김 promotion (ID 55, menu ID 18, N_PLUS_M) and its four registered translations: English, Japanese, Simplified Chinese, and Traditional Chinese. Its separate menu label is `2+1행사중`; the promotion name is `2+1할인`.
+3. PASS — QR menu catalog now reuses `publicPromotionRules` for currently eligible events and `loadQrPromotionNames`/`withQrPromotionNames` for the registered name translations. The catalog response remains `no-store`. QR menu cards use the localized active event name in the existing top-label position; if there is no active event they retain the existing menu-specific label. Event labels remain red and can wrap without a two-line clamp.
+4. PASS — cart and order history already resolve `nameTranslations` through `resolvePromotionName`; these paths and promotion calculation/eligibility logic were not changed. No new promotion label was added to the detail sheet where none existed.
+5. PASS — TEST catalog API returned promotion 55 with all four translations. Actual TEST QR browser assertions compared the menu card label to the API's stored value for Korean, English, Japanese, Simplified Chinese, and Traditional Chinese at 360, 390, and 430px. Temporary TEST QR fixtures were cleaned up.
+6. PASS — TypeScript, changed-file ESLint, 11 promotion name/admin/preview tests, and the TEST QR browser integration passed. No promotion rows, discount rules, order data, database schema, or production environment were modified.
+
+Potential limit: catalog promotion labels use the existing eligibility helper, which suppresses a menu label when multiple active promotion rules are ambiguous for that menu. The promotion system's active rule and discount calculation behavior remains unchanged.
+
+Implementation/verification notes:
+
+- Cart entry snapshots the selected category, window scroll, category-strip scroll position, and first visible menu row ID/viewport position. Language selection has a separate revision signal, so reselecting the current language still counts; closing/canceling the dialog does not.
+- When selection occurs while the table-order cart is open, the normal cart close path is used. The catalog is not refetched on locale changes because its payload already contains translations; avoiding that reload prevents category/menu state reset.
+- The menu anchor is restored after the localized layout updates. At the end of the list, the bottom spacer is adjusted before scrolling so translated row height changes do not clamp the prior viewport position. Sticky category state is kept out of the normal category auto-scroll tracking while restoration settles.
+- Actual TEST QR browser integration passed. It verified cancel keeps the cart open; same-language and changed-language selections close the dialog/cart; `ko → en → ja → zh-CN → zh-TW → ko`, category/menu anchor, sticky header behavior, and existing QR navigation checks passed at 360, 390, and 430px. Temporary synthetic QR fixtures were cleaned up by the integration script.
+- The browser run used an empty cart. Cart item/options/quantity/amount/visitor count preservation and live menu addition remain unverified. `tsc --noEmit` and ESLint on the changed provider, menu client, and browser test passed.
+- `tsc --noEmit` and ESLint on the changed provider, menu client, and browser test passed. No DB/API/schema files changed and nothing was deployed to production.

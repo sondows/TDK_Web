@@ -6,6 +6,7 @@ import { qrText } from "@/lib/qr-copy";
 
 type QrCustomerLanguageContextValue = {
   locale: QrLocale;
+  languageSelectionRevision: number;
   selectLocale: (locale: QrLocale) => void;
   openLanguageSettings: () => void;
 };
@@ -22,6 +23,7 @@ export default function QrCustomerLanguageProvider({ children }: { children: Rea
   const [locale, setLocale] = useState<QrLocale>("ko");
   const [initialized, setInitialized] = useState(false);
   const [languageDialogOpen, setLanguageDialogOpen] = useState(false);
+  const [languageSelectionRevision, setLanguageSelectionRevision] = useState(0);
 
   useEffect(() => {
     let saved: string | null = null;
@@ -53,11 +55,12 @@ export default function QrCustomerLanguageProvider({ children }: { children: Rea
   const selectLocale = useCallback((next: QrLocale) => {
     if (!QR_SUPPORTED_LOCALES.includes(next)) return;
     setLocale(next);
+    setLanguageSelectionRevision(current => current + 1);
     try { window.localStorage.setItem(QR_CUSTOMER_LANGUAGE_STORAGE_KEY, next); } catch { /* Keep the current-page selection if persistence is unavailable. */ }
     setLanguageDialogOpen(false);
   }, []);
   const openLanguageSettings = useCallback(() => setLanguageDialogOpen(true), []);
-  const value = useMemo(() => ({ locale, selectLocale, openLanguageSettings }), [locale, selectLocale, openLanguageSettings]);
+  const value = useMemo(() => ({ locale, languageSelectionRevision, selectLocale, openLanguageSettings }), [locale, languageSelectionRevision, selectLocale, openLanguageSettings]);
 
   return <QrCustomerLanguageContext.Provider value={value}>
     {initialized && children}

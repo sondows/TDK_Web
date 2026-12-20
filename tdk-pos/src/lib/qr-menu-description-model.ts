@@ -8,20 +8,123 @@ const QR_ORIGIN_DOCUMENT_PREFIX = "\u001eTDKON_ORIGIN_RICH_V1:";
 export type QrOriginBoldRange = [start: number, end: number];
 export type QrOriginDocument = { text: string; boldRanges: QrOriginBoldRange[] };
 
-/** Interpret paired Markdown bold delimiters without treating pasted text as HTML. */
-export function parseQrOriginMarkdown(value: string): QrOriginDocument {
-  let text="";
-  const boldRanges:QrOriginBoldRange[]=[];
-  let offset=0;
-  while(offset<value.length){
-    const start=value.indexOf("**",offset);
-    if(start<0){text+=value.slice(offset);break;}
-    const end=value.indexOf("**",start+2);
-    if(end<0 || end===start+2){text+=value.slice(offset,start+2);offset=start+2;continue;}
-    text+=value.slice(offset,start);
-    const from=text.length;text+=value.slice(start+2,end);boldRanges.push([from,text.length]);offset=end+2;
+type QrOriginPasteToken = { start: number; end: number; kind: "markdown" } | { start: number; end: number; kind: "tag"; name: "b" | "strong"; closing: boolean };
+
+/** Convert paired Markdown and literal <b>/<strong> tags to safe text plus UTF-16 bold ranges. */
+export function parseQrOriginPastedText(value: string): QrOriginDocument {
+  const tokens: QrOriginPasteToken[] = [];
+  const tokenPattern = /<\s*(\/?)\s*(strong|b)\b[^<>]*>|\*\*/gi;
+  for (const match of value.matchAll(tokenPattern)) {
+    const start = match.index ?? 0;
+    if (match[0] === "**") {
+      if (value[start - 1] !== "*" && value[start + 2] !== "*") tokens.push({ start, end: start + 2, kind: "markdown" });
+      continue;
+    }
+    tokens.push({ start, end: start + match[0].length, kind: "tag", name: match[2].toLowerCase() as "b" | "strong", closing: Boolean(match[1]) });
   }
-  return {text,boldRanges};
+
+  const valid = new Map<number, number>();
+  const tagStack: Array<{ index: number; name: "b" | "strong" }> = [];
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    if (token.kind !== "tag") continue;
+    if (!token.closing) tagStack.push({ index, name: token.name });
+    else if (tagStack.at(-1)?.name === token.name) {
+      const opening = tagStack.pop()!;
+      valid.set(opening.index, index);
+      valid.set(index, opening.index);
+    }
+  }
+
+  const markdownIndexes = tokens.flatMap((token, index) => token.kind === "markdown" ? [index] : []);
+  for (let position = 0; position < markdownIndexes.length; position += 1) {
+    const openingIndex = markdownIndexes[position];
+    if (valid.has(openingIndex)) continue;
+    const opening = tokens[openingIndex];
+    const closingIndex = markdownIndexes.slice(position + 1).find(index => !valid.has(index) && tokens[index].start > opening.end);
+    if (closingIndex === undefined || tokens[closingIndex].start === opening.end) continue;
+    valid.set(openingIndex, closingIndex);
+    valid.set(closingIndex, openingIndex);
+  }
+
+  let text = "";
+  let boldStart: number | null = null;
+  const boldRanges: QrOriginBoldRange[] = [];
+  let activeTagCount = 0;
+  let activeMarkdownCount = 0;
+  let sourceOffset = 0;
+  const append = (chunk: string) => {
+    if (!chunk) return;
+    const start = text.length;
+    const bold = activeTagCount > 0 || activeMarkdownCount > 0;
+    if (bold && boldStart === null) boldStart = text.length;
+    text += chunk;
+    if (!bold && boldStart !== null) {
+      if (boldStart < start) boldRanges.push([boldStart, start]);
+      boldStart = null;
+    }
+  };
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    append(value.slice(sourceOffset, token.start));
+    const pairedIndex = valid.get(index);
+    if (pairedIndex === undefined) append(value.slice(token.start, token.end));
+    else if (token.kind === "markdown") activeMarkdownCount += pairedIndex > index ? 1 : -1;
+    else activeTagCount += token.closing ? -1 : 1;
+    sourceOffset = token.end;
+  }
+  append(value.slice(sourceOffset));
+  if (boldStart !== null) boldRanges.push([boldStart, text.length]);
+  return { text, boldRanges: normalizeBoldRanges(text, boldRanges) };
+}
+
+/** Backwards-compatible name retained for the existing Markdown callers. */
+export function parseQrOriginMarkdown(value: string): QrOriginDocument {
+  return parseQrOriginPastedText(value);
+}
+
+/** Split a rich four-language paste with the same blank-line boundaries as the import textarea. */
+export function splitQrOriginTranslationDocument(document: QrOriginDocument): [QrOriginDocument, QrOriginDocument, QrOriginDocument, QrOriginDocument] | null {
+  let normalizedText = "";
+  const indexMap = new Array<number>(document.text.length + 1);
+  for (let index = 0; index < document.text.length; index += 1) {
+    indexMap[index] = normalizedText.length;
+    if (document.text[index] === "\r") {
+      normalizedText += "\n";
+      if (document.text[index + 1] === "\n") {
+        indexMap[index + 1] = normalizedText.length - 1;
+        index += 1;
+      }
+    } else normalizedText += document.text[index];
+  }
+  indexMap[document.text.length] = normalizedText.length;
+  const normalizedRanges = normalizeBoldRanges(normalizedText, document.boldRanges.map(([start, end]) => [indexMap[start], indexMap[end]]));
+  const blocks: QrOriginDocument[] = [];
+  const separatorPattern = /\n(?:[^\S\n]*\n)+/g;
+  let blockStart = 0;
+  const addBlock = (rawEnd: number) => {
+    const raw = normalizedText.slice(blockStart, rawEnd);
+    const leading = raw.length - raw.trimStart().length;
+    const trailing = raw.length - raw.trimEnd().length;
+    const start = blockStart + leading;
+    const end = rawEnd - trailing;
+    if (start >= end) return;
+    blocks.push({
+      text: normalizedText.slice(start, end),
+      boldRanges: normalizedRanges.flatMap(([rangeStart, rangeEnd]) => {
+        const clippedStart = Math.max(start, rangeStart);
+        const clippedEnd = Math.min(end, rangeEnd);
+        return clippedStart < clippedEnd ? [[clippedStart - start, clippedEnd - start] as QrOriginBoldRange] : [];
+      }),
+    });
+  };
+  for (const match of normalizedText.matchAll(separatorPattern)) {
+    const separatorStart = match.index ?? 0;
+    addBlock(separatorStart);
+    blockStart = separatorStart + match[0].length;
+  }
+  addBlock(normalizedText.length);
+  return blocks.length === 4 ? blocks as [QrOriginDocument, QrOriginDocument, QrOriginDocument, QrOriginDocument] : null;
 }
 
 function normalizeBoldRanges(text: string, ranges: unknown): QrOriginBoldRange[] {
@@ -39,6 +142,24 @@ function normalizeBoldRanges(text: string, ranges: unknown): QrOriginBoldRange[]
     else merged.push([start, end]);
   }
   return merged;
+}
+
+/** Normalize line endings and range offsets without changing other origin text. */
+export function normalizeQrOriginDocument(document: QrOriginDocument): QrOriginDocument {
+  let text = "";
+  const indexMap = new Array<number>(document.text.length + 1);
+  for (let index = 0; index < document.text.length; index += 1) {
+    indexMap[index] = text.length;
+    if (document.text[index] === "\r") {
+      text += "\n";
+      if (document.text[index + 1] === "\n") {
+        indexMap[index + 1] = text.length - 1;
+        index += 1;
+      }
+    } else text += document.text[index];
+  }
+  indexMap[document.text.length] = text.length;
+  return { text, boldRanges: normalizeBoldRanges(text, document.boldRanges.map(([start, end]) => [indexMap[start], indexMap[end]])) };
 }
 
 export function decodeQrOriginDocument(value: string): QrOriginDocument {
@@ -63,7 +184,7 @@ export function encodeQrOriginDocument(document: QrOriginDocument): string {
 export function parseQrOriginImport(value: string): string {
   const decoded = decodeQrOriginDocument(value);
   if (decoded.text !== value) return value;
-  const parsed = parseQrOriginMarkdown(value);
+  const parsed = parseQrOriginPastedText(value);
   return parsed.boldRanges.length ? encodeQrOriginDocument(parsed) : value;
 }
 

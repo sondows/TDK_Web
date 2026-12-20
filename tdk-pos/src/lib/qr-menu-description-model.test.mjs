@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  decodeQrOriginDocument, encodeQrOriginDocument, parseQrOriginImport, parseQrOriginMarkdown, parseQrMenuDescriptionInput, qrMenuDescriptionStatus, qrOriginHasDisplayText, qrOriginTextRuns,
+  decodeQrOriginDocument, encodeQrOriginDocument, parseQrOriginImport, parseQrOriginMarkdown, parseQrOriginPastedText, parseQrMenuDescriptionInput, qrMenuDescriptionStatus, qrOriginHasDisplayText, qrOriginTextRuns, splitQrOriginTranslationDocument,
 } from "./qr-menu-description-model.ts";
 
 test("description input preserves multiline origin text exactly", () => {
@@ -46,6 +46,16 @@ test("pasted Markdown bold is converted while line breaks and unmatched markers 
   assert.deepEqual(parseQrOriginMarkdown("**돼지**: 국내산\n김치 **국내산**\n미완성 **"),{text:"돼지: 국내산\n김치 국내산\n미완성 **",boldRanges:[[0,2],[11,14]]});
 });
 
+test("pasted Markdown and paired literal strong/b tags share one safe text and range format", () => {
+  assert.deepEqual(parseQrOriginPastedText("**Black Pork Shoulder** (Jeju)\n<strong>Stew Kimchi</strong> : Napa cabbage\n<b class=\"copied\">Stew Seasoning Paste</b> : Garlic\n<strong>Broth"), {
+    text: "Black Pork Shoulder (Jeju)\nStew Kimchi : Napa cabbage\nStew Seasoning Paste : Garlic\n<strong>Broth",
+    boldRanges: [[0, 19], [27, 38], [54, 74]],
+  });
+  assert.deepEqual(parseQrOriginPastedText("<strong>Nested <b>bold</b></strong> and <b>unclosed"), {
+    text: "Nested bold and <b>unclosed", boldRanges: [[0, 11]],
+  });
+});
+
 test("origin bulk import converts Markdown with the existing rich format and keeps plain or encoded values stable", () => {
   const input = "**Frankfurter Sausage** : Pork (South Korea)\n**Vienna Sausage** : Pork (South Korea)\n\nPlain: text";
   const imported = parseQrOriginImport(input);
@@ -59,6 +69,19 @@ test("origin bulk import converts Markdown with the existing rich format and kee
     text: "A and B\nC", boldRanges: [[0, 1], [6, 7], [8, 9]],
   });
   assert.equal(decodeQrOriginDocument(parseQrOriginImport("unmatched **marker")).text, "unmatched **marker");
+});
+
+test("rich four-language origin import keeps each language, line breaks and bold ranges separate", () => {
+  const document = parseQrOriginPastedText("**Black Pork Shoulder**: Korea\nRice: Korea\n\n**黒豚肩肉**: 韓国\n米: 韓国\n\n**黑猪前腿肉**：韩国\n大米：韩国\n\n**黑豬前腿肉**：韓國\n白米：韓國");
+  const blocks = splitQrOriginTranslationDocument(document);
+  assert.ok(blocks);
+  assert.deepEqual(blocks.map(block => decodeQrOriginDocument(encodeQrOriginDocument(block))), [
+    { text: "Black Pork Shoulder: Korea\nRice: Korea", boldRanges: [[0, 19]] },
+    { text: "黒豚肩肉: 韓国\n米: 韓国", boldRanges: [[0, 4]] },
+    { text: "黑猪前腿肉：韩国\n大米：韩国", boldRanges: [[0, 5]] },
+    { text: "黑豬前腿肉：韓國\n白米：韓國", boldRanges: [[0, 5]] },
+  ]);
+  assert.equal(splitQrOriginTranslationDocument(parseQrOriginPastedText("**English**\n\n日本語\n\n简体中文")), null);
 });
 
 test("legacy plain origin values remain plain and hostile markup stays text", () => {

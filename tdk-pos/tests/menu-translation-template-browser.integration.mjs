@@ -18,6 +18,7 @@ const locales = ["en", "ja", "zh-CN", "zh-TW"];
 const labels = ["영어", "일어", "중국어간체", "중국어번체"];
 const template = labels.join("\n\n");
 const templateError = "기본 입력 양식을 실제 번역문으로 변경해 주세요.";
+const richOriginValue = (text, boldRanges) => `\u001eTDKON_ORIGIN_RICH_V1:${JSON.stringify({ version: 1, text, boldRanges })}`;
 let staffId, categoryId, menuId, secondMenuId, cookie, baseline;
 let tableId, codeId, visitId, visitorHash;
 const alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
@@ -54,7 +55,7 @@ const savedValues = async field => (await detail(field)).translations.map(row =>
 const batch = (field, before, values) => ({ action: "menu-translation-import", target: target(field), translations: locales.map((locale,index) => ({ locale, text: values[index], sourceHash: before.translations[index].sourceHash, expectedText: before.translations[index].translatedText })) });
 const assertCurrent = async field => {
   const latest = await detail(field);
-  assert.deepEqual(latest.translations.map(row=>row.translatedText), field.values);
+  assert.deepEqual(latest.translations.map(row=>row.translatedText), field.richStoredValues ?? field.values);
   assert.ok(latest.translations.every(row=>row.state==="CURRENT" && row.sourceHash===latest.translations[0].sourceHash));
 };
 
@@ -145,6 +146,7 @@ try {
       await send("Input.insertText", { text });
       await wait(`(${input})?.value===${JSON.stringify(text)} && !(${input}).matches(':placeholder-shown')`, "direct multiline insertion hides placeholder without selection");
     };
+    const pasteClipboard = async (element, plain, html) => evaluate(`(()=>{const element=${element};element.focus();if(element.isContentEditable){const range=document.createRange();range.selectNodeContents(element);const selection=getSelection();selection.removeAllRanges();selection.addRange(range)}const clipboard=new DataTransfer();clipboard.setData('text/plain',${JSON.stringify(plain)});clipboard.setData('text/html',${JSON.stringify(html)});const event=new ClipboardEvent('paste',{clipboardData:clipboard,bubbles:true,cancelable:true});element.dispatchEvent(event);return event.defaultPrevented})()`);
     const assertPlaceholder = async () => assert.ok(await evaluate(`(${input}).value==='' && (${input}).matches(':placeholder-shown')`), "clearing restores native placeholder");
     const cancelImport = async () => { await evaluate(`${popButton("취소")}.click()`); await wait(`!${dialog}`, "import closed"); };
     const assertError = async message => { await evaluate(`${popButton("적용")}.click()`); await wait(`(${dialog})?.querySelector('[role="alert"]')?.textContent===${JSON.stringify(message)}`, "expected validation error"); };
@@ -266,8 +268,85 @@ try {
       }
       await openImport(field); await cancelImport();
       assert.deepEqual(await evaluate(valuesInEditor(field)),field.values);
+      if (field.kind === "MENU" && field.field === "origin") {
+        const richValues = [
+          "Black Pork Shoulder: Korea\nRice: Korea",
+          "黒豚肩肉: 韓国\n米: 韓国",
+          "黑猪前腿肉：韩国\n大米：韩国",
+          "黑豬前腿肉：韓國\n白米：韓國",
+        ];
+        const clipboardText = richValues.join("\n\n");
+        const clipboardHtml = "<p><strong>Black Pork Shoulder</strong>: Korea<br>Rice: Korea</p>" +
+          "<p><span style=\"font-weight: 600\">黒豚肩肉</span>: 韓国<br>米: 韓国</p>" +
+          "<p><span style=\"font-weight: 800\">黑猪前腿肉</span>：韩国<br>大米：韩国</p>" +
+          "<p><b>黑豬前腿肉</b>：韓國<br>白米：韓國</p>";
+        await openImport(field);
+        assert.equal(await pasteClipboard(input, clipboardText, clipboardHtml), true, "origin import intercepts HTML clipboard formatting");
+        await wait(`(${input})?.value===${JSON.stringify(clipboardText)}`, "HTML clipboard plain text and four language separators preserved");
+        await evaluate(`${popButton("적용")}.click()`);
+        await wait(`!!${popButton("확인")}`, "rich origin import confirms overwrite");
+        await evaluate(`${popButton("취소")}.click()`);
+        await wait(`(${input})?.value===${JSON.stringify(clipboardText)}`, "cancel keeps the pasted clipboard text");
+        assert.deepEqual(await savedValues(field), field.values, "cancel leaves four stored translations unchanged");
+        await evaluate(`${popButton("적용")}.click()`);
+        await wait(`!!${popButton("확인")}`, "rich origin import reconfirms overwrite");
+        await evaluate(`${popButton("확인")}.click()`);
+        await wait(`!${dialog} && JSON.stringify(${valuesInEditor(field)})===${JSON.stringify(JSON.stringify(richValues))}`, "rich origin import saved and rendered in language order");
+        const ranges = [[0, 19], [0, 4], [0, 5], [0, 5]];
+        field.values = richValues;
+        field.richStoredValues = richValues.map((text, index) => richOriginValue(text, [ranges[index]]));
+        assert.deepEqual(await savedValues(field), field.richStoredValues, "database stores the existing V1 JSON and exact bold ranges");
+        await assertCurrent(field);
+        console.log("PASS origin HTML clipboard import: four-language order, exact ranges, cancel protection and immediate DB save");
+      }
       console.log(`PASS ${field.kind}/${field.field} placeholder, invalid blocks, confirmation cancel/confirm, ${field.kind==="MENU"?"immediate save, status, duplicate protection":"draft-only and explicit save"}`);
     }
+    const originField = fields.find(field => field.kind === "MENU" && field.field === "origin");
+    await selectMenu(menuName,true,originField);
+    await capture(".codex-backups/origin-rich-editors-before-paste.png");
+    const koreanOrigin = "돼지고기 국내산\n쌀: 국내산";
+    const koreanEditor = "document.querySelectorAll('[aria-label=\"원산지 정보 입력\"]')[0]";
+    await evaluate("window.__originPasteScriptRan=false");
+    assert.equal(await pasteClipboard(koreanEditor, "Safe", "<strong>Safe</strong><script>window.__originPasteScriptRan=true</script><img src=x onerror=\"window.__originPasteScriptRan=true\">"), true);
+    await wait(`(${koreanEditor})?.textContent==='Safe' && (${koreanEditor}).querySelector('strong')?.textContent==='Safe'`, "unsafe HTML is reduced to safe text and bold formatting");
+    assert.equal(await evaluate("window.__originPasteScriptRan"), false, "clipboard script and event handlers are never executed");
+    assert.equal(await pasteClipboard(koreanEditor, "**돼지고기** 국내산\n쌀: 국내산", "<p><span style=\"font-weight: 700\">돼지고기</span> 국내산<br>쌀: 국내산</p>"), true);
+    await wait(`(${koreanEditor})?.textContent===${JSON.stringify(koreanOrigin)} && (${koreanEditor}).querySelector('strong')?.textContent==='돼지고기'`, "Korean origin HTML paste renders bold without markup");
+    const koreanSave = `([...document.querySelectorAll('button')].find(button=>button.textContent.trim()==='원산지 저장'))`;
+    await wait(`!${koreanSave}.disabled`, "Korean origin rich draft enables save");
+    await evaluate(`${koreanSave}.click()`);
+    await wait(`${koreanSave}.disabled && document.body.innerText.includes('메뉴 설명을 저장했습니다.')`, "Korean origin rich value saved");
+    const [savedKorean] = await db.execute("SELECT origin_description FROM qr_menu_descriptions WHERE menu_id=? AND locale_code='ko'", [menuId]);
+    assert.equal(savedKorean[0].origin_description, richOriginValue(koreanOrigin, [[0, 4]]));
+
+    const foreignDocs = [
+      { text: "Black Pork Shoulder: Korea\nRice: Korea", bold: "Black Pork Shoulder", html: "", plain: "**Black Pork Shoulder**: Korea\nRice: Korea", range: [0,19] },
+      { text: "黒豚肩肉: 韓国\n米: 韓国", bold: "黒豚肩肉", html: "<p><strong>黒豚肩肉</strong>: 韓国<br>米: 韓国</p>", plain: "黒豚肩肉: 韓国\n米: 韓国", range: [0,4] },
+      { text: "黑猪前腿肉：韩国\n大米：韩国", bold: "黑猪前腿肉", html: "<p><span style=\"font-weight: 600\">黑猪前腿肉</span>：韩国<br>大米：韩国</p>", plain: "黑猪前腿肉：韩国\n大米：韩国", range: [0,5] },
+      { text: "黑豬前腿肉：韓國\n白米：韓國", bold: "黑豬前腿肉", html: "<p><b>黑豬前腿肉</b>：韓國<br>白米：韓國</p>", plain: "黑豬前腿肉：韓國\n白米：韓國", range: [0,5] },
+    ];
+    const foreignEditors = "[...document.querySelectorAll('[aria-label=\"원산지 정보 입력\"]')].slice(1)";
+    await wait(`document.querySelectorAll('[aria-label="원산지 정보 입력"]').length===5`, "Korean and four foreign origin editors loaded");
+    for (const [index, doc] of foreignDocs.entries()) {
+      const editor = `(${foreignEditors})[${index}]`;
+      assert.equal(await pasteClipboard(editor, doc.plain, doc.html), true, `foreign origin clipboard paste ${locales[index]}`);
+      await wait(`(${editor}).textContent===${JSON.stringify(doc.text)} && (${editor}).querySelector('strong')?.textContent===${JSON.stringify(doc.bold)}`, `foreign origin ${locales[index]} bold rendering`);
+    }
+    await capture(".codex-backups/origin-rich-editors-after-paste.png");
+    const saveAll = visibleButton("전체 번역 저장");
+    await evaluate(`window.__originTranslationBodies=[];{const original=window.fetch;window.fetch=(...args)=>{const body=JSON.parse(args[1]?.body??'{}');if(args[1]?.method==='POST'&&body.action==='translation'){const index=window.__originTranslationBodies.push({body});return original(...args).then(async response=>{window.__originTranslationBodies[index-1].status=response.status;window.__originTranslationBodies[index-1].result=await response.clone().text();return response})}return original(...args)}}`);
+    await evaluate(`${saveAll}.click()`);
+    await wait("document.body.innerText.includes('4개 언어 번역을 저장했습니다.')", "four foreign rich origin values saved");
+    const postedOriginTexts = await evaluate("window.__originTranslationBodies.map(entry=>entry.body.text)");
+    assert.deepEqual(postedOriginTexts, originField.richStoredValues, `individual origin save requests carry each exact V1 value: ${JSON.stringify(await evaluate("window.__originTranslationBodies"))}`);
+    originField.values = foreignDocs.map(doc => doc.text);
+    originField.richStoredValues = foreignDocs.map(doc => richOriginValue(doc.text, [doc.range]));
+    assert.deepEqual(await savedValues(originField), originField.richStoredValues, "each language stores its own exact rich range");
+    await assertCurrent(originField);
+    await selectMenu(menuName,true,originField);
+    await wait(`JSON.stringify(${valuesInEditor(originField)})===${JSON.stringify(JSON.stringify(originField.values))}`, "all rich foreign values survive page reload");
+    console.log("PASS Korean and four foreign editors: HTML/CSS/Markdown paste, V1 storage and reload");
+
     await selectMenu();
     for (const field of fields.filter(f=>f.kind==="MENU")) {
       await evaluate(`([...document.querySelectorAll('[role="tab"]')].find(b=>b.textContent.trim()===${JSON.stringify(field.tab)})).click()`);
@@ -277,6 +356,7 @@ try {
     await watchPosts();
     for(const field of fields.filter(f=>f.kind==="MENU")) {
       const fresh={...field,menuId:secondMenuId};
+      delete fresh.richStoredValues;
       await selectTab(fresh); await wait(`!!${visibleButton(fresh.title)}`,"untranslated menu field loaded");
       assert.deepEqual(await savedValues(fresh),["","","",""]);
       assert.ok(await evaluate(`(${visibleButton(fresh.title)}).parentElement.innerText.includes('미번역')`));
@@ -336,7 +416,7 @@ try {
     await db.execute("UPDATE menus SET is_active=1,is_qr_visible=1 WHERE menu_id=? AND menu_code=?",[menuId,tag]);
     const catalog=await call("/api/qr/menu-catalog",{auth:null});expect(catalog,200,"actual customer QR catalog");
     assert.ok(catalog.data.menus.some(menu=>menu.menuId===menuId&&menu.name===menuName));
-    for(const field of fields.filter(f=>f.kind==="MENU"))assert.deepEqual(catalog.data.translations[`M:${menuId}:${field.field}`],Object.fromEntries(locales.map((locale,index)=>[locale,field.values[index]])));
+    for(const field of fields.filter(f=>f.kind==="MENU"))assert.deepEqual(catalog.data.translations[`M:${menuId}:${field.field}`],Object.fromEntries(locales.map((locale,index)=>[locale,(field.richStoredValues ?? field.values)[index]])));
     let [insert] = await db.execute("INSERT INTO dining_tables (table_no,capacity,is_active) VALUES (?,8,1)",[tag]); tableId=Number(insert.insertId);
     [insert] = await db.execute("INSERT INTO qr_codes (identifier,management_number,target_type,status,created_by_staff_id) VALUES (?,?,'TABLE_ORDER','IN_USE',?)",[identifier,tag,staffId]); codeId=Number(insert.insertId);
     await db.execute("INSERT INTO qr_table_links (qr_code_id,table_id,assigned_by_staff_id) VALUES (?,?,?)",[codeId,tableId,staffId]);
@@ -344,7 +424,7 @@ try {
     const scan=await fetch(new URL(`/tdkqrs/${identifier}`,base),{redirect:"manual",signal:AbortSignal.timeout(30000)});
     assert.equal(scan.status,302,"actual customer scan");
     const qrCookie=scan.headers.get("set-cookie")?.split(";")[0];assert.ok(/^tdkon_qr_session=/.test(qrCookie??""));
-    await withPromotionChrome({base,cookie:qrCookie,viewport:{width:390,height:844,deviceScaleFactor:1,mobile:true},commandTimeoutMs:55000},async({navigate,wait,evaluate,send})=>{
+    await withPromotionChrome({base,cookie:qrCookie,viewport:{width:390,height:844,deviceScaleFactor:1,mobile:true},commandTimeoutMs:55000},async({navigate,wait,evaluate,send,screenshot})=>{
       const nav=`document.querySelector('[data-qr-bottom-nav]')`;
       const card=`document.querySelector('[data-qr-category="${categoryId}"] article')`;
       const detailSheet=`document.querySelector('section[aria-modal="true"][aria-label=${JSON.stringify(menuName)}]')`;
@@ -361,12 +441,15 @@ try {
           }
           await evaluate(`${nav}.querySelector('a[href="/qrorder/order"]').click()`);
           await wait(`location.pathname==='/qrorder/order'&&!!${card}`,"authenticated customer menu page");
-          const expected=locale==="ko"?[menuName,"검증용 간단설명","검증용 상세설명\n두 번째 줄","돼지고기: 국내산\n쌀: 국내산"]:fields.slice(0,4).map(field=>field.values[locales.indexOf(locale)]);
+          const expected=locale==="ko"?[menuName,"검증용 간단설명","검증용 상세설명\n두 번째 줄",koreanOrigin]:fields.slice(0,4).map(field=>field.values[locales.indexOf(locale)]);
           await wait(`(${card})?.querySelector('strong')?.textContent===${JSON.stringify(expected[0])} && (${card}).textContent.includes(${JSON.stringify(expected[1])})`,"localized name and short description on real card");
           await evaluate(`${card}.querySelector('button').click()`);
           await wait(`(${detailSheet})?.querySelector('h2')?.textContent===${JSON.stringify(expected[0])} && (${detailSheet}).textContent.includes(${JSON.stringify(expected[2])})`,"localized name and detail on real menu sheet");
           await evaluate(`[...(${detailSheet}).querySelectorAll('button')].find(b=>b.querySelector('span')?.textContent===${JSON.stringify(originLabel)}).click()`);
           await wait(`[...document.querySelectorAll('section[role="dialog"] p')].some(p=>p.textContent===${JSON.stringify(expected[3])})`,"localized origin on real origin sheet");
+          const expectedBoldOrigin=locale==="ko"?"돼지고기":foreignDocs[locales.indexOf(locale)]?.bold;
+          assert.equal(await evaluate(`[...document.querySelectorAll('section[role="dialog"] p')].find(p=>p.textContent===${JSON.stringify(expected[3])})?.querySelector('strong')?.textContent??null`),expectedBoldOrigin,"customer QR origin preserves rich bold text after reload");
+          if(locale==="en")await screenshot(".codex-backups/origin-rich-qr-en.png");
         }
         console.log("PASS actual authenticated QR mobile browser: Korean and four foreign locales; menu name, short, detail and origin");
       } finally {

@@ -32,7 +32,7 @@ import { QR_OTHER_REPRESENTATIVE_MESSAGE } from "@/lib/qr-table-order-claim-poli
 import { QR_ORDERING_UNAVAILABLE, type QrOrderingStatus } from "@/lib/qr-ordering-policy";
 import { canRequestQrPromotionPreview, mapQrPromotionDiscounts, qrPromotionRequestKey } from "@/lib/qr-promotion-preview-model";
 import { isCurrentQrPromotionResponse, requestQrPromotionPreview, type QrPromotionPreview } from "@/lib/qr-promotion-preview-request";
-import { resolvePromotionName } from "@/lib/promotion-name-localization";
+import { resolvePromotionName, type PromotionNameTranslations } from "@/lib/promotion-name-localization";
 import { qrAgeGuidanceText, qrAuthErrorKey, qrText } from "@/lib/qr-copy";
 
 const copy: Record<QrLocale, Record<string, string>> = {
@@ -49,8 +49,9 @@ const QR_STALE_CLAIM_MESSAGE = "테이블의 주문 기기 상태를 확인할 �
 const qrAuthClockNow = () => Date.now();
 type QrAuthAttemptUi = { attemptId: string; requestId: string; state: string; requestExpiresAtMs: number; requestExpiresAtLocalMs: number; codeExpiresAtMs: number | null; serverNowMs: number; expiresAtLocalMs: number; verified: boolean };
 type WaitOrder = { waitOrderId: number; publicReference: string; status: string; version: number; estimatedTotal: string; items: Array<{ menuId: number; itemName: string; quantity: number; options: QrCartLine["options"] }> };
-type ApiCatalog = { translations?: QrMenuTranslations; ageGuidance?: QrCatalog["ageGuidance"]; categories: Array<{ categoryId: number; name: string; tabColor: string | null }>; menus: Array<Omit<QrMenu, "groups">>; modifierGroups: Array<{ menuId: number; modifierGroupId: number; name: string; minSelect: number; maxSelect: number; isRequired: boolean; defaultOptionId: number | null; modifierOptionId: number; optionName: string; qrDescription?: string; priceDelta: string; groupSortOrder: number; optionSortOrder: number; source: "MENU_ADDON" | "OPTION"; linkedMenuId?: number | null }> };
+type ApiCatalog = { translations?: QrMenuTranslations; promotions?: Array<{ promotionId: number; menuId: number; name: string; nameTranslations?: PromotionNameTranslations }>; ageGuidance?: QrCatalog["ageGuidance"]; categories: Array<{ categoryId: number; name: string; tabColor: string | null }>; menus: Array<Omit<QrMenu, "groups">>; modifierGroups: Array<{ menuId: number; modifierGroupId: number; name: string; minSelect: number; maxSelect: number; isRequired: boolean; defaultOptionId: number | null; modifierOptionId: number; optionName: string; qrDescription?: string; priceDelta: string; groupSortOrder: number; optionSortOrder: number; source: "MENU_ADDON" | "OPTION"; linkedMenuId?: number | null }> };
 type CatalogError = { kind: "http"; status: number } | { kind: "network" | "invalid" } | null;
+type QrMenuReturnSnapshot = { categoryId: number | null; scrollY: number; categoryScrollLeft: number; menuId: number | null; menuTop: number | null };
 
 function won(value: number, locale: QrLocale = "ko") {
   const numberLocale = locale === "zh-CN" ? "zh-CN" : locale;
@@ -121,7 +122,7 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
   qrAuthGuide?: QrAuthGuide; cartTableId?: number | null; initialTitleData: QrPublicTitleSettings; notices?: QrPublicNotice[]; showMenuOrderAiAssistant?: boolean;
 }) {
   const router = useRouter();
-  const { locale } = useQrCustomerLanguage();
+  const { locale, languageSelectionRevision } = useQrCustomerLanguage();
   const [orderTopContent, setOrderTopContent] = useState<{ locale: string; items: QrHomeContentItem[] }>({ locale: "", items: [] });
   useEffect(() => {
     if (!tableOrderMode) return;
@@ -138,6 +139,7 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
     return () => controller.abort();
   }, [locale, tableOrderMode]);
   const [translations, setTranslations] = useState<QrMenuTranslations>({});
+  const [promotionNamesByMenu, setPromotionNamesByMenu] = useState<Record<number, { promotionId: number; name: string; nameTranslations?: PromotionNameTranslations }>>({});
   const [addonMenuIds, setAddonMenuIds] = useState<Record<number, number>>({});
   const displayMenuName = (menu: { menuId: number; name: string }) => qrTranslatedText(translations, locale, `M:${menu.menuId}:name`, menu.name);
   const displayOption = (option: { modifierOptionId: number; optionName: string; qrDescription?: string }) => {
@@ -269,6 +271,8 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
   const categoryScrollSettleTimerRef = useRef<number | null>(null);
   const cartSheetOpenRef = useRef(false);
   const cartSheetHistoryRef = useRef(false);
+  const languageSelectionRevisionRef = useRef(languageSelectionRevision);
+  const cartReturnSnapshotRef = useRef<QrMenuReturnSnapshot | null>(null);
   const sheetTouchStartY = useRef<number | null>(null);
   const sheetTouchHandled = useRef(false);
   const analyticsFlushInFlight = useRef(false);
@@ -502,13 +506,26 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
 
   const openCartSheet = useCallback(() => {
     if (cartSheetOpenRef.current) return;
+    const headerBottom = Math.max(0, Math.min(window.innerHeight, document.querySelector<HTMLElement>("[data-qr-header]")?.getBoundingClientRect().bottom ?? 0));
+    const visibleRows = [...menuRowRefs.current.entries()].flatMap(([menuId, element]) => {
+      const rect = element.getBoundingClientRect();
+      return rect.bottom > headerBottom && rect.top < window.innerHeight ? [{ menuId, top: rect.top }] : [];
+    });
+    const anchor = visibleRows[0] ?? null;
+    cartReturnSnapshotRef.current = {
+      categoryId: selectedCategoryId,
+      scrollY: window.scrollY,
+      categoryScrollLeft: categoryTabNavRef.current?.scrollLeft ?? 0,
+      menuId: anchor?.menuId ?? null,
+      menuTop: anchor?.top ?? null,
+    };
     setPromotionActivated(true);
     cartSheetOpenRef.current = true;
     setView(null);
     setCartSheetOpen(true);
     window.history.pushState({ ...(window.history.state ?? {}), tdkQrCartSheet: true }, "", window.location.href);
     cartSheetHistoryRef.current = true;
-  }, []);
+  }, [selectedCategoryId]);
 
   const handleCartHeaderTouchStart = (event: ReactTouchEvent<HTMLElement>) => {
     sheetTouchStartY.current = event.touches[0]?.clientY ?? null;
@@ -555,6 +572,65 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
       window.removeEventListener("popstate", onPopState);
     };
   }, [cartSheetOpen, clearCartDialogOpen, closeCartSheet]);
+
+  useLayoutEffect(() => {
+    const previousRevision = languageSelectionRevisionRef.current;
+    languageSelectionRevisionRef.current = languageSelectionRevision;
+    if (!tableOrderMode || previousRevision === languageSelectionRevision || !cartSheetOpenRef.current) return;
+    const snapshot = cartReturnSnapshotRef.current;
+    closeCartSheet();
+    if (!snapshot) return;
+    if (snapshot.categoryId !== null) setSelectedCategoryId(snapshot.categoryId);
+    let firstFrame = 0;
+    let secondFrame = 0;
+    const correctionFrames: number[] = [];
+    firstFrame = window.requestAnimationFrame(() => {
+      secondFrame = window.requestAnimationFrame(() => {
+        const anchor = snapshot.menuId === null ? null : menuRowRefs.current.get(snapshot.menuId);
+        const nextScrollY = anchor && snapshot.menuTop !== null
+          ? snapshot.scrollY + anchor.getBoundingClientRect().top - snapshot.menuTop
+          : snapshot.scrollY;
+        const spacer = menuBottomSpacerRef.current;
+        if (spacer) {
+          const baseDocumentHeight = document.documentElement.scrollHeight - spacer.getBoundingClientRect().height;
+          const requiredSpacerHeight = Math.max(0, nextScrollY - (baseDocumentHeight - window.innerHeight));
+          spacer.style.height = `${requiredSpacerHeight}px`;
+        }
+        categoryScrollProgrammaticRef.current = true;
+        if (categoryScrollSettleTimerRef.current !== null) window.clearTimeout(categoryScrollSettleTimerRef.current);
+        categoryScrollSettleTimerRef.current = window.setTimeout(() => {
+          categoryScrollProgrammaticRef.current = false;
+          categoryScrollSettleTimerRef.current = null;
+        }, 1400);
+        correctionFrames.push(window.requestAnimationFrame(() => {
+          window.scrollTo({ top: Math.max(0, nextScrollY), behavior: "instant" });
+          if (categoryTabNavRef.current) categoryTabNavRef.current.scrollLeft = snapshot.categoryScrollLeft;
+          const correctMenuAnchor = (attempt: number) => {
+            const currentAnchor = snapshot.menuId === null ? null : menuRowRefs.current.get(snapshot.menuId);
+            if (!currentAnchor || snapshot.menuTop === null) return;
+            const drift = currentAnchor.getBoundingClientRect().top - snapshot.menuTop;
+            if (Math.abs(drift) > 0.5) {
+              const correctedScroll = window.scrollY + drift;
+              const maxScroll = document.documentElement.scrollHeight - window.innerHeight;
+              if (correctedScroll > maxScroll && spacer) {
+                spacer.style.height = `${spacer.getBoundingClientRect().height + correctedScroll - maxScroll}px`;
+                if (attempt < 30) correctionFrames.push(window.requestAnimationFrame(() => correctMenuAnchor(attempt + 1)));
+                return;
+              }
+              window.scrollTo({ top: Math.max(0, correctedScroll), behavior: "instant" });
+            }
+            if (attempt < 30) correctionFrames.push(window.requestAnimationFrame(() => correctMenuAnchor(attempt + 1)));
+          };
+          correctionFrames.push(window.requestAnimationFrame(() => correctMenuAnchor(0)));
+        }));
+      });
+    });
+    return () => {
+      window.cancelAnimationFrame(firstFrame);
+      window.cancelAnimationFrame(secondFrame);
+      correctionFrames.forEach(frame => window.cancelAnimationFrame(frame));
+    };
+  }, [closeCartSheet, languageSelectionRevision, tableOrderMode]);
 
   useEffect(() => {
     if (!clearCartDialogOpen) return;
@@ -665,6 +741,7 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
       const menus: QrMenu[] = data.menus.map(menu => ({ ...menu,
         groups: groupQrModifiers(data.modifierGroups ?? [], menu.menuId) }));
       setTranslations(data.translations ?? {});
+      setPromotionNamesByMenu(Object.fromEntries((data.promotions ?? []).map(promotion => [promotion.menuId, { promotionId: promotion.promotionId, name: promotion.name, nameTranslations: promotion.nameTranslations }])));
       setAddonMenuIds(Object.fromEntries((data.modifierGroups ?? []).filter(row => row.source === "MENU_ADDON" && row.linkedMenuId != null).map(row => [row.modifierOptionId, row.linkedMenuId!])));
       const next = { categories: data.categories, menus, ageGuidance: data.ageGuidance };
       const firstAvailableCategoryId = next.categories.find(category => next.menus.some(menu => menu.categoryId === category.categoryId))?.categoryId ?? null;
@@ -684,11 +761,6 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
     const timer = window.setTimeout(() => { void loadCatalog(); }, 0);
     return () => window.clearTimeout(timer);
   }, [loadCatalog]);
-  useEffect(() => {
-    if (!catalogSnapshotRef.current) return;
-    const timer = window.setTimeout(() => { void loadCatalog(true); }, 0);
-    return () => window.clearTimeout(timer);
-  }, [loadCatalog, locale]);
   useEffect(() => {
     if (view !== null) return;
     const refresh = () => {
@@ -1814,7 +1886,7 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
     {tableOrderMode && visibleOrderingMessage && <p className="mx-auto max-w-2xl px-4 py-2 text-center text-sm font-semibold text-red-700" role="status">{visibleOrderingMessage}</p>}
     <header data-qr-header className="sticky top-0 z-20 border-b border-slate-200 bg-transparent px-3 py-2 data-[qr-stuck=true]:bg-white">
       <nav aria-label={qrText(locale, "menuCategories")} className="mx-auto flex max-w-2xl gap-1 overflow-x-auto overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" ref={categoryTabNavRef}>
-        {catalog?.categories.map(category => { const active = selectedCategoryId === category.categoryId; return <button aria-current={active ? "location" : undefined} aria-pressed={active} className={`min-h-10 shrink-0 rounded-lg px-3 text-center text-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-800 ${active ? "bg-[#777777] text-white" : "bg-transparent text-[#777777]"}`} key={category.categoryId} onClick={() => selectCategory(category.categoryId)} ref={element => {
+        {catalog?.categories.map(category => { const active = selectedCategoryId === category.categoryId; return <button aria-current={active ? "location" : undefined} aria-pressed={active} className={`min-h-10 shrink-0 rounded-lg px-3 text-center text-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-800 ${active ? "bg-[#777777] text-white" : "bg-transparent text-[#777777]"}`} data-qr-category-tab={category.categoryId} key={category.categoryId} onClick={() => selectCategory(category.categoryId)} ref={element => {
           if (element) categoryTabRefs.current.set(category.categoryId, element); else categoryTabRefs.current.delete(category.categoryId);
         }} type="button">{qrTranslatedText(translations, locale, `C:${category.categoryId}:name`, category.name)}</button>; })}
       </nav>
@@ -1839,7 +1911,9 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
             <div className="mx-auto max-w-2xl px-3">
               <div className="divide-y divide-slate-200 rounded-2xl bg-white px-3">{menus.map(menu => {
                 const shortDescription = qrTranslatedText(translations, locale, `M:${menu.menuId}:short`, menu.shortDescription ?? "");
-                return <article className="grid w-full cursor-pointer grid-cols-[minmax(0,1fr)_7rem] gap-x-3 py-3 text-left" key={menu.menuId} onClick={event => {
+                const promotion = promotionNamesByMenu[menu.menuId];
+                const titleLabel = promotion ? resolvePromotionName(promotion, locale) : menu.qrTitleLabelDisplay?.text;
+                return <article className="grid w-full cursor-pointer grid-cols-[minmax(0,1fr)_7rem] gap-x-3 py-3 text-left" data-qr-menu-id={menu.menuId} key={menu.menuId} onClick={event => {
                   if (event.target instanceof Element && event.target.closest("button")) return;
                   openMenu(menu);
                 }} ref={element => {
@@ -1848,7 +1922,7 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
                 }}>
                   <div className="grid min-h-28 min-w-0 grid-rows-[minmax(2.25rem,auto)_minmax(1.5rem,auto)_minmax(2.125rem,auto)] p-[3%]">
                     <button aria-label={`${menu.name} ${t.title}`} className="min-h-0 text-left active:opacity-70" onClick={() => openMenu(menu)} type="button">
-                      {menu.qrTitleLabelDisplay && <span className="block line-clamp-2 break-words text-[10px] font-medium leading-[14px]" style={{ color: menu.qrTitleLabelDisplay.color }}>{menu.qrTitleLabelDisplay.text}</span>}
+                      {titleLabel && <span className={`block break-words text-[10px] font-medium leading-[14px] ${promotion ? "" : "line-clamp-2"}`} data-qr-promotion-id={promotion?.promotionId} style={{ color: promotion ? "#b91c1c" : menu.qrTitleLabelDisplay?.color }}>{titleLabel}</span>}
                       <strong className="line-clamp-2 break-words text-[clamp(0.875rem,4.6vw,1.125rem)] font-extrabold leading-5">{displayMenuName(menu)}</strong>
                     </button>
                     <div className="flex min-w-0 items-center justify-between gap-2">

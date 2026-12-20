@@ -4,7 +4,8 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { languageTabs, TranslationFields } from "@/app/admin/(protected)/localization/TranslationPanel";
 import { loadLocalization, MenuTranslationImportError, postLocalization, postMenuTranslationImport, saveMenuTranslationImport, saveMenuTranslations, type LocalizationDetail, type LocalizationRow, type MenuTranslationEdit, type MenuTranslationSaveResult } from "@/lib/localization-client";
 import { MENU_TRANSLATION_IMPORT_TEMPLATE, MENU_TRANSLATION_IMPORT_TEMPLATE_ERROR, MENU_TRANSLATION_TEXT_LIMIT, isMenuTranslationLengthAllowed, parseMenuTranslationImport } from "@/lib/menu-translation-text";
-import { decodeQrOriginDocument, parseQrOriginImport } from "@/lib/qr-menu-description-model";
+import { decodeQrOriginDocument, encodeQrOriginDocument, parseQrOriginImport, splitQrOriginTranslationDocument } from "@/lib/qr-menu-description-model";
+import { parseQrOriginClipboard } from "@/lib/qr-origin-clipboard";
 import styles from "../admin.module.css";
 
 const importLabels = {
@@ -43,6 +44,7 @@ export default function MenuTranslationEditor(props: Props) {
   const [importMessage, setImportMessage] = useState("");
   const [observedRows, setObservedRows] = useState<LocalizationRow[] | null>(null);
   const [pastedText, setPastedText] = useState("");
+  const [richPastedOrigin, setRichPastedOrigin] = useState<{ text: string; values: [string, string, string, string] } | null>(null);
   const [error, setError] = useState("");
   const [confirming, setConfirming] = useState(false);
   const importTitle = kind === "CATEGORY" ? "외국어 불러오기" : importLabels[field];
@@ -115,7 +117,9 @@ export default function MenuTranslationEditor(props: Props) {
       setError("번역 조회 또는 저장이 끝난 후 다시 적용해 주세요.");
       return;
     }
-    const values = result.values.map(text => kind === "MENU" && field === "origin" ? parseQrOriginImport(text) : text);
+    const pastedRichValues = kind === "MENU" && field === "origin" && richPastedOrigin?.text === pastedText
+      ? richPastedOrigin.values : null;
+    const values = pastedRichValues ?? result.values.map(text => kind === "MENU" && field === "origin" ? parseQrOriginImport(text) : text);
     const richOriginUpdates = values.map(text => field === "origin" && decodeQrOriginDocument(text).text !== text);
     const draftUpdates = values.map((text, index) => richOriginUpdates[index]
       ? text !== (drafts[index] ?? "")
@@ -174,6 +178,7 @@ export default function MenuTranslationEditor(props: Props) {
   const inputs = <>
     <button className="min-h-11 rounded-lg bg-slate-100 px-3 text-sm font-bold text-slate-700 disabled:opacity-50" disabled={!detail || saving} onClick={() => {
       setPastedText("");
+      setRichPastedOrigin(null);
       setError("");
       setConfirming(false);
       importDialogRef.current?.showModal();
@@ -229,7 +234,21 @@ export default function MenuTranslationEditor(props: Props) {
           {confirming ? <p role="alert" className="text-sm">기존 번역 내용이 변경됩니다.{kind === "MENU" ? <br /> : " "}새 번역으로 적용하시겠습니까?</p> :
             <textarea aria-label="번역문 붙여넣기" aria-invalid={Boolean(error)}
             className="h-[min(40dvh,18rem)] w-full resize-y rounded-xl border border-slate-300 p-3 text-base leading-6"
-            disabled={saving} onChange={event => { setPastedText(event.target.value); setError(""); }} placeholder={MENU_TRANSLATION_IMPORT_TEMPLATE} value={pastedText} />}
+            disabled={saving} onChange={event => { setPastedText(event.target.value); setRichPastedOrigin(null); setError(""); }}
+            onPaste={event => {
+              if (kind !== "MENU" || field !== "origin") return;
+              const html = event.clipboardData.getData("text/html");
+              const plain = event.clipboardData.getData("text/plain");
+              const document = parseQrOriginClipboard(html, plain);
+              if (!document.boldRanges.length) return;
+              const blocks = splitQrOriginTranslationDocument(document);
+              if (!blocks) return;
+              event.preventDefault();
+              const text = document.text;
+              setPastedText(text);
+              setRichPastedOrigin({ text, values: blocks.map(encodeQrOriginDocument) as [string, string, string, string] });
+              setError("");
+            }} placeholder={MENU_TRANSLATION_IMPORT_TEMPLATE} value={pastedText} />}
           {error && <p className="text-sm text-red-700" role="alert">{error}</p>}
         </div>
         <div className={styles.customerModalFooter}>

@@ -4,6 +4,8 @@ import { systemSettings } from "@/db/schema";
 import { inArray } from "drizzle-orm";
 import { HOS_PERSON_SETTING_KEYS, qrAgeGuidance } from "@/lib/hos-person-settings";
 import { loadQrMenuTranslations } from "@/lib/qr-menu-translations-server";
+import { publicPromotionRules } from "@/lib/promotion-store";
+import { loadQrPromotionNames, withQrPromotionNames } from "@/lib/qr-promotion-names";
 
 export const dynamic = "force-dynamic";
 
@@ -17,7 +19,15 @@ export async function GET() {
     let translations = {};
     try { translations = await loadQrMenuTranslations(catalog); }
     catch (error) { console.warn("QR menu translations unavailable", { code: (error as { code?: string }).code }); }
-    return Response.json({ success: true, ...catalog, translations, ageGuidance: qrAgeGuidance(ageRows) }, {
+    const promotions = await db.transaction(async tx => {
+      const rules = await publicPromotionRules(tx, catalog.menus.map(menu => menu.menuId));
+      const names = await loadQrPromotionNames(tx, rules.map(rule => rule.promotionId));
+      return rules.map(rule => withQrPromotionNames(rule, names));
+    }, { isolationLevel: "repeatable read", accessMode: "read only" }).catch(error => {
+      console.warn("QR promotion labels unavailable", { code: (error as { code?: string }).code });
+      return [];
+    });
+    return Response.json({ success: true, ...catalog, translations, promotions, ageGuidance: qrAgeGuidance(ageRows) }, {
       headers: { "Cache-Control": "no-store" },
     });
   } catch (error) {
