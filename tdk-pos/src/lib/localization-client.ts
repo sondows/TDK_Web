@@ -32,6 +32,54 @@ function matchesSaved(edit: MenuTranslationEdit, row: LocalizationRow): boolean 
   return row.state === "CURRENT" && row.sourceHash === edit.baseline.sourceHash && row.translatedText === edit.text;
 }
 
+export async function postMenuTranslationImport(target: LocalizationTarget, edits: MenuTranslationEdit[]): Promise<void> {
+  const response = await fetch("/api/admin/localization", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "menu-translation-import", target, translations: edits.map(({ locale, text, baseline }) => ({
+      locale, text, sourceHash: baseline.sourceHash, expectedText: baseline.translatedText ?? null,
+    })) }),
+  });
+  const result = await response.json();
+  if (!response.ok || !result?.success) throw new Error(result?.message || "번역을 저장하지 못했습니다.");
+}
+
+export class MenuTranslationImportError extends Error {
+  readonly latest?: LocalizationDetail;
+  constructor(message: string, latest?: LocalizationDetail) {
+    super(message);
+    this.latest = latest;
+  }
+}
+
+/** The batch endpoint commits all four languages together. Confirm the entire saved field with a fresh read. */
+export async function saveMenuTranslationImport(
+  edits: MenuTranslationEdit[],
+  load: () => Promise<LocalizationDetail>,
+  write: (edits: MenuTranslationEdit[]) => Promise<void>,
+): Promise<{ detail: LocalizationDetail; saved: boolean }> {
+  const validationError = edits.find(edit => edit.validationError)?.validationError;
+  if (validationError) throw new MenuTranslationImportError(validationError);
+  const before = await load();
+  const allSaved = (detail: LocalizationDetail) => edits.every(edit => {
+    const row = detail.translations[edit.index];
+    return row && matchesSaved(edit, row);
+  });
+  if (allSaved(before)) return { detail: before, saved: false };
+  if (edits.some(edit => {
+    const row = before.translations[edit.index];
+    return !row || (!matchesSaved(edit, row) && (row.sourceHash !== edit.baseline.sourceHash || row.translatedText !== edit.baseline.translatedText));
+  })) throw new MenuTranslationImportError("원문 또는 번역이 변경되었습니다. 입력 내용을 보관하고 다시 불러오세요.", before);
+
+  let writeError: string | undefined;
+  try { await write(edits); } catch (error) { writeError = message(error); }
+  let after: LocalizationDetail;
+  try { after = await load(); }
+  catch (error) { throw new MenuTranslationImportError(`${writeError || message(error)} · 저장 여부 재확인 실패`); }
+  if (!allSaved(after)) throw new MenuTranslationImportError(writeError || "재조회 결과가 입력값과 일치하지 않습니다.", after);
+  return { detail: after, saved: true };
+}
+
 /** A POST can commit even if its response is lost. Only a fresh read confirms a write. */
 export async function saveMenuTranslations(
   edits: MenuTranslationEdit[],

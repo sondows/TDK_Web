@@ -2,8 +2,8 @@
 
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { languageTabs, TranslationFields } from "@/app/admin/(protected)/localization/TranslationPanel";
-import { loadLocalization, postLocalization, saveMenuTranslations, type LocalizationDetail, type MenuTranslationEdit, type MenuTranslationSaveResult } from "@/lib/localization-client";
-import { MENU_TRANSLATION_IMPORT_TEMPLATE, MENU_TRANSLATION_TEXT_LIMIT, isMenuTranslationLengthAllowed, parseMenuTranslationImport } from "@/lib/menu-translation-text";
+import { loadLocalization, MenuTranslationImportError, postLocalization, postMenuTranslationImport, saveMenuTranslationImport, saveMenuTranslations, type LocalizationDetail, type LocalizationRow, type MenuTranslationEdit, type MenuTranslationSaveResult } from "@/lib/localization-client";
+import { MENU_TRANSLATION_IMPORT_TEMPLATE, MENU_TRANSLATION_IMPORT_TEMPLATE_ERROR, MENU_TRANSLATION_TEXT_LIMIT, isMenuTranslationLengthAllowed, parseMenuTranslationImport } from "@/lib/menu-translation-text";
 import { decodeQrOriginDocument } from "@/lib/qr-menu-description-model";
 import styles from "../admin.module.css";
 
@@ -13,16 +13,17 @@ const importLabels = {
   detail: "상세설명불러오기",
   origin: "원산지불러오기",
 };
+const fieldLabels = { name: "메뉴명", short: "간단설명", detail: "상세설명", origin: "원산지" };
 const foreignLanguages = languageTabs.filter(language => language.id !== "ko");
 const formatHint = "영어, 일본어, 중국어 간체, 중국어 번체 순서로 빈 줄을 넣어 4개 번역문을 입력해 주세요.";
 const importErrors = {
   "invalid-format": formatHint,
-  "default-template": "기본 입력 양식을 실제 번역문으로 변경해 주세요.",
+  "default-template": MENU_TRANSLATION_IMPORT_TEMPLATE_ERROR,
   "multiline-name": "메뉴명 번역은 언어마다 한 줄로 입력해 주세요.",
   "too-long": `언어별 번역문은 ${MENU_TRANSLATION_TEXT_LIMIT.toLocaleString("ko-KR")}자 이내로 입력해 주세요.`,
 };
 
-type Props = { kind: "MENU"; id: number; field: keyof typeof importLabels; hidden: boolean }
+type Props = { kind: "MENU"; id: number; name: string; field: keyof typeof importLabels; hidden: boolean }
   | { kind: "CATEGORY"; id: number; name: string; onClose: () => void };
 
 export default function MenuTranslationEditor(props: Props) {
@@ -39,10 +40,13 @@ export default function MenuTranslationEditor(props: Props) {
   const [loadingError, setLoadingError] = useState("");
   const [saving, setSaving] = useState(false);
   const [saveResults, setSaveResults] = useState<MenuTranslationSaveResult[]>([]);
+  const [importMessage, setImportMessage] = useState("");
+  const [observedRows, setObservedRows] = useState<LocalizationRow[] | null>(null);
   const [pastedText, setPastedText] = useState("");
   const [error, setError] = useState("");
   const [confirming, setConfirming] = useState(false);
   const importTitle = kind === "CATEGORY" ? "외국어 불러오기" : importLabels[field];
+  const dialogTitle = kind === "MENU" ? `${props.name} 외국어 불러오기` : importTitle;
   const target = { kind, id, field };
   useLayoutEffect(() => {
     const dialog = editorDialogRef.current;
@@ -83,6 +87,7 @@ export default function MenuTranslationEditor(props: Props) {
     savingLock.current = true;
     setSaving(true);
     setSaveResults([]);
+    setImportMessage("");
     try {
       const results = await saveMenuTranslations(pending,
         () => loadLocalization("menu", target), edit => postLocalization(target, edit));
@@ -91,6 +96,7 @@ export default function MenuTranslationEditor(props: Props) {
         ...detail,
         translations: detail.translations.map((row, index) => verifiedRows.get(index) ?? row),
       });
+      setObservedRows(current => current?.map((row, index) => verifiedRows.get(index) ?? row) ?? null);
       setSaveResults(results);
     } finally {
       savingLock.current = false;
@@ -98,21 +104,56 @@ export default function MenuTranslationEditor(props: Props) {
     }
   };
 
-  const apply = () => {
+  const apply = async () => {
+    if (savingLock.current) return;
     const result = parseMenuTranslationImport(pastedText, kind === "MENU" && field === "name", { rejectDefaultLabels: true });
     if (result.status !== "ok") {
       setError(importErrors[result.status]);
       return;
     }
-    if (!detail || savingLock.current) {
+    if (!detail) {
       setError("번역 조회 또는 저장이 끝난 후 다시 적용해 주세요.");
       return;
     }
     const draftUpdates = result.values.map((text, index) => text !== displayText(drafts[index] ?? ""));
     const hasExisting = drafts.some(text => displayText(text).trim()) ||
       detail.translations.some(row => displayText(row.translatedText ?? "").trim());
-    if (!confirming && draftUpdates.some(Boolean) && hasExisting) {
+    const texts = result.values.map((text, index) => {
+      const stored = detail.translations[index]?.translatedText ?? "";
+      return !draftUpdates[index] ? drafts[index] : displayText(stored) === text ? stored : text;
+    });
+    const storedUpdates = kind === "MENU" && texts.some((text, index) => text !== (detail.translations[index]?.translatedText ?? ""));
+    if (!confirming && (draftUpdates.some(Boolean) || storedUpdates) && hasExisting) {
       setConfirming(true);
+      return;
+    }
+
+    if (kind === "MENU") {
+      const edits = foreignLanguages.map((language, index): MenuTranslationEdit => ({
+        index, locale: language.id, text: texts[index], baseline: detail.translations[index],
+        validationError: !detail.translations[index]?.sourceHash ? "번역 원문을 먼저 저장해 주세요." : undefined,
+      }));
+      savingLock.current = true;
+      setSaving(true);
+      setError("");
+      setSaveResults([]);
+      setImportMessage("");
+      try {
+        const result = await saveMenuTranslationImport(edits, () => loadLocalization("menu", target), changes => postMenuTranslationImport(target, changes));
+        setDetail(result.detail);
+        setObservedRows(null);
+        setDrafts(result.detail.translations.map(row => row.translatedText ?? ""));
+        if (field === "origin") setOriginEditorVersion(current => current + 1);
+        setImportMessage(result.saved ? "4개 언어 번역을 저장했습니다." : "4개 언어 번역이 이미 저장되어 있습니다.");
+        importDialogRef.current?.close();
+      } catch (reason) {
+        if (reason instanceof MenuTranslationImportError && reason.latest) setObservedRows(reason.latest.translations);
+        setError(reason instanceof Error ? reason.message : "번역을 저장하지 못했습니다.");
+        setConfirming(false);
+      } finally {
+        savingLock.current = false;
+        setSaving(false);
+      }
       return;
     }
 
@@ -126,7 +167,7 @@ export default function MenuTranslationEditor(props: Props) {
 
   const inputs = <>
     <button className="min-h-11 rounded-lg bg-slate-100 px-3 text-sm font-bold text-slate-700 disabled:opacity-50" disabled={!detail || saving} onClick={() => {
-      setPastedText(MENU_TRANSLATION_IMPORT_TEMPLATE);
+      setPastedText("");
       setError("");
       setConfirming(false);
       importDialogRef.current?.showModal();
@@ -136,7 +177,7 @@ export default function MenuTranslationEditor(props: Props) {
       });
     }} type="button">{importTitle}</button>
     {foreignLanguages.map((language, index) => <TranslationFields
-      key={language.id} target={target} title={language.label} row={detail?.translations[index]}
+      key={language.id} target={target} title={language.label} row={observedRows?.[index] ?? detail?.translations[index]}
       text={drafts[index] ?? ""} disabled={!detail || saving} originEditorKey={originEditorVersion} multilineName={kind === "CATEGORY"}
       onChange={text => setDrafts(current => current.map((draft, localeIndex) => localeIndex === index ? text : draft))}
     />)}
@@ -145,6 +186,7 @@ export default function MenuTranslationEditor(props: Props) {
     disabled={saving || !pending.length} onClick={() => void save()}>{saving ? "저장 중…" : "전체 번역 저장"}</button>;
   const feedback = <>
     {loadingError && <p role="alert" className="text-sm text-red-700">{loadingError}</p>}
+    {importMessage && <p role="status" className="text-sm">{importMessage}</p>}
     {saveResults.length > 0 && (failures.length ? <div role="alert" className="space-y-1 text-sm text-red-700">
       <p>{savedCount > 0 ? `${savedCount}개 언어 저장을 확인했습니다. 다음 언어는 저장을 완료하지 못했습니다.` : "번역 저장을 완료하지 못했습니다."}</p>
       <ul className="space-y-1">{failures.map(({ index, error }) => <li key={index}>{foreignLanguages[index].label} · {error}</li>)}</ul>
@@ -173,22 +215,24 @@ export default function MenuTranslationEditor(props: Props) {
           <div className="flex justify-end">{saveButton}</div>
           {feedback}
         </div>}
-    <dialog aria-labelledby={importTitleId} className={styles.customerModal} ref={importDialogRef}>
-      <header className={styles.customerModalHeader}><h2 id={importTitleId}>{importTitle}</h2></header>
-      <form onSubmit={event => { event.preventDefault(); apply(); }}>
+    <dialog aria-labelledby={importTitleId} className={styles.customerModal} ref={importDialogRef} onCancel={event => { if (savingLock.current) event.preventDefault(); }}>
+      <header className={`${styles.customerModalHeader}${kind === "MENU" ? ` ${styles.menuTranslationImportHeader}` : ""}`}><h2 id={importTitleId}>{dialogTitle}</h2></header>
+      <form onSubmit={event => { event.preventDefault(); void apply(); }} aria-busy={saving}>
         <div className="space-y-2 p-4">
-          {confirming ? <p role="alert" className="text-sm">기존 번역 내용이 변경됩니다. 새 번역으로 적용하시겠습니까?</p> :
+          {kind === "MENU" && <p className="text-sm text-slate-600">{fieldLabels[field]}</p>}
+          {confirming ? <p role="alert" className="text-sm">기존 번역 내용이 변경됩니다.{kind === "MENU" ? <br /> : " "}새 번역으로 적용하시겠습니까?</p> :
             <textarea aria-label="번역문 붙여넣기" aria-invalid={Boolean(error)}
             className="h-[min(40dvh,18rem)] w-full resize-y rounded-xl border border-slate-300 p-3 text-base leading-6"
-            onChange={event => { setPastedText(event.target.value); setError(""); }} placeholder={formatHint} value={pastedText} />}
+            disabled={saving} onChange={event => { setPastedText(event.target.value); setError(""); }} placeholder={MENU_TRANSLATION_IMPORT_TEMPLATE} value={pastedText} />}
           {error && <p className="text-sm text-red-700" role="alert">{error}</p>}
         </div>
         <div className={styles.customerModalFooter}>
-          <button className={styles.customerCancelButton} onClick={() => {
+          <button className={styles.customerCancelButton} disabled={saving} onClick={() => {
+            if (savingLock.current) return;
             if (confirming) setConfirming(false);
             else importDialogRef.current?.close();
           }} type="button">취소</button>
-          <button className={styles.customerSubmitButton} type="submit">{confirming ? "확인" : "적용"}</button>
+          <button className={styles.customerSubmitButton} disabled={saving} type="submit">{saving ? "저장 중…" : confirming ? "확인" : "적용"}</button>
         </div>
       </form>
     </dialog>

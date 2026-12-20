@@ -30,7 +30,7 @@ export function parseStoredPromotionNameTranslations(value: unknown): PromotionN
 }
 
 export function parsePromotionNameImport(input: string) {
-  const parsed = parseMenuTranslationImport(input, true);
+  const parsed = parseMenuTranslationImport(input, true, { rejectDefaultLabels: true });
   if (parsed.status !== "ok") return parsed;
   const translations = normalizePromotionNameTranslations(Object.fromEntries(PROMOTION_NAME_LOCALES.map((locale, index) => [locale, parsed.values[index]])));
   if (!translations) return { status: "invalid-name" as const };

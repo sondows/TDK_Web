@@ -1,6 +1,7 @@
 "use client";
 
 import { useId, useRef, useState } from "react";
+import { MENU_TRANSLATION_IMPORT_TEMPLATE, MENU_TRANSLATION_IMPORT_TEMPLATE_ERROR } from "@/lib/menu-translation-text";
 import { parsePromotionNameImport, PROMOTION_NAME_LOCALES, PROMOTION_NAME_MAX_LENGTH, type PromotionNameLocale, type PromotionNameTranslations } from "@/lib/promotion-name-localization";
 import styles from "./promotions.module.css";
 
@@ -18,6 +19,9 @@ export default function PromotionNameFields({ value, disabled, onChange }: {
   const open = () => {
     setPasted(""); setError(""); setConfirmation(null);
     dialog.current?.showModal();
+    requestAnimationFrame(() => {
+      if (dialog.current?.open) dialog.current.querySelector("textarea")?.focus({ preventScroll: true });
+    });
   };
   const finish = (translations: PromotionNameTranslations) => {
     onChange(translations);
@@ -27,7 +31,8 @@ export default function PromotionNameFields({ value, disabled, onChange }: {
     if (confirmation) { finish(confirmation); return; }
     const parsed = parsePromotionNameImport(pasted);
     if (parsed.status !== "ok") {
-      setError(parsed.status === "invalid-format" ? hint : parsed.status === "multiline-name" ? "행사 이름은 언어마다 한 줄로 입력해 주세요." : `행사 이름은 언어마다 ${PROMOTION_NAME_MAX_LENGTH}자 이내의 한 줄로 입력해 주세요.`);
+      setError(parsed.status === "default-template" ? MENU_TRANSLATION_IMPORT_TEMPLATE_ERROR
+        : parsed.status === "invalid-format" ? hint : parsed.status === "multiline-name" ? "행사 이름은 언어마다 한 줄로 입력해 주세요." : `행사 이름은 언어마다 ${PROMOTION_NAME_MAX_LENGTH}자 이내의 한 줄로 입력해 주세요.`);
       return;
     }
     if (PROMOTION_NAME_LOCALES.some(locale => value[locale]?.trim() && value[locale]?.trim() !== parsed.translations[locale])) {
@@ -53,7 +58,7 @@ export default function PromotionNameFields({ value, disabled, onChange }: {
         {confirmation ? <p role="alert">기존 외국어 행사 이름을 새 이름으로 덮어쓰시겠습니까?</p> : <>
           <p className={styles.help}>{hint}</p>
           <textarea aria-label="외국어 행사 이름 붙여넣기" aria-invalid={Boolean(error)} value={pasted} onChange={event => { setPasted(event.target.value); setError(""); }}
-            placeholder={"Buy 2, Get 1 Free\n\n2個購入で1個無料\n\n买二送一\n\n買二送一"} />
+            placeholder={MENU_TRANSLATION_IMPORT_TEMPLATE} />
         </>}
         {error && <p className={styles.error} role="alert">{error}</p>}
       </div>

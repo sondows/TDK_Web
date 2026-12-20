@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { normalizePromotionNameTranslations, parsePromotionNameImport, parseStoredPromotionNameTranslations, resolvePromotionName } from "./promotion-name-localization.ts";
+import { MENU_TRANSLATION_IMPORT_TEMPLATE } from "./menu-translation-text.ts";
 
 const names = { en: "Buy 2, Get 1 Free", ja: "2個購入で1個無料", "zh-CN": "买二送一", "zh-TW": "買二送一" };
 
@@ -11,6 +12,12 @@ test("four names are imported in the fixed order, including CRLF and whitespace-
   }
   assert.equal(parsePromotionNameImport("one\nline\n\ntwo\n\nthree\n\nfour").status, "multiline-name");
   assert.equal(parsePromotionNameImport(["x".repeat(151), "two", "three", "four"].join("\n\n")).status, "invalid-name");
+  assert.equal(parsePromotionNameImport(MENU_TRANSLATION_IMPORT_TEMPLATE).status, "default-template");
+  for (const [index, label] of MENU_TRANSLATION_IMPORT_TEMPLATE.split("\n\n").entries()) {
+    const values = Object.values(names);
+    values[index] = label;
+    assert.equal(parsePromotionNameImport(values.join("\n\n")).status, "default-template");
+  }
 });
 
 test("metadata is canonical, optional, and validates length, locale and line boundaries", () => {

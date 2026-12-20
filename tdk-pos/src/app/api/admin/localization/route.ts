@@ -5,7 +5,7 @@ import { getCurrentAdminStaff } from "@/lib/admin-auth";
 import { hasVerifiedExternalHttpsIngress, hasVerifiedLocalDevelopmentIngress } from "@/lib/host-access";
 import { isSameOriginRequest } from "@/lib/kds-device";
 import { MENU_TRANSLATION_LOCALES, selectMenuDescriptionSource, type MenuTranslationLocale } from "@/lib/menu-localization-model";
-import { getMenuLocalizationSource, readForeignShortSources, readLocalizedField, saveLocalizedField, saveMenuForeignShortSource, saveMenuLocalizationSource, MenuLocalizationConflict, type TranslationTarget } from "@/lib/menu-localization";
+import { getMenuLocalizationSource, readForeignShortSources, readLocalizedField, readMenuLocalizedFields, saveLocalizedField, saveMenuLocalizedFields, saveMenuForeignShortSource, saveMenuLocalizationSource, MenuLocalizationConflict, type TranslationTarget } from "@/lib/menu-localization";
 import { readKnowledgeTranslation, saveKnowledgeTranslation, saveKnowledgeForeignSource, KnowledgeLocalizationConflict } from "@/lib/ai-knowledge-localization";
 import type { KnowledgeLocalizationField } from "@/lib/ai-knowledge-localization-model";
 import { selectKnowledgeSource } from "@/lib/ai-knowledge-localization-model";
@@ -57,7 +57,7 @@ export async function GET(request:Request) {
       return Response.json({success:true,target:t,korean,foreign:foreign?.foreignKoreanText ?? null,sourceRevision:foreign?.revision ?? 0,translations},{headers});
     }
     if (section!=="menu") throw new Error("INVALID_TARGET");
-    const translations=await Promise.all(MENU_TRANSLATION_LOCALES.map(locale=>readLocalizedField(t as TranslationTarget,locale)));
+    const translations=t.kind==="MENU" ? await readMenuLocalizedFields(t as Extract<TranslationTarget,{kind:"MENU"}>) : await Promise.all(MENU_TRANSLATION_LOCALES.map(locale=>readLocalizedField(t as TranslationTarget,locale)));
     const source=t.kind==="MENU" && (t.field==="detail" || t.field==="short") ? await getMenuLocalizationSource(t.id) : null;
     const shortSources=t.kind==="MENU" && t.field==="short" ? await readForeignShortSources() : null;
     const foreignShort=shortSources?.rows.find(row=>row.menu_id===t.id)?.foreign_korean_short_description ?? null;
@@ -76,6 +76,8 @@ export async function POST(request:Request) {
       else if (t.kind==="MENU" && t.field==="detail") await saveMenuLocalizationSource(t.id,body.text,body.revision,staff.staffId);
       else if (t.kind==="MENU" && t.field==="short") await saveMenuForeignShortSource(t.id,body.text,body.revision,staff.staffId);
       else throw new Error("INVALID_TARGET");
+    } else if (body.action==="menu-translation-import" && t.kind==="MENU") {
+      await saveMenuLocalizedFields(t as Extract<TranslationTarget,{kind:"MENU"}>,body.translations,staff.staffId);
     } else if (body.action==="translation" && MENU_TRANSLATION_LOCALES.includes(body.locale)) {
       if (t.kind==="KNOWLEDGE") await saveKnowledgeTranslation({entryId:t.id,field:t.field as KnowledgeLocalizationField,locale:body.locale as MenuTranslationLocale,text:body.text,expectedSourceHash:body.sourceHash,expectedRevision:body.revision,actorId:staff.staffId,manuallyEdited:true});
       else { if (!(body.expectedText===null || typeof body.expectedText==="string")) throw new Error("INVALID_INPUT"); await saveLocalizedField({target:t as TranslationTarget,locale:body.locale as MenuTranslationLocale,text:body.text,expectedSourceHash:body.sourceHash,expectedText:body.expectedText,staffId:staff.staffId,manuallyEdited:true}); }

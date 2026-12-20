@@ -34,7 +34,7 @@ test("accepts the storage character limit and rejects oversized blocks without t
   assert.deepEqual(parseMenuTranslationImport(paste([atLimit[0] + "가", ...translations.slice(1)])), { status: "too-long" });
 });
 
-test("the editable import template has the required four labels and blank lines", () => {
+test("the import placeholder has the required four labels and blank lines", () => {
   assert.equal(MENU_TRANSLATION_IMPORT_TEMPLATE, "영어\n\n일어\n\n중국어간체\n\n중국어번체");
   const options = { rejectDefaultLabels: true };
   assert.deepEqual(parseMenuTranslationImport(MENU_TRANSLATION_IMPORT_TEMPLATE, true, options), { status: "default-template" });

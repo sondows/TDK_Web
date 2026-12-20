@@ -869,6 +869,8 @@
 .customerTradeTitle > button { flex: 0 0 44px; margin-right: -13px; }
 .customerModalHeader { justify-content: space-between; }
 .customerTradeHeader h2, .customerModalHeader h2 { min-width: 0; overflow: hidden; font-size: 19px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+.menuTranslationImportHeader { height: auto; min-height: 64px; padding: 12px 20px; }
+.menuTranslationImportHeader h2 { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
 .customerModalClose { display: flex; width: 44px; height: 44px; flex: 0 0 44px; align-items: center; justify-content: center; border: 0; border-radius: 50%; background: transparent; color: #25343b; font-size: 28px; line-height: 1; }
 .customerModalClose:hover { background: #f2f5f6; }
 .customerTradeCustomer { min-width: 0; overflow: hidden; margin-left: auto; color: #52636c; font-size: 15px; font-weight: 600; text-align: right; text-overflow: ellipsis; white-space: nowrap; }

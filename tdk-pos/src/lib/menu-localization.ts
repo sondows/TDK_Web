@@ -4,7 +4,7 @@ import { db } from "@/db";
 import { menus, menuCategories, modifierGroups, modifierOptions, menuLocalizationEntries, menuLocalizationSources, qrMenuDescriptions, qrMenuOriginItems, qrMenuOriginTranslations } from "@/db/schema";
 import { MENU_TRANSLATION_LOCALES, parseForeignKoreanPatch, selectMenuDescriptionSource, translationSourceHash, translationState, type MenuTranslationLocale } from "@/lib/menu-localization-model";
 import { decodeQrOriginDocument } from "@/lib/qr-menu-description-model";
-import { isMenuTranslationLengthAllowed } from "@/lib/menu-translation-text";
+import { isMenuTranslationLengthAllowed, parseMenuTranslationImport } from "@/lib/menu-translation-text";
 
 export class MenuLocalizationConflict extends Error {}
 
@@ -161,8 +161,9 @@ async function legacyField(tx: LocalizationTx, target: TranslationTarget, locale
   return null;
 }
 
-/** Requires an authorized actor and a current source hash supplied by the caller. */
-export async function saveLocalizedField(input: { target: TranslationTarget; locale: MenuTranslationLocale; text: string; expectedSourceHash: string; staffId: number; manuallyEdited: boolean; allowManualOverwrite?: boolean; expectedText?: string | null }) {
+type LocalizedFieldWrite = { target: TranslationTarget; locale: MenuTranslationLocale; text: string; expectedSourceHash: string; staffId: number; manuallyEdited: boolean; allowManualOverwrite?: boolean; expectedText?: string | null };
+
+function validateLocalizedField(input: LocalizedFieldWrite) {
   const { target, locale, text, expectedSourceHash, staffId, manuallyEdited } = input;
   const richOrigin = target?.kind === "MENU" && target.field === "origin";
   const displayText = typeof text === "string" && richOrigin ? decodeQrOriginDocument(text).text : text;
@@ -170,43 +171,89 @@ export async function saveLocalizedField(input: { target: TranslationTarget; loc
       !Number.isSafeInteger(target.id) || target.id <= 0 || !MENU_TRANSLATION_LOCALES.includes(locale) || !Number.isSafeInteger(staffId) || staffId <= 0 ||
       typeof text !== "string" || typeof displayText !== "string" || !displayText.trim() || !isMenuTranslationLengthAllowed(text, displayText) ||
       typeof manuallyEdited !== "boolean" || !/^[a-f0-9]{64}$/.test(expectedSourceHash)) throw new Error("INVALID_LOCALIZATION_INPUT");
+}
+
+async function writeLocalizedField(tx: LocalizationTx, input: LocalizedFieldWrite, source: Awaited<ReturnType<typeof lockTranslationSource>>, skipCurrent = false) {
+  const { target, locale, text, expectedSourceHash, staffId, manuallyEdited } = input;
+  const hash = translationSourceHash(source.text);
+  if (!hash || hash !== expectedSourceHash) throw new MenuLocalizationConflict("SOURCE_CHANGED");
+  const owner = ownerColumn[target.kind];
+  const where = and(eq(owner, target.id), eq(menuLocalizationEntries.fieldCode, target.field), eq(menuLocalizationEntries.localeCode, locale));
+  const [existing] = await tx.select().from(menuLocalizationEntries).where(where).limit(1).for("update");
+  // Retrying a confirmed import must not write already-current translations again.
+  if (skipCurrent && existing?.translatedText === text && existing.sourceHash === hash) return;
+  if (input.expectedText !== undefined) {
+    const current = existing?.translatedText ?? await legacyField(tx, target, locale);
+    if (current !== input.expectedText) throw new MenuLocalizationConflict("TRANSLATION_CHANGED");
+  }
+  if (existing?.manuallyEdited && !manuallyEdited && input.allowManualOverwrite !== true) throw new MenuLocalizationConflict("MANUAL_TRANSLATION_PROTECTED");
+  if (!existing && !manuallyEdited && input.allowManualOverwrite !== true && await legacyField(tx, target, locale)) throw new MenuLocalizationConflict("LEGACY_TRANSLATION_PROTECTED");
+  const owners = { menuId: target.kind === "MENU" ? target.id : null, categoryId: target.kind === "CATEGORY" ? target.id : null,
+    modifierGroupId: target.kind === "GROUP" ? target.id : null, modifierOptionId: target.kind === "OPTION" ? target.id : null,
+    originId: target.kind === "ORIGIN" ? target.id : null };
+  const updatedAt = new Date();
+  await tx.insert(menuLocalizationEntries).values({ ...owners, fieldCode: target.field, localeCode: locale, translatedText: text,
+      sourceHash: hash, sourceKind: source.kind, manuallyEdited: manuallyEdited ? 1 : 0, updatedByStaffId: staffId, updatedAt })
+    .onDuplicateKeyUpdate({ set: { translatedText: text, sourceHash: hash, sourceKind: source.kind,
+      manuallyEdited: manuallyEdited ? 1 : 0, updatedByStaffId: staffId, updatedAt } });
+}
+
+/** Requires an authorized actor and a current source hash supplied by the caller. */
+export async function saveLocalizedField(input: LocalizedFieldWrite) {
+  validateLocalizedField(input);
+  await db.transaction(async tx => {
+    const source = await lockTranslationSource(tx, input.target);
+    await writeLocalizedField(tx, input, source);
+  });
+}
+
+/** Import one menu field in the fixed locale order. Every write uses the same source lock and transaction. */
+export async function saveMenuLocalizedFields(target: Extract<TranslationTarget, { kind: "MENU" }>, translations: unknown, staffId: number) {
+  if (target.kind !== "MENU" || !Array.isArray(translations) || translations.length !== MENU_TRANSLATION_LOCALES.length) throw new Error("INVALID_LOCALIZATION_INPUT");
+  const edits = MENU_TRANSLATION_LOCALES.map((locale, index): LocalizedFieldWrite => {
+    const edit = translations[index];
+    if (!edit || edit.locale !== locale || typeof edit.sourceHash !== "string" || !(edit.expectedText === null || typeof edit.expectedText === "string")) throw new Error("INVALID_LOCALIZATION_INPUT");
+    const input = { target, locale, text: edit.text, expectedSourceHash: edit.sourceHash, expectedText: edit.expectedText, staffId, manuallyEdited: true };
+    validateLocalizedField(input);
+    return input;
+  });
+  const visible = edits.map(edit => target.field === "origin" ? decodeQrOriginDocument(edit.text).text : edit.text);
+  if (parseMenuTranslationImport(visible.join("\n\n"), target.field === "name", { rejectDefaultLabels: true }).status !== "ok") throw new Error("INVALID_LOCALIZATION_INPUT");
   await db.transaction(async tx => {
     const source = await lockTranslationSource(tx, target);
-    const hash = translationSourceHash(source.text);
-    if (!hash || hash !== expectedSourceHash) throw new MenuLocalizationConflict("SOURCE_CHANGED");
-    const owner = ownerColumn[target.kind];
-    const where = and(eq(owner, target.id), eq(menuLocalizationEntries.fieldCode, target.field), eq(menuLocalizationEntries.localeCode, locale));
-    const [existing] = await tx.select().from(menuLocalizationEntries).where(where).limit(1).for("update");
-    if (input.expectedText !== undefined) {
-      const current = existing?.translatedText ?? await legacyField(tx, target, locale);
-      if (current !== input.expectedText) throw new MenuLocalizationConflict("TRANSLATION_CHANGED");
-    }
-    if (existing?.manuallyEdited && !manuallyEdited && input.allowManualOverwrite !== true) throw new MenuLocalizationConflict("MANUAL_TRANSLATION_PROTECTED");
-    if (!existing && !manuallyEdited && input.allowManualOverwrite !== true && await legacyField(tx, target, locale)) throw new MenuLocalizationConflict("LEGACY_TRANSLATION_PROTECTED");
-    const owners = { menuId: target.kind === "MENU" ? target.id : null, categoryId: target.kind === "CATEGORY" ? target.id : null,
-      modifierGroupId: target.kind === "GROUP" ? target.id : null, modifierOptionId: target.kind === "OPTION" ? target.id : null,
-      originId: target.kind === "ORIGIN" ? target.id : null };
-    const updatedAt = new Date();
-    await tx.insert(menuLocalizationEntries).values({ ...owners, fieldCode: target.field, localeCode: locale, translatedText: text,
-      sourceHash: hash, sourceKind: source.kind, manuallyEdited: manuallyEdited ? 1 : 0, updatedByStaffId: staffId, updatedAt })
-      .onDuplicateKeyUpdate({ set: { translatedText: text, sourceHash: hash, sourceKind: source.kind,
-        manuallyEdited: manuallyEdited ? 1 : 0, updatedByStaffId: staffId, updatedAt } });
+    for (const edit of edits) await writeLocalizedField(tx, edit, source, true);
   });
+}
+
+function validateReadTarget(target: TranslationTarget, locale: MenuTranslationLocale) {
+  if (!target || !Object.hasOwn(targetFields, target.kind) || !(targetFields[target.kind] as readonly string[]).includes(target.field) ||
+      !Number.isSafeInteger(target.id) || target.id <= 0 || !MENU_TRANSLATION_LOCALES.includes(locale)) throw new Error("INVALID_LOCALIZATION_INPUT");
+}
+
+async function readLocalizedFieldInTransaction(tx: LocalizationTx, target: TranslationTarget, locale: MenuTranslationLocale, source: Awaited<ReturnType<typeof lockTranslationSource>>) {
+  const where = and(eq(ownerColumn[target.kind], target.id), eq(menuLocalizationEntries.fieldCode, target.field), eq(menuLocalizationEntries.localeCode, locale));
+  const [entry] = await tx.select().from(menuLocalizationEntries).where(where).limit(1);
+  const legacy = entry?.translatedText ? null : await legacyField(tx, target, locale);
+  const translatedText = entry?.translatedText ?? legacy;
+  const fromLegacy = Boolean(legacy);
+  const savedHash = fromLegacy ? null : entry?.sourceHash ?? null;
+  return { target, locale, sourceText: source.text, translatedText, translationExists: Boolean(translatedText?.trim()), sourceHash: translationSourceHash(source.text), sourceKind: source.kind,
+    state: translationState(source.text, translatedText, savedHash), manuallyEdited: Boolean(entry?.manuallyEdited), fromLegacy };
 }
 
 /** New records win; old records are returned as unverified without inventing a source hash. */
 export async function readLocalizedField(target: TranslationTarget, locale: MenuTranslationLocale) {
-  if (!target || !Object.hasOwn(targetFields, target.kind) || !(targetFields[target.kind] as readonly string[]).includes(target.field) ||
-      !Number.isSafeInteger(target.id) || target.id <= 0 || !MENU_TRANSLATION_LOCALES.includes(locale)) throw new Error("INVALID_LOCALIZATION_INPUT");
+  validateReadTarget(target, locale);
+  return db.transaction(async tx => readLocalizedFieldInTransaction(tx, target, locale, await lockTranslationSource(tx, target)));
+}
+
+/** A menu field read must see all four languages on the same side of an atomic import. */
+export async function readMenuLocalizedFields(target: Extract<TranslationTarget, { kind: "MENU" }>) {
+  validateReadTarget(target, MENU_TRANSLATION_LOCALES[0]);
   return db.transaction(async tx => {
     const source = await lockTranslationSource(tx, target);
-    const where = and(eq(ownerColumn[target.kind], target.id), eq(menuLocalizationEntries.fieldCode, target.field), eq(menuLocalizationEntries.localeCode, locale));
-    const [entry] = await tx.select().from(menuLocalizationEntries).where(where).limit(1);
-    const legacy = entry?.translatedText ? null : await legacyField(tx, target, locale);
-    const translatedText = entry?.translatedText ?? legacy;
-    const fromLegacy = Boolean(legacy);
-    const savedHash = fromLegacy ? null : entry?.sourceHash ?? null;
-    return { target, locale, sourceText: source.text, translatedText, translationExists: Boolean(translatedText?.trim()), sourceHash: translationSourceHash(source.text), sourceKind: source.kind,
-      state: translationState(source.text, translatedText, savedHash), manuallyEdited: Boolean(entry?.manuallyEdited), fromLegacy };
+    const rows = [];
+    for (const locale of MENU_TRANSLATION_LOCALES) rows.push(await readLocalizedFieldInTransaction(tx, target, locale, source));
+    return rows;
   });
 }
