@@ -27,7 +27,14 @@ async function probe(origin) {
     const response = await fetch(`${origin}/api/db-test`, { redirect: "error", signal: AbortSignal.timeout(2000) });
     if (!response.ok) return `HTTP ${response.status}`;
     const data = await response.json();
-    return data.result?.[0]?.database_name === "TDK_POS_TEST" ? null : "database is not TDK_POS_TEST";
+    if (data.result?.[0]?.database_name !== "TDK_POS_TEST") return "database is not TDK_POS_TEST";
+    const qrRoute = await fetch(`${origin}/api/qr/table-orders`, {
+      redirect: "error", signal: AbortSignal.timeout(2000),
+    });
+    if (!qrRoute.headers.get("content-type")?.toLowerCase().includes("application/json")) {
+      return `current checkout QR API route is unavailable (HTTP ${qrRoute.status})`;
+    }
+    return null;
   } catch (error) {
     return error.cause?.code ?? error.name;
   }

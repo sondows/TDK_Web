@@ -4,7 +4,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { languageTabs, TranslationFields } from "@/app/admin/(protected)/localization/TranslationPanel";
 import { loadLocalization, MenuTranslationImportError, postLocalization, postMenuTranslationImport, saveMenuTranslationImport, saveMenuTranslations, type LocalizationDetail, type LocalizationRow, type MenuTranslationEdit, type MenuTranslationSaveResult } from "@/lib/localization-client";
 import { MENU_TRANSLATION_IMPORT_TEMPLATE, MENU_TRANSLATION_IMPORT_TEMPLATE_ERROR, MENU_TRANSLATION_TEXT_LIMIT, isMenuTranslationLengthAllowed, parseMenuTranslationImport } from "@/lib/menu-translation-text";
-import { decodeQrOriginDocument } from "@/lib/qr-menu-description-model";
+import { decodeQrOriginDocument, parseQrOriginImport } from "@/lib/qr-menu-description-model";
 import styles from "../admin.module.css";
 
 const importLabels = {
@@ -115,12 +115,18 @@ export default function MenuTranslationEditor(props: Props) {
       setError("번역 조회 또는 저장이 끝난 후 다시 적용해 주세요.");
       return;
     }
-    const draftUpdates = result.values.map((text, index) => text !== displayText(drafts[index] ?? ""));
+    const values = result.values.map(text => kind === "MENU" && field === "origin" ? parseQrOriginImport(text) : text);
+    const richOriginUpdates = values.map(text => field === "origin" && decodeQrOriginDocument(text).text !== text);
+    const draftUpdates = values.map((text, index) => richOriginUpdates[index]
+      ? text !== (drafts[index] ?? "")
+      : displayText(text) !== displayText(drafts[index] ?? ""));
     const hasExisting = drafts.some(text => displayText(text).trim()) ||
       detail.translations.some(row => displayText(row.translatedText ?? "").trim());
-    const texts = result.values.map((text, index) => {
+    const texts = values.map((text, index) => {
       const stored = detail.translations[index]?.translatedText ?? "";
-      return !draftUpdates[index] ? drafts[index] : displayText(stored) === text ? stored : text;
+      if (!draftUpdates[index]) return drafts[index];
+      if (richOriginUpdates[index]) return stored === text ? stored : text;
+      return displayText(stored) === text ? stored : text;
     });
     const storedUpdates = kind === "MENU" && texts.some((text, index) => text !== (detail.translations[index]?.translatedText ?? ""));
     if (!confirming && (draftUpdates.some(Boolean) || storedUpdates) && hasExisting) {
@@ -158,7 +164,7 @@ export default function MenuTranslationEditor(props: Props) {
     }
 
     if (draftUpdates.some(Boolean)) {
-      setDrafts(current => current.map((text, index) => draftUpdates[index] ? result.values[index] : text));
+      setDrafts(current => current.map((text, index) => draftUpdates[index] ? values[index] : text));
       setSaveResults([]);
       if (field === "origin") setOriginEditorVersion(current => current + 1);
     }

@@ -6583,6 +6583,31 @@ Git blame 추가 확인: 실제 minHeight 제거/offsetHeight 재측정 코드�
 
 실제 TEST 기존 회귀: `node tests/qr-center-scroll-browser.integration.mjs`(동일 base) 종료 0, 최대 하향 0px에서 타이틀 상단=이미지 하단 292.5px, 그림자/둥근 테두리/흰 배경 및 이동 유지, 하향 pull 경계, 주문 카테고리 sticky top 0 및 1000→1180px 메뉴 scroll, 장바구니/분류 선택/언어·일반 poll, 주문내역 sticky top 0, 430px 재배치 및 홈↔주문 반복/뒤로/웹툰/탭 복귀 중심 PASS. `--auth-expiry` 실제 history 최초·만료 전환/반복 poll/3폭 새로고침·실제 탭·무인증·정상 재스캔 종료 0. 기존 TEST dev redirect의 0.0.0.0은 브라우저가 연결 못 하므로 실제 scan 응답 쿠키 및 동일 localhost 경로만 사용하도록 테스트 수정(제품 QR 인증 정책 변경 없음). `node tests/qr-notice-final2-http.integration.mjs --bottom-nav-browser --initial-position` 종료 0: 실제 ADM 정상 trust/PIN·임시 장문+이미지 안내문 연결 ON/OFF/재ON 및 기존 아코디언/카탈로그 표시, 390px 중심 146.25/146.5/146.5. 360/390/430px 5언어 하단 menu geometry·24px safe-area·빈/비지 않은 장바구니/삭제·비우기·드래그, 옵션·수량·방문인원·행사 할인/총액·인증 유지, 실제 웹툰 본문에서 홈/브라우저 뒤로/주문 버튼으로 장바구니 복귀 중심 동일, 실제 TEST TV 인증·명시 주문 전송 1건 후 주문내역 중심 및 수량/옵션/인원/금액 PASS. 기존 안내문/웹툰 해시 일치 및 임시 주문/TV 인증/콘텐츠/테이블/직원·세션 정리. 혼합 순서 DB 변경 테스트는 기존 콘텐츠 존재로 SKIP(등록 순서 실제 응답 확인). 정확한 독립 테스트 방문 토큰이 확인된 경우 정리. 이전 실행의 일반 익명 방문 통계는 기존 보존 정책에 따라 임의 삭제하지 않았다.
 
-격리 브라우저: `tests/qr-order-scroll-component-browser.mjs --business-states` 종료 0. 360/390/430px × 영업 중/시작 전/브레이크타임/영업 종료/휴무 15개 조건, 짧은/긴/이미지 안내문 및 OFF, AI ON/OFF 모의, 긴 제목 실제 높이 변화로 중심 갱신 및 사용자 직접 스크롤 후 영업 문구/높이 갱신 scroll 유지. 기존 기본 컴포넌트 검사 종료 0(모바일/가로 모드/BFCache/최대 경계/AI/행사 5언어), `--notice-accordion` 3폭 텍스트/이미지/웹툰·5언어·독립 접기/펼치기·ON/OFF/활성화/자동갱신 PASS. 관련 단위 61/61, TypeScript noEmit, ESLint 및 diff --check PASS.
+격리 브라우저: `tests/qr-order-scroll-component-browser.mjs --business-states` 종료 0. 360/390/430px × 영업 중/시작 전/브레이크타임/영업 종료/휴무 15개 조건, 짧은/긴/이미지 안내문 및 OFF, AI ON/OFF 모의, 긴 제목 실제 높이 변화로 중심 갱신 및 사용자 직접 스크롤 후 영업 문구/높이 갱신 scroll 유지. 기존 기본 컴포넌트 검사 종료 0(모바일/가로 모드/BFCache/최대 경계/AI/행사 5언어), 이전 요청 당시 3폭 텍스트/이미지/웹툰·5언어·독립 접기/펼치기·ON/OFF/활성화/자동갱신 PASS(당시 `--notice-accordion`; 현 요청에서 전체 화면 검사로 대체). 관련 단위 61/61, TypeScript noEmit, ESLint 및 diff --check PASS.
 
 변경 파일 `src/app/qr/QrMenuClient.tsx`, `src/app/qrorder/QrOrderHistory.tsx`, `src/app/qrorder/QrWebtoonSection.tsx`, `tests/promotion-admin-browser.mjs`, `tests/qr-center-scroll-browser.integration.mjs`, `tests/qr-order-scroll-component-browser.mjs`, `tests/qr-bottom-navigation-browser.mjs`, `tests/qr-notice-final2-http.integration.mjs`, `PLANS.md`. 실제 수정 전후 캡처 `.codex-backups/qr-first-scan-{before,after}-{cold-390,tab-430}.png` 4장. 실물 스마트폰 및 OS 앱 전환/주소창 자체 제어 미수행(Chrome 실제 탭, blur/focus 및 viewport emulation으로 검증), AI 활성/비활성과 나머지 시간 상태는 실시간 운영 환경 변경 없이 격리 컴포넌트/시계 모의 검증. 운영 배포에는 코드 반영 및 삼성 인터넷/iOS Safari 실제 최초 스캔 확인 필요, DB 마이그레이션 없음. 운영 DB/서버 배포/재시작/커밋·푸시 없음. 복구 체크포인트 `.codex-backups/qr-first-scan-checkpoint.patch`.
+### QR-TOP-NOTICE-FULLSCREEN — 주문하기/주문내역 상단 안내문 전체 화면 통합
+
+1. PASS — `QrHomeContent`의 주문하기 및 주문내역 데이터 경로, `QrNoticeBlocks`, 웹툰 장면 렌더러, 주문내역 아코디언/재활성화 상태와 ADM 링크 API 확인. 관련 기록과 `e3277b5d`, `8b591981`, `37fc5c82`, `782150f3` 이력 확인.
+2. PASS — 공통 `QrHomeContent` 상단 경로를 두 화면에 사용해 제목만 보이도록 변경. 전체 화면 상세를 body portal로 띄우고 기존 블록 및 웹툰 렌더러 재사용. 주문내역의 별도 펼침 상태 및 재활성화 접기 상태 제거.
+3. PASS — TEST DB 실제 인증 QR 브라우저에서 주문하기/주문내역 경로 및 360/390/430px 검증. 제목만 표시, 텍스트·이미지·웹툰 장면, X/하단 버튼/뒤로가기 닫기, 배경 inert 및 스크롤 잠금·복구, 주문하기 초기 위치 복귀 확인. 합성 실제 컴포넌트 브라우저에서도 두 경로 3폭 확인.
+4. PASS — TypeScript, ESLint, Node 구문 및 diff 검사 통과. 실제 TEST 390px 전/후 캡처 보관. 기존 데이터 해시 보존 및 테스트 fixture 정리 확인. DB/API 스키마 변경, 운영 DB 및 운영 서버 반영 없음.
+
+구현 세부: 상단 행은 ADM 제목(레거시 텍스트는 첫 비어 있지 않은 줄), 기존 콘텐츠 아이콘과 우측 `>`만 표시한다. 본문은 독립적인 `100dvh` 흰색 오버레이, 고정 제목/X 헤더, 별도 세로 스크롤 본문과 본문 끝 닫기 버튼으로 표시한다. `QrNoticeBlocks`로 글자 크기·정렬·강조·이미지 정책을 유지하고 기존 `InlineWebtoon`/`WebtoonScenes`를 재사용한다. 열기 이벤트에서 문서 스크롤 좌표를 저장하고 body 고정 및 배경 형제 요소 inert를 즉시 적용한다. 닫을 때 기존 history marker를 한 번 뒤로 이동하고 body 스타일·inert·정확한 스크롤 좌표와 제목 포커스를 복구한다. 데이터 polling은 모달 상태를 바꾸지 않는다. 이전 주문내역 아코디언 초기화는 더 이상 존재하지 않는다.
+
+실제 TEST 실행: 전체 인증 브라우저 통합 실행은 CLI 이름 변경 전 `node tests/qr-notice-final2-http.integration.mjs --history-accordion-browser`로 종료 코드 0. 해당 모드는 후속 `--fullscreen-notice-browser` 이름으로 바꾸었다. 실제 인증 QR scan 및 링크된 안내문을 사용했다. 주문내역과 주문하기 양쪽에서 전체 화면 DOM/텍스트/이미지 표시와 배경 스크롤 보존을 확인하고 X 및 브라우저 뒤로가기를 검증했다. 주문하기는 360/390/430px 각각에서 오버레이 viewport 크기와 닫은 후 초기 이미지/타이틀 위치 일치 확인. TEST용 사용자·세션·콘텐츠·연결·안내문 임시 데이터를 제거하고 기존 안내문 및 콘텐츠 해시 보존 확인. 혼합 순서 API fixture는 해당 기존 콘텐츠 영역에 데이터가 있어 변경 검증 SKIP.
+
+합성 컴포넌트 실행: `node tests/qr-order-scroll-component-browser.mjs --notice-fullscreen` 종료 코드 0. 주문하기/주문내역 각각 360/390/430px, 제목만, 텍스트+이미지 안내문, 웹툰 장면, 배경 inert, 본문 스크롤 별도, browser back/X/끝 닫기, 스크롤 좌표 복귀 확인.
+
+캡처: 실제 인증 주문하기 화면 390px `.codex-backups/qr-top-notice-before-390.png` 및 `.codex-backups/qr-top-notice-after-390.png`. 전 화면은 상단 이미지·주문 타이틀·메뉴가 그대로 보이며 안내문 제목만 남는다. 후 화면은 불투명한 전체 화면 상세, 제목/X, 스크롤 콘텐츠와 본문 끝 닫기 버튼을 표시한다.
+
+미검증: 실물 스마트폰, iOS Safari/삼성 인터넷, 기기 안전 영역 및 주소창 전이 자체는 직접 확인하지 않았다. 실제 API/인증 브라우저와 모바일 Chrome emulation으로 대신 검증했다. 모든 5개 언어의 링크/콘텐츠 데이터 경로 및 title fallback API 동작은 기존 통합 검증에 포함되었고, 합성 실제 컴포넌트에서도 5개 언어 제목/본문이 각 모달에 표시됨을 확인했다. 최초 전체 실제 인증 브라우저 실행은 종료 코드 0이었다. 그 후 재실행 시 TEST DB `192.168.0.83:3306`이 `ECONNREFUSED`를 반환하고 서비스 `/api/db-test`가 HTTP 500을 반환해 DB 기반 반복 검증은 차단되었다. 이때 새 fixture는 생성되지 않았다. 사용자 요청 범위상 운영 반영 없음.
+
+### ADM-ORIGIN-IMPORT-BOLD — 원산지 외국어 일괄 불러오기 굵은 글씨 변환
+
+1. PASS — 원산지 `OriginDescriptionEditor`의 `parseQrOriginMarkdown` 및 `encodeQrOriginDocument`, 메뉴 번역 즉시 저장 경로와 기존 DB 구조를 확인했다. 햄사리(menu_id 9)는 TEST DB에서 QR 노출 중이며 `menu_localization_entries`에는 원산지 번역 행이 없었다. DB 컬럼은 `menu_id` 기반이고 revision 숫자 컬럼이 없어 원문 hash/기존값 보호를 사용한다.
+2. PASS — `parseQrOriginImport`를 기존 원산지 모델에 추가하고 원산지 일괄 불러오기 분기에서만 호출한다. 짝이 맞는 별표 범위를 기존 V1 rich JSON으로 인코딩하며 일반 텍스트, 기존 인코딩, 줄바꿈 및 미완성 별표는 보존한다. 즉시 저장·원자 저장 API 및 한국어 원산지 편집은 변경하지 않았다.
+3. PASS — 원산지 모델, 4언어 분리 및 저장 재시도 테스트 24건 통과. ESLint 및 `tsc --noEmit` 통과. 실제 인증 TEST ADM/QR 기존 브라우저 통합 테스트 통과: 임시 데이터의 네 항목·네 외국어, 원산지 일반 텍스트, 저장/재조회, QR 표시, 인증과 오류 흐름을 확인했으며 종료 시 보호 테이블 해시가 일치했다.
+4. PARTIAL — 실제 햄사리 화면에 4개국어 Markdown 예시를 저장하고 DB payload 및 고객 화면의 bold 표시를 직접 확인하는 단계는 실행하지 않았다. 현재 브라우저 테스트에서 캡처한 것은 기존 메뉴 번역 UI이며 이번 굵은 글씨 변경의 전후 캡처는 없다. DB/API 스키마 변경 및 운영 반영은 없다.
+
+추가 검증 주의: 실제 인증 브라우저 회귀 테스트는 임시 메뉴 및 번역값을 만든 뒤 원본 데이터 해시 일치까지 확인했다. 햄사리에는 기존 외국어 원산지 레코드가 없어 삭제 복원이 필요한 상태는 아니었으나, 실제 메뉴 값에 대한 별도 변경 검증은 안전한 백업·복원 과정으로 진행하지 않아 미검증으로 남긴다.

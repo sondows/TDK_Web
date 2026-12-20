@@ -304,13 +304,6 @@ export default function QrOrderHistory({ titleData, showAiAssistant = false }: {
   const { locale } = useQrCustomerLanguage();
   const [displayCatalog, setDisplayCatalog] = useState<{ translations: QrMenuTranslations; menus: Array<{ menuId: number; name: string }>; modifierGroups: Array<{ modifierOptionId: number; optionName: string; linkedMenuId?: number | null }> } | null>(null);
   const [homeContent, setHomeContent] = useState<{ locale: string; top: QrHomeContentItem[]; bottom: QrHomeContentItem[] }>({ locale: "", top: [], bottom: [] });
-  const [expandedNoticeIds, setExpandedNoticeIds] = useState<Set<string>>(() => new Set());
-  const toggleNotice = (id: string) => setExpandedNoticeIds(previous => {
-    const next = new Set(previous);
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
-    return next;
-  });
   useEffect(() => {
     let controller: AbortController | null = null;
     const refresh = () => {
@@ -347,11 +340,6 @@ export default function QrOrderHistory({ titleData, showAiAssistant = false }: {
       controller = current;
       void Promise.all([fetchArea("top", current.signal), fetchArea("bottom", current.signal)]).then(([top, bottom]) => {
         if (current.signal.aborted) return;
-        if (top) setExpandedNoticeIds(previous => {
-          const visibleIds = new Set(top.map(item => item.id));
-          const next = new Set([...previous].filter(id => visibleIds.has(id)));
-          return next.size === previous.size ? previous : next;
-        });
         setHomeContent(previous => ({
           locale,
           top: top ?? (previous.locale === locale ? previous.top : []),
@@ -526,14 +514,7 @@ export default function QrOrderHistory({ titleData, showAiAssistant = false }: {
     let disposed = false;
     let wasHidden = document.visibilityState === "hidden";
     let wasBlurred = false;
-    const collapseNotices = () => {
-      queueMicrotask(() => {
-        if (!disposed) setExpandedNoticeIds(previous => previous.size ? new Set<string>() : previous);
-      });
-    };
     const activate = () => {
-      // Notice activation is independent from the pending title-alignment frame.
-      collapseNotices();
       if (activationQueued || activationFrame) return;
       if (panelGeometryFrameRef.current !== null) {
         window.cancelAnimationFrame(panelGeometryFrameRef.current);
@@ -922,7 +903,7 @@ export default function QrOrderHistory({ titleData, showAiAssistant = false }: {
               onPointerDown={startPanelDrag} onPointerMove={movePanelDrag} onPointerUp={event => finishPanelDrag(event.nativeEvent)}
               style={{ touchAction: "pan-y pinch-zoom" }}>
             <QrStoreTitle fixedHero historyTableNo={payload?.tableNo} locale={locale} orderHistoryHeader showOrderHistoryAiAssistant={showAiAssistant}
-              historyTopContent={<QrHomeContent accordion={{ expandedIds: expandedNoticeIds, onToggle: toggleNotice }} items={homeContent.locale === locale ? homeContent.top : []} position="top" />}
+              historyTopContent={<QrHomeContent items={homeContent.locale === locale ? homeContent.top : []} position="top" />}
               onShareTableQr={payload?.canViewOrders && accessState === null ? openShare : undefined} screenSettings={titleData.screenSettings} settings={titleData} />
             <div className="mx-auto mt-4 max-w-lg px-4 pb-4">
       {accessState === "AUTH_EXPIRED" && <p className="mt-3 rounded-xl bg-red-50 p-3 text-sm text-red-700" role="alert">{qrText(locale, "authExpired")}</p>}

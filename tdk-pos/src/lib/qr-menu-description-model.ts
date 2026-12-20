@@ -59,6 +59,14 @@ export function encodeQrOriginDocument(document: QrOriginDocument): string {
   return `${QR_ORIGIN_DOCUMENT_PREFIX}${JSON.stringify({ version: 1, text: document.text, boldRanges })}`;
 }
 
+/** Convert Markdown bold in a pasted origin translation to the existing rich storage format. */
+export function parseQrOriginImport(value: string): string {
+  const decoded = decodeQrOriginDocument(value);
+  if (decoded.text !== value) return value;
+  const parsed = parseQrOriginMarkdown(value);
+  return parsed.boldRanges.length ? encodeQrOriginDocument(parsed) : value;
+}
+
 export function qrOriginTextRuns(value: string): Array<{ text: string; bold: boolean }> {
   const document = decodeQrOriginDocument(value);
   const runs: Array<{ text: string; bold: boolean }> = [];

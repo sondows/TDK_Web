@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  decodeQrOriginDocument, encodeQrOriginDocument, parseQrOriginMarkdown, parseQrMenuDescriptionInput, qrMenuDescriptionStatus, qrOriginHasDisplayText, qrOriginTextRuns,
+  decodeQrOriginDocument, encodeQrOriginDocument, parseQrOriginImport, parseQrOriginMarkdown, parseQrMenuDescriptionInput, qrMenuDescriptionStatus, qrOriginHasDisplayText, qrOriginTextRuns,
 } from "./qr-menu-description-model.ts";
 
 test("description input preserves multiline origin text exactly", () => {
@@ -44,6 +44,21 @@ test("rich origin descriptions roundtrip bold ranges without changing text or bl
 
 test("pasted Markdown bold is converted while line breaks and unmatched markers remain", () => {
   assert.deepEqual(parseQrOriginMarkdown("**돼지**: 국내산\n김치 **국내산**\n미완성 **"),{text:"돼지: 국내산\n김치 국내산\n미완성 **",boldRanges:[[0,2],[11,14]]});
+});
+
+test("origin bulk import converts Markdown with the existing rich format and keeps plain or encoded values stable", () => {
+  const input = "**Frankfurter Sausage** : Pork (South Korea)\n**Vienna Sausage** : Pork (South Korea)\n\nPlain: text";
+  const imported = parseQrOriginImport(input);
+  assert.deepEqual(decodeQrOriginDocument(imported), {
+    text: "Frankfurter Sausage : Pork (South Korea)\nVienna Sausage : Pork (South Korea)\n\nPlain: text",
+    boldRanges: [[0, 19], [41, 55]],
+  });
+  assert.equal(parseQrOriginImport("ordinary origin text\nsecond line"), "ordinary origin text\nsecond line");
+  assert.equal(parseQrOriginImport(imported), imported);
+  assert.deepEqual(decodeQrOriginDocument(parseQrOriginImport("**A** and **B**\n**C**")), {
+    text: "A and B\nC", boldRanges: [[0, 1], [6, 7], [8, 9]],
+  });
+  assert.equal(decodeQrOriginDocument(parseQrOriginImport("unmatched **marker")).text, "unmatched **marker");
 });
 
 test("legacy plain origin values remain plain and hostile markup stays text", () => {

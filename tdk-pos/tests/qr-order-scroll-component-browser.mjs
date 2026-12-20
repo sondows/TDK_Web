@@ -104,93 +104,41 @@ try { await withPromotionChrome({base,cookie:'fixture=1',viewport:{width:390,hei
     console.log('PASS baseline screenshot: body visible immediately');
     return;
   }
-  if(process.argv.includes('--notice-accordion')) {
+  if(process.argv.includes('--notice-fullscreen')) {
     const heading=id=>`document.querySelector('[data-qr-top-notice="${id}"] > button')`;
-    const body=id=>`document.querySelector('[data-qr-top-notice="${id}"] [data-qr-notice-body]')`;
-    const expanded=id=>`${heading(id)}?.getAttribute('aria-expanded')==='true'`;
-    const collapsed=`document.querySelectorAll('[data-qr-top-notice]').length===5 && [...document.querySelectorAll('[data-qr-top-notice] > button')].every(b=>b.getAttribute('aria-expanded')==='false')`;
-    const initialGeometry=`(()=>{const h=document.querySelector('[data-qr-fixed-hero]')?.getBoundingClientRect(),t=document.querySelector('[data-qr-menu-background-anchor="title"]')?.getBoundingClientRect(),b=document.querySelector('[data-qr-history-backdrop]')?.getBoundingClientRect();return h&&t&&b&&Math.abs((h.top+h.bottom-t.top-t.bottom)/2)<=1&&Math.abs((t.top+t.bottom)/2-b.top)<=1})()`;
-    const noOverflow=`document.documentElement.scrollWidth<=innerWidth && [...document.querySelectorAll('[data-qr-top-notice]')].every(e=>e.getBoundingClientRect().right<=innerWidth+1 && e.getBoundingClientRect().left>=-1)`;
-    for(const width of [360,390,430]) {
-      await setViewport({width,height:844,deviceScaleFactor:1,mobile:true}); await navigate('/?history&notices');
-      await wait(collapsed,`all collapsed ${width}`); await wait(initialGeometry,`history title alignment ${width}`);
-      assert.ok(await evaluate(noOverflow));
-      assert.ok(await evaluate(`[...document.querySelectorAll('[data-qr-notice-body]')].every(e=>e.hidden && !e.hasChildNodes() && e.getBoundingClientRect().height===0)`));
+    const dialog=`document.querySelector('[data-qr-fullscreen-notice]')`;
+    for(const width of [360,390,430]) for(const route of ['/?history&notices','/?notices']) {
+      await setViewport({width,height:844,deviceScaleFactor:1,mobile:true}); await navigate(route);
+      await wait(`document.querySelectorAll('[data-qr-top-notice] > button').length===5`,`title-only ${route} ${width}`);
+      assert.equal(await evaluate("document.querySelectorAll('[data-qr-notice-body]').length"),0);
       assert.equal(await evaluate('window.comicFetches'),0);
-      assert.ok(await evaluate(`${heading('notice-1')}.getBoundingClientRect().height>=44`));
-      assert.equal(await evaluate(`${heading('notice-1')}.lastElementChild.querySelector('path').getAttribute('d')`),'m6 9 6 6 6-6');
-      await wait("document.body.innerText.includes('Bottom notice body') && document.body.innerText.includes('Menu 0')",'bottom and history order remain');
-      await wait("[...document.querySelectorAll('[data-qr-history-bottom-content] img')].every(e=>e.naturalWidth>0) && document.querySelectorAll('[data-qr-history-bottom-content] img').length===2",'bottom images load');
-      await evaluate("document.querySelector('[data-qr-history-bottom-content] img').scrollIntoView({block:'center',behavior:'instant'})");
-      assert.ok(await evaluate(`Math.abs(document.querySelector('[data-qr-menu-background-anchor="title"]').getBoundingClientRect().top)<=1`),'history title remains sticky through bottom notices');
-      await evaluate("window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}))");
-      await wait(initialGeometry,`history center restored ${width}`);
-      if(width===390) await screenshot('.codex-backups/qr-history-notice-collapsed.png');
+      await evaluate('window.scrollTo(0,120)');
       const before=await evaluate('scrollY');
-      const point=await evaluate(`(()=>{const r=${heading('notice-1')}.getBoundingClientRect();return {x:r.x+12,y:r.y+r.height/2}})()`);
-      await send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[point]});
-      await send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
-      await wait(`${expanded('notice-1')} && ${body('notice-1')}.querySelector('img')?.naturalWidth>0`,'mixed notice expanded');
-      assert.equal(await evaluate(`${heading('notice-1')}.lastElementChild.querySelector('path').getAttribute('d')`),'m6 15 6-6 6 6');
-      assert.ok(await evaluate(`Math.abs(scrollY-${before})<=1`),'expansion should not reset scroll');
-      assert.ok(await evaluate(noOverflow));
-      const style=await evaluate(`(()=>{const s=getComputedStyle(${body('notice-1')}.querySelector('p'));return {size:s.fontSize,weight:s.fontWeight,align:s.textAlign}})()`);
-      assert.deepEqual(style,{size:'18px',weight:'700',align:'center'});
-      if(width===390) await screenshot('.codex-backups/qr-history-notice-expanded.png');
-      await evaluate(`${heading('notice-2')}.click();${heading('notice-3')}.click();${heading('legacy-1')}.click()`);
-      await wait(`${expanded('notice-2')} && ${expanded('notice-3')} && ${expanded('legacy-1')}`,'independent expansion');
-      assert.ok(await evaluate(expanded('notice-1')));
-      await wait(`${body('notice-3')}.querySelector('img')?.naturalWidth>0 && ${body('legacy-1')}.innerText.includes('Legacy body')`,'image-only and legacy');
       await evaluate(`${heading('notice-1')}.click()`);
-      await wait(`${body('notice-1')}.hidden && !${body('notice-1')}.hasChildNodes()`,'collapse and remove content');
-      assert.ok(await evaluate(expanded('notice-2')));
-      assert.ok(await evaluate(noOverflow));
-      await evaluate("window.longNoticeTitle=true;window.dispatchEvent(new Event('focus'))");
-      await wait(`${heading('notice-3')}.innerText.startsWith('LongNoticeTitle') && ${heading('notice-3')}.getBoundingClientRect().height>44`,'long title wraps');
-      assert.ok(await evaluate(noOverflow));
+      await wait(`${dialog}?.innerText.includes('안내문 본문') && ${dialog}.querySelector('img')?.naturalWidth>0`,`full-screen mixed content ${route} ${width}`);
+      assert.ok(await evaluate(`${dialog}.getBoundingClientRect().width>=innerWidth-1 && ${dialog}.getBoundingClientRect().height>=innerHeight-1 && document.querySelector('#root').inert`));
+      assert.ok(await evaluate(`Math.abs(document.body.getBoundingClientRect().top+${before})<=1`));
+      if(route.includes('history')) { await evaluate('window.history.back()'); await wait(`!${dialog}`,'back closes only notice'); }
+      else { await evaluate(`${dialog}.querySelector('button:last-of-type').click()`); await wait(`!${dialog}`,'last close button'); }
+      assert.ok(await evaluate(`Math.abs(scrollY-${before})<=1`));
+      assert.equal(await evaluate("document.querySelector('#root').inert"),false);
+      await evaluate(`${heading('notice-2')}.click()`); await wait(`${dialog}?.innerText.includes('주문 안내 본문')`,'text content in dialog');
+      await evaluate(`${dialog}.querySelector('header button').click()`); await wait(`!${dialog}`,'X closes notice');
     }
-    console.log('PASS collapsed, independent toggle, mixed/text/image/legacy, touch size, title geometry, no overflow at 360/390/430');
-    await evaluate(`${heading('comic-1')}.click()`);
-    await wait(`${body('comic-1')}.querySelectorAll('img').length===2 && ${body('comic-1')}.textContent.includes('Comic scene')`,'inline comic scenes');
-    assert.ok(await evaluate(noOverflow));
-    const counts=await evaluate('({orders:window.orderPolls,notices:window.noticePolls})');
-    await evaluate('window.scrollTo(0,250);window.dispatchEvent(new Event("focus"))');
-    await wait(`window.orderPolls>${counts.orders}&&window.noticePolls>${counts.notices}`,'normal poll and focus refresh');
-    assert.ok(await evaluate(`${expanded('notice-2')} && ${expanded('comic-1')}`));
-    const languages=[['en','English','Order notice','Order notice body'],['ja','日本語','注文案内','注文本文'],['zh-CN','简体中文','订单说明','订单正文'],['zh-TW','繁體中文','訂單說明','訂單正文'],['ko','한국어','주문 안내','주문 안내 본문']];
-    for(const [locale,label,title,content] of languages) {
+    await navigate('/?history&notices');
+    await wait(`!!${heading('comic-1')}`,'webtoon title'); await evaluate(`${heading('comic-1')}.click()`);
+    await wait(`${dialog}?.querySelectorAll('img').length===2 && ${dialog}?.textContent.includes('Comic scene')`,'webtoon scenes in dialog');
+    await evaluate(`${dialog}.querySelector('button:last-of-type').click()`); await wait(`!${dialog}`,'webtoon close');
+    for(const [locale,label,title,body] of [['ko','한국어','영업 안내','안내문 본문'],['en','English','Business notice','Notice body'],['ja','日本語','営業案内','案内本文'],['zh-CN','简体中文','营业通知','通知正文'],['zh-TW','繁體中文','營業通知','通知正文']]) {
       await evaluate(`document.querySelector('[aria-label="fixture language"]').click()`);
-      await wait(`!!document.querySelector('[aria-labelledby="qr-language-title"]')`,'language dialog');
+      await wait(`!!document.querySelector('[aria-labelledby="qr-language-title"]')`,'language selector');
       await evaluate(`([...document.querySelectorAll('[aria-labelledby="qr-language-title"] button')].find(b=>b.firstElementChild?.textContent===${JSON.stringify(label)})).click()`);
-      await wait(`document.documentElement.lang===${JSON.stringify(locale)} && ${heading('notice-2')}?.innerText===${JSON.stringify(title)} && ${body('notice-2')}?.innerText===${JSON.stringify(content)}`,`localized title and body ${locale}`);
-      assert.ok(await evaluate(expanded('notice-2')));
+      await wait(`document.documentElement.lang===${JSON.stringify(locale)} && ${heading('notice-1')}?.innerText.includes(${JSON.stringify(title)})`,`localized notice title ${locale}`);
+      await evaluate(`${heading('notice-1')}.click()`);
+      await wait(`${dialog}?.innerText.includes(${JSON.stringify(body)})`,`localized modal content ${locale}`);
+      await evaluate(`${dialog}.querySelector('button:last-of-type').click()`); await wait(`!${dialog}`,'localized modal close');
     }
-    await wait(`${body('comic-1')}.querySelectorAll('img').length===2`,'comic after locale switch');
-    await evaluate(`${body('comic-1')}.querySelector('button').click()`);
-    await wait("[...document.querySelectorAll('main h1')].some(e=>e.textContent==='매장 웹툰')",'full comic reader');
-    await evaluate(`document.querySelector('main button[aria-label="메뉴 펼치기"]').click()`);
-    await wait(`!!document.querySelector('main nav button[aria-label="홈"]')`,'reader home available');
-    await evaluate(`document.querySelector('main nav button[aria-label="홈"]').click()`);
-    await wait(collapsed,'webtoon home reset');
-    await evaluate(`${heading('notice-2')}.click();Object.defineProperty(document,'visibilityState',{configurable:true,value:'hidden'});document.dispatchEvent(new Event('visibilitychange'));`);
-    assert.ok(await evaluate(expanded('notice-2')));
-    await evaluate(`Object.defineProperty(document,'visibilityState',{configurable:true,value:'visible'});document.dispatchEvent(new Event('visibilitychange'));`);
-    await wait(collapsed,'tab or app return reset');
-    await evaluate(`${heading('notice-2')}.click();window.dispatchEvent(new Event('blur'));window.dispatchEvent(new Event('focus'))`);
-    await wait(collapsed,'app return while the document stays visible');
-    await evaluate(`${heading('notice-2')}.click();window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}))`);
-    await wait(collapsed,'back-forward cache reset');
-    await evaluate(`${heading('notice-2')}.click();window.noticeOff='notice-2';window.dispatchEvent(new Event('focus'))`);
-    await wait(`!${heading('notice-2')}`,'OFF notice removed');
-    await evaluate(`window.noticeOff=undefined;window.dispatchEvent(new Event('focus'))`);
-    await wait(collapsed,'ON notice reappears collapsed');
-    await evaluate(`${heading('notice-2')}.click()`);
-    await send('Page.reload');await wait(collapsed,'reload reset');
-    await navigate('/?notices');
-    await wait("document.body.innerText.includes('안내문 본문') && document.body.innerText.includes('주문 안내 본문')",'order top expanded as before');
-    assert.equal(await evaluate("document.querySelectorAll('[data-qr-top-notice]').length"),0);
-    await navigate('/?history&notices'); await wait(collapsed,'return from order reset');
-    console.log('PASS inline/full comic, polling, five locales, OFF/ON, visibility/BFCache/reload and order return');
+    console.log('PASS fullscreen top notices in order/history, 360/390/430, title-only, text/image/webtoon, back/X/footer close, background and scroll restoration');
     return;
   }
   const geometry=`(()=>{const h=document.querySelector('[data-qr-fixed-hero]').getBoundingClientRect(),t=document.querySelector('[data-qr-menu-background-anchor="title"]').getBoundingClientRect(),b=document.querySelector('[data-qr-menu-backdrop]').getBoundingClientRect();return {heroTop:h.top,heroBottom:h.bottom,heroCenter:(h.top+h.bottom)/2,titleTop:t.top,titleBottom:t.bottom,titleCenter:(t.top+t.bottom)/2,backgroundTop:b.top,scrollY:window.scrollY,opacity:getComputedStyle(document.querySelector('[data-qr-menu-backdrop]')).backgroundColor}})()`;

@@ -11,6 +11,16 @@ const alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 const identifier = () => Array.from({ length: 16 }, () => alphabet[randomInt(alphabet.length)]).join("");
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+async function readJson(response, label) {
+  const body = await response.text();
+  try {
+    return JSON.parse(body);
+  } catch (error) {
+    const excerpt = body.replace(/\s+/g, " ").slice(0, 240);
+    throw new Error(`${label} returned non-JSON (HTTP ${response.status}, ${response.headers.get("content-type") ?? "no content-type"}): ${excerpt || "<empty body>"}`, { cause: error });
+  }
+}
+
 async function freePort() {
   const server = net.createServer();
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
@@ -68,7 +78,7 @@ async function main() {
     }
     assert.ok(ready, `development server did not start: ${startupError}`);
     const dbCheck = await fetch(`${origin}/api/db-test`, { signal: AbortSignal.timeout(10000) });
-    const dbIdentity = await dbCheck.json();
+    const dbIdentity = await readJson(dbCheck, "GET /api/db-test");
     assert.equal(dbIdentity.result?.[0]?.database_name, "TDK_POS_TEST", "HTTP server must use TEST DB");
 
     const [table] = await connection.query(
@@ -111,7 +121,7 @@ async function main() {
     const orders = await fetch(`${origin}/api/qr/table-orders`, {
       headers: { cookie, origin }, signal: AbortSignal.timeout(15000),
     });
-    const orderPayload = await orders.json();
+    const orderPayload = await readJson(orders, "GET /api/qr/table-orders after initial QR scan");
     assert.equal(orders.status, 200);
     assert.equal(orderPayload.success, true);
     assert.equal(orderPayload.tableNo, marker);
@@ -121,7 +131,7 @@ async function main() {
     });
     assert.equal(menuPage.status, 200, "customer order page renders");
     const catalogResponse = await fetch(`${origin}/api/qr/menu-catalog`, { signal: AbortSignal.timeout(15000) });
-    const catalog = await catalogResponse.json();
+    const catalog = await readJson(catalogResponse, "GET /api/qr/menu-catalog");
     assert.equal(catalogResponse.status, 200);
     assert.equal(catalog.success, true);
     const groupsFor = menuId => {
@@ -155,7 +165,7 @@ async function main() {
       body: JSON.stringify({ requestId: randomUUID(), cart: [{ menuId: menu.menuId, qty: 1, options }] }),
       signal: AbortSignal.timeout(15000),
     });
-    const submission = await submitted.json();
+    const submission = await readJson(submitted, "POST /api/qr/table-orders");
     const [savedOrders] = await connection.query(
       "SELECT qr_order_id, status FROM qr_orders WHERE qr_session_id = ?", [issued[0].qr_session_id],
     );
@@ -222,7 +232,7 @@ async function main() {
       const history = await fetch(`${origin}/api/qr/table-orders`, {
         headers: { cookie, origin }, signal: AbortSignal.timeout(15000),
       });
-      const payload = await history.json();
+      const payload = await readJson(history, "GET /api/qr/table-orders for POS-first QR session");
       assert.equal(history.status, 200);
       assert.equal(payload.canViewOrders, false, "scan alone does not grant invite or representative privileges");
       assert.equal(payload.canViewCurrentVisitOrders, true, "scan can read the current open table visit");
@@ -263,7 +273,7 @@ async function main() {
       const history = await fetch(`${origin}/api/qr/table-orders`, {
         headers: { cookie: renewedCookie, origin }, signal: AbortSignal.timeout(15000),
       });
-      const payload = await history.json();
+      const payload = await readJson(history, "GET /api/qr/table-orders after new-visit QR scan");
       assert.equal(history.status, 200);
       assert.equal(payload.posOrders.length, 1, "renewed customer sees the new visit only");
       assert.equal(Number(payload.posOrders[0].orderId), nextVisitOrderId);
@@ -301,7 +311,7 @@ async function main() {
         headers: { cookie: sessionCookie, origin }, signal: AbortSignal.timeout(15000),
       });
       assert.equal(response.status, 200);
-      return response.json();
+      return readJson(response, "GET /api/qr/table-orders after switching tables");
     };
     const freshScan = await scanSecond();
     assert.equal(destinationOf(freshScan), "/qrorder/order", "a fresh browser can scan the empty second table");

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID, scryptSync } from "node:crypto";
+import { mkdir, writeFile } from "node:fs/promises";
 import dotenv from "dotenv";
 import mysql from "mysql2/promise";
 import sharp from "sharp";
@@ -224,10 +225,10 @@ try {
       }
     }
   }
-  if (process.argv.includes("--visibility-browser") || process.argv.includes("--history-accordion-browser")) {
-    const historyAccordionOnly = process.argv.includes("--history-accordion-browser");
+  if (process.argv.includes("--visibility-browser") || process.argv.includes("--fullscreen-notice-browser")) {
+    const fullscreenNoticeOnly = process.argv.includes("--fullscreen-notice-browser");
     await withPromotionChrome({ base, cookie: `${cookie}; ${qrCookie}`, viewport: { width: 390, height: 844, deviceScaleFactor: 1, mobile: true }, commandTimeoutMs: 55000 }, async ({ navigate, wait, evaluate, send, setViewport }) => {
-      if (!historyAccordionOnly) try {
+      if (!fullscreenNoticeOnly) try {
         await navigate("/tdkadm/qr/order-title");
         await wait(`!!document.querySelector('button[aria-label="AI 도우미 표시"]')`, "ADM order setting");
         if (await evaluate(`document.querySelector('button[aria-label="AI 도우미 표시"]').getAttribute('aria-checked')==='true'`)) {
@@ -240,33 +241,49 @@ try {
       for (const path of ["/qrorder", "/qrorder/order"]) {
         try {
           await navigate(path);
-          const topNotice = `document.querySelector('[data-qr-top-notice="${item.id}"] > button')`;
-          const expandHistoryNotice = async () => {
-            if (path !== "/qrorder") return;
-            await wait(`${topNotice}?.getAttribute('aria-expanded')==='false'`, "history notice initially collapsed");
-            assert.equal(await evaluate(`!!(${topNotice}).parentElement.querySelector('[data-qr-notice-body] img')`), false);
-            await evaluate(`(${topNotice}).click()`);
-          };
-          await expandHistoryNotice();
-          const target = `[...document.querySelectorAll(${JSON.stringify(path === "/qrorder" ? `[data-qr-top-notice="${item.id}"] [data-qr-notice-body] p` : 'section[aria-label="매장 안내"] p')})].find(p=>p.textContent===${JSON.stringify(first.text)})`;
-          await wait(`!!(${target})`, `customer notice ${path}`);
-          if (!historyAccordionOnly) assert.equal(await evaluate(`!!document.querySelector('section[aria-label="AI 도우미"]')`), false);
-          assert.ok(await evaluate(`!!document.querySelector('img[src*="${imageId}"]')`));
-          await evaluate(`(${target}).scrollIntoView({block:'center'})`);
-          const clip = await evaluate(`(()=>{const r=(${target}).getBoundingClientRect();return {x:r.x+scrollX,y:r.y+scrollY,width:r.width,height:r.height,scale:1}})()`);
+          const pathContent = path.endsWith("/order") ? areas.find(area => area.screen === "order" && area.position === "top") : item;
+          assert.ok(pathContent, `top content link for ${path}`);
+          const topNotice = `document.querySelector('[data-qr-top-notice="${pathContent.id}"] > button')`;
+          await wait(`!!(${topNotice}) && !document.querySelector('[data-qr-notice-body]')`, `customer notice title only ${path}`);
+          if (path.endsWith("/order")) {
+            await mkdir(".codex-backups", { recursive: true });
+            const beforeImage = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
+            await writeFile(".codex-backups/qr-top-notice-before-390.png", Buffer.from(beforeImage.data, "base64"));
+          }
+          const beforeScroll = await evaluate("scrollY");
+          await evaluate(`(${topNotice}).click()`);
+          const noticeDialog = `document.querySelector('[data-qr-fullscreen-notice]')`;
+          const target = `[...(${noticeDialog}).querySelectorAll('p')].find(p=>p.textContent===${JSON.stringify(first.text)})`;
+          await wait(`!!(${target})`, `customer full-screen notice ${path}`);
+          assert.ok(await evaluate(`${noticeDialog}.getBoundingClientRect().height>=innerHeight-1`));
+          assert.ok(await evaluate(`Math.abs(document.body.getBoundingClientRect().top+${beforeScroll})<=1`), "background document stays at its previous scroll position");
+          if (!fullscreenNoticeOnly) assert.equal(await evaluate(`!!document.querySelector('section[aria-label="AI 도우미"]')`), false);
+          assert.ok(await evaluate(`!!(${noticeDialog}).querySelector('img[src*="${imageId}"]')`));
+          const clip = await evaluate(`(()=>{const r=(${noticeDialog}).getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height,scale:1}})()`);
           const screenshot = await send("Page.captureScreenshot", { format: "png", clip });
           const pixels = await sharp(Buffer.from(screenshot.data, "base64")).removeAlpha().raw().toBuffer();
           assert.ok(pixels.some(value => value < 140), `notice text must be visibly painted ${path}`);
+          if (path.endsWith("/order")) await writeFile(".codex-backups/qr-top-notice-after-390.png", Buffer.from((await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false })).data, "base64"));
+          await evaluate(`${noticeDialog}.querySelector('header button').click()`);
+          await wait(`!${noticeDialog}`, `X close ${path}`);
+          assert.ok(await evaluate(`Math.abs(scrollY-${beforeScroll})<=1`), "closing restores exact previous page scroll");
+          await evaluate(`(${topNotice}).click();window.history.back()`);
+          await wait(`!${noticeDialog}`, `browser back closes notice only ${path}`);
           await send("Page.reload");
-          await expandHistoryNotice();
-          await wait(`!!(${target})`, `notice after reload ${path}`);
+          await wait(`!!(${topNotice}) && !document.querySelector('[data-qr-notice-body]')`, `notice titles after reload ${path}`);
           if (path.endsWith("/order")) {
             for (const width of [360, 390, 430]) {
               await setViewport({ width, height: 844, deviceScaleFactor: 1, mobile: true });
               await send("Page.reload");
-              await wait(`!!(${target}) && !!document.querySelector('[data-qr-menu-page]')`, `order ready ${width}`);
+              await wait(`!!(${topNotice}) && !!document.querySelector('[data-qr-menu-page]')`, `order ready ${width}`);
               await wait(`(()=>{const h=document.querySelector('[data-qr-fixed-hero]')?.getBoundingClientRect(),t=document.querySelector('[data-qr-menu-background-anchor="title"]')?.getBoundingClientRect(),b=document.querySelector('[data-qr-menu-backdrop]')?.getBoundingClientRect();return h&&t&&b&&Math.abs((h.top+h.bottom-t.top-t.bottom)/2)<=1&&Math.abs((t.top+t.bottom)/2-b.top)<=1})()`, `initial center ${width}`);
               assert.ok(await evaluate(`!!document.querySelector('[data-qr-cart-sheet]')`));
+              await evaluate(`(${topNotice}).click()`);
+              await wait(`!!${noticeDialog} && ${noticeDialog}.querySelector('img[src*="${imageId}"]')?.naturalWidth>0`, `notice content loaded ${width}`);
+              assert.ok(await evaluate(`${noticeDialog}.getBoundingClientRect().width>=innerWidth-1 && ${noticeDialog}.getBoundingClientRect().height>=innerHeight-1`), `full viewport ${width}`);
+              await evaluate("window.history.back()");
+              await wait(`!${noticeDialog}`, `notice closes at ${width}`);
+              await wait(`Math.abs((()=>{const h=document.querySelector('[data-qr-fixed-hero]').getBoundingClientRect(),t=document.querySelector('[data-qr-menu-background-anchor="title"]').getBoundingClientRect();return (h.top+h.bottom-t.top-t.bottom)/2})())<=1`, `order position restored ${width}`);
             }
           }
           console.log(`PASS authenticated QR DOM, painted notice and reload ${path}`);
