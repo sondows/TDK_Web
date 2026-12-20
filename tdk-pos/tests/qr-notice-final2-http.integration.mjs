@@ -58,7 +58,7 @@ try {
   console.log("PASS real TEST trust enrollment and PIN login");
 
   const first = { id: randomUUID(), type: "text", text: `${tag} first`, style: "heading", bold: true, highlight: true, fontSize: "large", align: "center" };
-  const second = { id: randomUUID(), type: "text", text: `${tag} second`, style: "paragraph", bold: false, highlight: false };
+  const second = { id: randomUUID(), type: "text", text: `${tag} second${process.argv.includes("--initial-position") ? "\n긴 안내문 본문입니다.".repeat(35) : ""}`, style: "paragraph", bold: false, highlight: false };
   const png = await sharp({ create: { width: 4, height: 4, channels: 3, background: "#2172ac" } }).png().toBuffer();
   const form = new FormData(); form.set("file", new Blob([png], { type: "image/png" }), "fixture.png");
   const imageResponse = await fetch(new URL("/api/admin/qr-notices/images", base), { method: "POST", headers: { cookie, origin: base.origin }, body: form });
@@ -183,6 +183,7 @@ try {
     console.log(`TEST scan destination: ${scanDestination.pathname}, same origin=${scanDestination.origin === base.origin}`);
     const verify = bottomNavBrowser ? verifyBottomNavigationBrowser : verifyFinalNoticeBrowser;
     const failures = await verify({ base, cookie, qrCookie, scanEntryPath: scanDestination.pathname, tag, item, legacyItem, topWebtoon, webtoonId, webtoonAsset, imageId, first, db, tableId, call, expect,
+      orderNoticeId: areas.find(area => area.screen === "order")?.id, verifyInitialPosition: process.argv.includes("--initial-position"), orderNoticeBody: second.text,
       onTvState: state => { initialTvState = state; }, onVisitorHash: hash => { testVisitorHash = hash; } });
     visibilityBrowserFailures.push(...failures);
   }

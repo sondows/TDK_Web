@@ -5,7 +5,7 @@ import { withPromotionChrome } from "./promotion-admin-browser.mjs";
 
 // Called by the authenticated TEST notice/webtoon fixture runner. The existing
 // catalog and promotion are only read; orders belong to its temporary table.
-export async function verifyBottomNavigationBrowser({ base, qrCookie, tag, tableId, webtoonAsset, db, call, expect, onTvState, onVisitorHash }) {
+export async function verifyBottomNavigationBrowser({ base, cookie, qrCookie, tag, tableId, webtoonAsset, imageId, orderNoticeId, orderNoticeBody, verifyInitialPosition = false, db, call, expect, onTvState, onVisitorHash }) {
   const locales = [
     ["ko", "한국어", "선풍기", "홈", "TDK 웹툰", "언어선택", "주문하기", "주문전송"],
     ["en", "English", "Fan", "Home", "TDK Comics", "Language", "Order", "Send Order"],
@@ -30,6 +30,12 @@ export async function verifyBottomNavigationBrowser({ base, qrCookie, tag, table
   assert.ok(policy.data.availability?.allowed && !policy.data.authUnavailable && policy.data.visitorInputAllowed, "TEST needs current order and visitor input availability");
 
   await withPromotionChrome({ base, cookie: qrCookie, viewport: { width: 390, height: 844, deviceScaleFactor: 1, mobile: true }, commandTimeoutMs: 55000 }, async ({ navigate, wait, evaluate, setViewport, send, screenshot }) => {
+    const checkTitleCenter = async (screen, label) => {
+      if (!verifyInitialPosition) return;
+      const geometry=`(()=>{const h=document.querySelector('[data-qr-fixed-hero]')?.getBoundingClientRect(),t=document.querySelector('[data-qr-menu-background-anchor="title"]')?.getBoundingClientRect(),b=document.querySelector('${screen === "order" ? "[data-qr-menu-backdrop]" : "[data-qr-history-backdrop]"}')?.getBoundingClientRect();return h&&t&&b?{hero:h.top+h.height/2,title:t.top+t.height/2,background:b.top}:null})()`;
+      await wait(`(()=>{const r=${geometry};return r&&Math.max(Math.abs(r.hero-r.title),Math.abs(r.title-r.background))<=1})()`,label);
+      console.log(label,JSON.stringify(await evaluate(geometry)));
+    };
     const openCart = async () => {
       await wait(`${cart}?.querySelector('button[aria-expanded="false"]')!==null && !!${cart}`, "closed cart handle");
       await evaluate(`${cart}.querySelector('button[aria-expanded="false"]').click()`);
@@ -77,6 +83,7 @@ export async function verifyBottomNavigationBrowser({ base, qrCookie, tag, table
     try {
       await navigate("/qrorder");
       await wait(`${nav}?.children.length===4 && !!${nav}.querySelector('a[href="/qrorder/order"]') && !!document.querySelector('[data-qr-top-notice]')`,"authenticated history bottom menu and data");
+      await checkTitleCenter("history","HISTORY WITH MIXED TOP NOTICE");
       for (const width of widths) {
         await setViewport({width,height:844,deviceScaleFactor:1,mobile:true});
         for (const [locale,label,fan,,comic,language,order] of locales) {
@@ -96,6 +103,21 @@ export async function verifyBottomNavigationBrowser({ base, qrCookie, tag, table
       finally { await send("Emulation.setSafeAreaInsetsOverride",{insets:{bottom:0}}).catch(()=>undefined); }
       await evaluate(`${nav}.querySelector('a[href="/qrorder/order"]').click()`);
       await wait(`location.pathname==='/qrorder/order' && !!document.querySelector('[data-qr-menu-page]') && ${nav}?.inert`,"authenticated order and hidden nav");
+      if(verifyInitialPosition) {
+        const noticeImage=`document.querySelector('img[src*="${imageId}"]')`;
+        await wait(`(${noticeImage})?.naturalWidth>0 && document.body.textContent.includes(${JSON.stringify(orderNoticeBody.trim())})`,"actual long order notice and image fully rendered");
+        await checkTitleCenter("order","ORDER WITH LONG NOTICE AND IMAGE ON");
+        const listing=await call("/api/admin/qr-content?screen=order&position=top",{cookie});expect(listing,200,"order notice fixture listing");
+        const item=listing.data.items.find(value=>value.id===orderNoticeId);assert.ok(item);
+        const off=await call(`/api/admin/qr-content/${orderNoticeId}`,{method:"PATCH",cookie,body:{revision:item.revision,isActive:false}});expect(off,200,"order notice fixture OFF");
+        try {
+          await navigate("/qrorder/order");await wait(`!!document.querySelector('[data-qr-menu-page]')`,"order without fixture notice");await sleep(350);
+          assert.equal(await evaluate(`!!${noticeImage}`),false);await checkTitleCenter("order","ORDER WITH NOTICE OFF");
+        }finally{
+          expect(await call(`/api/admin/qr-content/${orderNoticeId}`,{method:"PATCH",cookie,body:{revision:off.data.item.revision,isActive:true}}),200,"restore fixture order notice ON");
+        }
+        await navigate("/qrorder/order");await wait(`(${noticeImage})?.naturalWidth>0 && !!document.querySelector('[data-qr-menu-page]')`,"order notice restored");await checkTitleCenter("order","ORDER NOTICE ON RESTORED");
+      }
       await wait(`${nav}.getBoundingClientRect().top>=innerHeight-1`,"order page nav remains offscreen");
       await capture(".codex-backups/qr-bottom-nav-order-390.png");
       await openCart();
@@ -164,6 +186,9 @@ export async function verifyBottomNavigationBrowser({ base, qrCookie, tag, table
         await send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
         await wait(`!!document.querySelector('[role="dialog"] [data-webtoon-brand-header]') && history.state?.tdkQrCartWebtoon===true`,"cart webtoon list");
       };
+      if(verifyInitialPosition) {
+        await evaluate("window.scrollTo(0,900)");await wait("window.scrollY>=800","scrolled order underneath cart before webtoon");
+      }
       await openComics();
       const card=`document.querySelector('[role="dialog"] button[aria-label=${JSON.stringify(tag)}]')`;
       await wait(`!!${card}`,"fixture comic card");await evaluate(`${card}.scrollIntoView({block:'center',behavior:'instant'})`);await wait(`${card}?.querySelector('img')?.naturalWidth>0`,"comic thumbnail");await evaluate(`${card}.click()`);
@@ -171,13 +196,16 @@ export async function verifyBottomNavigationBrowser({ base, qrCookie, tag, table
       await evaluate(`document.querySelector('main.fixed button[aria-label="메뉴 펼치기"]').click()`);
       await wait(`!!document.querySelector('main.fixed nav button[aria-label="홈"]') && !document.querySelector('main.fixed nav').parentElement.inert`,"reader menu expanded");
       await evaluate(`document.querySelector('main.fixed nav button[aria-label="홈"]').click()`);await wait(returnedCart,"reader home returns to original cart");
+      await checkTitleCenter("order","READER TO CART CENTER");
       assert.deepEqual(await readCart(),initialCart);assert.deepEqual(await cartSnapshot(),savedSnapshot);assert.equal(await pendingCount(),0);
       await openComics();
       await chooseLanguage("en","English",`document.querySelector('[role="dialog"] nav').children[2]`);
       await evaluate(`document.querySelector('[role="dialog"] nav').children[0].click()`);await wait(returnedCart,"list home returns to cart in selected language");assert.equal(await evaluate('document.documentElement.lang'),"en");assert.deepEqual(await readCart(),initialCart);await chooseLanguage("ko","한국어");await wait(`${cart}.querySelector('[data-qr-payment-summary]').innerText===${JSON.stringify(savedSnapshot.payment)}`,"same discount and payment after language return");
       await openComics();await evaluate("history.back()");await wait(returnedCart,"browser back returns to original cart");
+      await checkTitleCenter("order","BROWSER BACK TO CART CENTER");
       await evaluate("history.forward()");await wait(`!!document.querySelector('[role="dialog"] [data-webtoon-brand-header]')`,"browser forward restores webtoon");
       await evaluate(`document.querySelector('[role="dialog"] nav').children[3].click()`);await wait(returnedCart,"webtoon order action returns to cart");
+      await checkTitleCenter("order","WEBTOON ORDER TO CART CENTER");
       assert.deepEqual(await readCart(),initialCart);assert.equal(await sessionCookie(),sessionBefore);assert.equal(await pendingCount(),0);
       const authAfter=await call('/api/qr/order-auth',{cookie:qrCookie});expect(authAfter,200,"same QR context after webtoon");
       for(const key of ['tableId','qrSessionId','visitKey','representativeState']) assert.equal(authAfter.data[key],authBefore.data[key]);
@@ -212,6 +240,7 @@ export async function verifyBottomNavigationBrowser({ base, qrCookie, tag, table
       const [options]=await db.execute("SELECT i.menu_id,o.modifier_option_id,o.qty FROM qr_order_item_options o JOIN qr_order_items i ON i.qr_order_item_id=o.qr_order_item_id WHERE i.qr_order_id=? ORDER BY i.menu_id,o.modifier_option_id",[submitted.qr_order_id]);
       assert.deepEqual(options.map(o=>({menuId:Number(o.menu_id),modifierOptionId:Number(o.modifier_option_id),qty:Number(o.qty)})),initialCart.flatMap(l=>l.options.map(o=>({menuId:l.menuId,...o}))).sort((a,b)=>a.menuId-b.menuId||a.modifierOptionId-b.modifierOptionId));
       await wait(`document.body.innerText.includes(${JSON.stringify(promoMenu.name)})`,"pending order displayed");
+      await checkTitleCenter("history","HISTORY AFTER REAL ORDER SUBMISSION");
       console.log("PASS explicit real TEST order sent once with original quantities and visitor values");
     } finally {
       const cookies=await send("Network.getCookies",{urls:[new URL('/api/qr/cart-events',base).href]}).catch(()=>null);

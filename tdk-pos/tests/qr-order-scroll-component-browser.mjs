@@ -19,6 +19,15 @@ const menus=Array.from({length:18},(_,i)=>({menuId:i+1,categoryId:i<9?1:2,name:'
 const query=new URLSearchParams(location.search);
 const nameTest=query.has('promotionNames');
 const noticeTest=query.has('notices');
+const businessTest=query.get('business');
+if(businessTest){
+  const times={open:'12:00',before:'08:00',break:'15:30',closed:'23:00',holiday:'12:00'};
+  title.serverNow='2026-12-20T'+times[businessTest]+':00+09:00';
+  title.weekly=Array.from({length:7},()=>({closed:false,openTime:'10:00',closeTime:'22:00',breakStart:'15:00',breakEnd:'17:00',allDay:false}));
+  if(businessTest==='holiday')title.closedDates=[{id:'fixture',startDate:'2026-12-20',endDate:'2026-12-20',reason:'휴무'}];
+  if(query.has('longTitle'))title.screenSettings.title='긴 주문하기 제목 '.repeat(5);
+  const interval=window.setInterval.bind(window);window.setInterval=(fn,ms,...args)=>{if(ms===30000)window.changeBusinessTime=value=>{const original=Date.now;Date.now=()=>Date.parse(value);try{fn(...args)}finally{Date.now=original}};return interval(fn,ms,...args)};
+}
 const noticeLocales={ko:['영업 안내','안내문 본문','주문 안내','주문 안내 본문','매장 웹툰'],en:['Business notice','Notice body','Order notice','Order notice body','Store comic'],ja:['営業案内','案内本文','注文案内','注文本文','店舗漫画'],'zh-CN':['营业通知','通知正文','订单说明','订单正文','店铺漫画'],'zh-TW':['營業通知','通知正文','訂單說明','訂單正文','店家漫畫']};
 const noticeItems=(locale)=>{const [title,body,secondTitle,secondBody,comic]=noticeLocales[locale]??noticeLocales.ko;return [{id:'notice-1',type:'notice',title,blocks:[{id:'text-1',type:'text',text:body,fontSize:'large',bold:true,align:'center'},{id:'image-1',type:'image',imageUrl:'/fixture.svg'}]},{id:'notice-2',type:'notice',title:secondTitle,blocks:[{id:'text-2',type:'text',text:secondBody}]},{id:'notice-3',type:'notice',title:window.longNoticeTitle?'LongNoticeTitle'.repeat(12):'Image notice',blocks:[{id:'image-2',type:'image',imageUrl:'/fixture.svg'}]},{id:'legacy-1',type:'text',text:'Legacy title\\nLegacy body'},{id:'comic-1',type:'webtoon',title:comic,webtoonId:'1'}];};
 if(noticeTest){localStorage.setItem('tdkon:qr-locale:v1','ko');window.noticePolls=0;window.orderPolls=0;window.comicFetches=0;const interval=window.setInterval.bind(window);window.setInterval=(fn,ms,...args)=>interval(fn,ms===45000?650:ms,...args);}
@@ -41,8 +50,10 @@ else if(nameTest&&p.includes('/promotion-preview')) data={success:true,subtotal:
 else if((nameTest||noticeTest)&&p.includes('/table-orders')) {window.orderPolls=(window.orderPolls??0)+1;data=historyPayload;}
 else if(noticeTest&&p.includes('/content')) {const u=new URL(p,location.origin);const items=noticeItems(u.searchParams.get('locale'));window.noticePolls++;data={success:true,items:u.searchParams.get('position')==='bottom'?[{id:'bottom-1',type:'notice',title:'Bottom',blocks:[{id:'bottom-text',type:'text',text:'Bottom notice body'},{id:'bottom-image',type:'image',imageUrl:'/fixture.svg'},{id:'bottom-image-2',type:'image',imageUrl:'/fixture.svg'}]}]:items.filter(item=>item.id!==window.noticeOff)};}
 else if(noticeTest&&p.includes('/webtoons?id=')) {window.comicFetches++;const locale=new URL(p,location.origin).searchParams.get('locale');data={webtoon:{id:'1',slug:'comic',title:noticeItems(locale)[4].title,thumbnailUrl:'/fixture.svg',sceneGapPx:12,panels:[{id:'panel-1',imageUrl:'/fixture.svg',overlays:[{id:'overlay-1',kind:'TEXT',text:'Comic scene',x:10,y:10,width:80,fontSize:12,align:'center',color:'#fff',bubbleEnabled:false,bubbleColor:'#fff'}]}]}};}
+else if(businessTest&&p.includes('/table-orders')) data={success:true,tableNo:'7'};
+else if(businessTest&&p.includes('/content')) data={success:true,items:query.get('notice')==='off'?[]:[{id:'fixture-notice',type:'notice',title:'영업 안내',blocks:[{id:'body',type:'text',text:query.get('notice')==='long'?'긴 안내문 본문 '.repeat(150):'짧은 안내문 본문' },...(query.get('notice')==='image'?[{id:'image',type:'image',imageUrl:'/fixture.svg'}]:[])]}]};
 else if(p.includes('/content')) data={success:true,items:[{id:'1',type:'webtoon',webtoonId:'1',title:'TEST webtoon'}]};return Response.json(data)};
-createRoot(document.getElementById('root')).render(<Provider>{(nameTest||noticeTest)&&<LanguageFixture/>}{query.has('history') ? <History titleData={{...title,screenSettings:defaultQrTitleScreenSettings('order_history')}} showAiAssistant={shouldShowQrHomeAiAssistant(!query.has('off'),query.has('available'),query.has('available'))}/> : <Menu tableOrderMode={!nameTest} showMenuOrderAiAssistant={!query.has('back')} cartTableId={1} initialTitleData={title} initialOrderingStatus={{availability,authEnabled:false,authUnavailable:false}} />}</Provider>);`;
+createRoot(document.getElementById('root')).render(<Provider>{(nameTest||noticeTest||businessTest)&&<LanguageFixture/>}{query.has('history') ? <History titleData={{...title,screenSettings:defaultQrTitleScreenSettings('order_history')}} showAiAssistant={shouldShowQrHomeAiAssistant(!query.has('off'),query.has('available'),query.has('available'))}/> : <Menu tableOrderMode={!nameTest} showMenuOrderAiAssistant={!query.has('back')&&!query.has('off')} cartTableId={1} initialTitleData={title} initialOrderingStatus={{availability,authEnabled:false,authUnavailable:false}} />}</Provider>);`;
 const bundle = await build({stdin:{contents:entry,loader:"tsx",resolveDir:process.cwd()},bundle:true,write:false,platform:"browser",format:"iife",jsx:"automatic",tsconfig:resolve("tsconfig.json"),define:{"process.env.NODE_ENV":'"production"'},plugins:[{name:"next-stubs",setup(b){
   b.onResolve({filter:/^next\/(image|navigation|link)$/},args=>({path:args.path,namespace:"fixture"}));
   b.onLoad({filter:/.*/,namespace:"fixture"},args=>({loader:"tsx",resolveDir:process.cwd(),contents:args.path==='next/navigation'?"export const useRouter=()=>({push(){},replace(){},refresh(){},back(){}}); export const usePathname=()=>location.search.includes('history')?'/qrorder':'/qrorder/order'; export const useSearchParams=()=>new URLSearchParams();":args.path==='next/link'?"import React from 'react'; export default function Link({href,children,...props}){return <a href={href} {...props}>{children}</a>}":"import React from 'react'; export default function Image({unoptimized,fill,priority,...props}){return <img {...props} style={{...props.style,...(fill?{position:'absolute',width:'100%',height:'100%',inset:0}:{})}}/>}"}));
@@ -53,6 +64,38 @@ const server=createServer((req,res)=>{if(req.url==='/fixture.js'){res.setHeader(
 await new Promise(done=>server.listen(0,'127.0.0.1',done));
 const base=new URL(`http://127.0.0.1:${server.address().port}`);
 try { await withPromotionChrome({base,cookie:'fixture=1',viewport:{width:390,height:844,deviceScaleFactor:1,mobile:true}},async({navigate,wait,evaluate,send,setViewport,screenshot})=>{
+  if(process.argv.includes('--business-states')) {
+    const card=`document.querySelector('[data-qr-menu-background-anchor="title"]')`, hero=`document.querySelector('[data-qr-fixed-hero]')`, backdrop=`document.querySelector('[data-qr-menu-backdrop]')`;
+    const geometry=`(()=>{const h=${hero}.getBoundingClientRect(),t=${card}.getBoundingClientRect(),b=${backdrop}.getBoundingClientRect();return {hero:h.top+h.height/2,title:t.top+t.height/2,background:b.top,height:t.height,y:scrollY}})()`;
+    const centered=`(()=>{const r=${geometry};return Math.max(Math.abs(r.hero-r.title),Math.abs(r.title-r.background))<=1})()`;
+    const states=[['open','영업 중','short'],['before','영업 시작','off'],['break','브레이크타임','long'],['closed','영업 종료','image'],['holiday','오늘 휴무','short']];
+    for(const width of [360,390,430]) {
+      await setViewport({width,height:844,deviceScaleFactor:1,mobile:true});
+      for(const [state,status,variant] of states) {
+        const ai=state==='open'||state==='break';
+        await navigate('/?business='+state+'&notice='+variant+(ai?'':'&off'));
+        await wait(`!!${card} && ${card}.innerText.includes(${JSON.stringify(status)}) && !!document.querySelector('[data-qr-menu-page]')`,`${state} status ${width}`);
+        await wait(centered,`${state} center ${width}`);
+        if(variant==='off')assert.ok(await evaluate(`!document.body.innerText.includes('영업 안내')`));
+        else await wait(`document.body.innerText.includes(${JSON.stringify(variant==='long'?'긴 안내문 본문':'짧은 안내문 본문')})`,"existing order notice body expanded");
+        if(variant==='image')await wait(`[...document.querySelectorAll('img')].filter(img=>img.getAttribute('src')==='/fixture.svg'&&img.naturalWidth>0).length>1`,"notice image loaded");
+        assert.equal(await evaluate(`!!document.querySelector('section[aria-label="AI 도우미"]')`),ai);
+        console.log('BUSINESS FIXTURE',width,state,JSON.stringify(await evaluate(geometry)));
+      }
+    }
+    await setViewport({width:360,height:844,deviceScaleFactor:1,mobile:true});
+    await navigate('/?business=break&notice=long&longTitle');await wait(`!!${card}&&!!document.querySelector('[data-qr-menu-page]')`,"long title fixture");await wait(centered,"long title initial");
+    const before=await evaluate(geometry);
+    await evaluate(`${card}.style.width='190px'`);await wait(`(${geometry}).height>${before.height}+1&&${centered}`,"title resize updates centered position");
+    const bigger=await evaluate(geometry);
+    await send('Input.dispatchMouseEvent',{type:'mouseWheel',x:110,y:400,deltaX:0,deltaY:500});
+    await wait(`scrollY>${bigger.y}+100`,"user scroll fixture");await sleep(300);
+    const userY=await evaluate('scrollY');await evaluate(`${card}.style.width='240px';window.changeBusinessTime('2026-12-20T18:00:00+09:00')`);
+    await wait(`${card}.innerText.includes('영업 중')`,"business status refreshed");await sleep(250);
+    assert.ok(Math.abs((await evaluate('scrollY'))-userY)<=1,"title and business refresh preserves user scroll");
+    console.log('PASS five business statuses, notice off/short/long/image, AI on/off, dynamic title and user scroll');
+    return;
+  }
   if(process.argv.includes('--notice-before')) {
     await navigate('/?history&notices');
     await wait("document.body.innerText.includes('안내문 본문') && [...document.querySelectorAll('section[aria-label=\"매장 안내\"] img')].some(img=>img.naturalWidth>0)",'original expanded notice');

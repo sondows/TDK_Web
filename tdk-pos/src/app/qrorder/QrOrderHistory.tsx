@@ -608,6 +608,7 @@ export default function QrOrderHistory({ titleData, showAiAssistant = false }: {
       if (document.visibilityState === "hidden") wasHidden = true;
       else if (wasHidden) {
         wasHidden = false;
+        wasBlurred = false;
         activate();
       }
     };
@@ -615,7 +616,7 @@ export default function QrOrderHistory({ titleData, showAiAssistant = false }: {
     // Some browsers lose window focus during an app switch without hiding the document.
     const onWindowBlur = () => { wasBlurred = true; };
     const onWindowFocus = () => {
-      if (wasBlurred && document.visibilityState !== "hidden") collapseNotices();
+      if (wasBlurred && document.visibilityState !== "hidden") activate();
       wasBlurred = false;
     };
     const visualViewport = window.visualViewport;

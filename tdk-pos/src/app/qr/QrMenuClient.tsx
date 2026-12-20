@@ -260,6 +260,8 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
   const catalogRequestSequenceRef = useRef(0);
   const categoryTabNavRef = useRef<HTMLElement>(null);
   const qrMainRef = useRef<HTMLElement>(null);
+  const activateOrderRef = useRef<(() => void) | null>(null);
+  const onWebtoonReturnToCart = useCallback(() => activateOrderRef.current?.(), []);
   const categoryTabRefs = useRef(new Map<number, HTMLButtonElement>());
   const menuRowRefs = useRef(new Map<number, HTMLElement>());
   const menuBottomSpacerRef = useRef<HTMLDivElement>(null);
@@ -291,14 +293,21 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
     let heroWidth = hero.getBoundingClientRect().width;
     let overlap = qrTitleHeroOverlap(heroWidth);
     let cardTop = qrTitleInitialCardTop(heroHeight);
+    const title = main.querySelector<HTMLElement>('[data-qr-menu-background-anchor="title"]');
+    let titleHeight = title?.getBoundingClientRect().height ?? 0;
     const reserveScrollRange = (initialScroll: number) => {
+      if (tableOrderMode) {
+        // Keep the scroll range available throughout a viewport resize, including
+        // while the catalog is loading. Temporarily clearing minHeight clamps scrollY.
+        main.style.minHeight = `calc(100vh + ${Math.ceil(initialScroll)}px)`;
+        return;
+      }
       main.style.minHeight = previousMinHeight;
       // The loading shell may be shorter than the requested offset, so reserve it before scrollTo.
       main.style.minHeight = `${Math.max(main.offsetHeight, window.innerHeight + initialScroll)}px`;
     };
     const navigation = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
     const centeredScroll = () => {
-      const title = main.querySelector<HTMLElement>('[data-qr-menu-background-anchor="title"]');
       if (!title) return 0;
       const heroRect = hero.getBoundingClientRect();
       const titleRect = title.getBoundingClientRect();
@@ -311,30 +320,58 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
     }
 
     let initialFrame = 0;
+    let followInitial = true;
+    let wasHidden = document.visibilityState === "hidden";
+    let wasBlurred = false;
     const cancelInitialAlignment = () => { if (initialFrame) window.cancelAnimationFrame(initialFrame); initialFrame = 0; };
-    if (tableOrderMode) {
+    const onInteraction = () => { followInitial = false; cancelInitialAlignment(); };
+    const activateOrder = () => {
+      if (!tableOrderMode || initialFrame) return;
+      followInitial = true;
       initialFrame = window.requestAnimationFrame(() => {
         initialFrame = 0;
+        if (!main.isConnected || document.visibilityState === "hidden") return;
         const target = centeredScroll();
+        initialScroll = target;
         reserveScrollRange(target);
         window.scrollTo({ top: target, behavior: "instant" });
       });
-      window.addEventListener("touchstart", cancelInitialAlignment, { passive: true });
-      window.addEventListener("wheel", cancelInitialAlignment, { passive: true });
-      window.addEventListener("pointerdown", cancelInitialAlignment, { passive: true });
-      window.addEventListener("keydown", cancelInitialAlignment);
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") wasHidden = true;
+      else if (wasHidden) {
+        wasHidden = false;
+        wasBlurred = false;
+        activateOrder();
+      }
+    };
+    const onWindowBlur = () => { wasBlurred = true; };
+    const onWindowFocus = () => {
+      if (wasBlurred && document.visibilityState !== "hidden") activateOrder();
+      wasBlurred = false;
+    };
+    if (tableOrderMode) {
+      activateOrderRef.current = activateOrder;
+      activateOrder();
+      window.addEventListener("touchstart", onInteraction, { passive: true });
+      window.addEventListener("wheel", onInteraction, { passive: true });
+      window.addEventListener("pointerdown", onInteraction, { passive: true });
+      window.addEventListener("keydown", onInteraction);
+      document.addEventListener("visibilitychange", onVisibilityChange);
+      window.addEventListener("blur", onWindowBlur);
+      window.addEventListener("focus", onWindowFocus);
     }
     const onPageShow = (event: PageTransitionEvent) => {
-      if (!tableOrderMode || !event.persisted) return;
-      const target = centeredScroll();
-      reserveScrollRange(target);
-      window.scrollTo({ top: target, behavior: "instant" });
+      if (event.persisted) activateOrder();
     };
     window.addEventListener("pageshow", onPageShow);
 
     const resizeObserver = new ResizeObserver(() => {
       const nextHeight = hero.getBoundingClientRect().height;
-      if (Math.abs(nextHeight - heroHeight) < 1) return;
+      const nextTitleHeight = title?.getBoundingClientRect().height ?? 0;
+      const heroChanged = Math.abs(nextHeight - heroHeight) >= 1;
+      const titleChanged = tableOrderMode && Math.abs(nextTitleHeight - titleHeight) >= 0.5;
+      if (!heroChanged && !titleChanged) return;
       const nextWidth = hero.getBoundingClientRect().width;
       const nextOverlap = qrTitleHeroOverlap(nextWidth);
       const nextCardTop = qrTitleInitialCardTop(nextHeight);
@@ -347,20 +384,24 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
       const nextContentTop = tableOrderMode ? nextHeight : nextHeight - nextOverlap;
       const oldContentRange = Math.max(1, oldContentTop - oldInitialScroll);
       const nextContentRange = Math.max(1, nextContentTop - nextInitialScroll);
-      const nextScroll = currentScroll <= oldInitialScroll
+      const wasCentered = Math.abs(currentScroll - oldInitialScroll) <= Math.max(1, Math.abs(nextTitleHeight - titleHeight), Math.abs(nextHeight - heroHeight));
+      const nextScroll = tableOrderMode && followInitial && wasCentered ? nextInitialScroll
+        : !heroChanged ? currentScroll : currentScroll <= oldInitialScroll
         ? oldInitialScroll ? currentScroll / oldInitialScroll * nextInitialScroll : currentScroll
         : currentScroll <= oldContentTop
           ? nextInitialScroll + (currentScroll - oldInitialScroll) / oldContentRange * nextContentRange
           : currentScroll + nextContentTop - oldContentTop;
-      window.scrollTo({ top: nextScroll, behavior: "instant" });
+      if (!initialFrame && Math.abs(window.scrollY - nextScroll) > 0.5) window.scrollTo({ top: nextScroll, behavior: "instant" });
       heroHeight = nextHeight;
       heroWidth = nextWidth;
       overlap = nextOverlap;
       cardTop = nextCardTop;
+      titleHeight = nextTitleHeight;
       initialScroll = nextInitialScroll;
     });
     const onViewportResize = () => reserveScrollRange(initialScroll);
     resizeObserver.observe(hero);
+    if (tableOrderMode && title) resizeObserver.observe(title);
     window.addEventListener("resize", onViewportResize);
     window.visualViewport?.addEventListener("resize", onViewportResize);
     return () => {
@@ -368,10 +409,14 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
       window.removeEventListener("resize", onViewportResize);
       window.visualViewport?.removeEventListener("resize", onViewportResize);
       window.removeEventListener("pageshow", onPageShow);
-      window.removeEventListener("touchstart", cancelInitialAlignment);
-      window.removeEventListener("wheel", cancelInitialAlignment);
-      window.removeEventListener("pointerdown", cancelInitialAlignment);
-      window.removeEventListener("keydown", cancelInitialAlignment);
+      window.removeEventListener("touchstart", onInteraction);
+      window.removeEventListener("wheel", onInteraction);
+      window.removeEventListener("pointerdown", onInteraction);
+      window.removeEventListener("keydown", onInteraction);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("blur", onWindowBlur);
+      window.removeEventListener("focus", onWindowFocus);
+      activateOrderRef.current = null;
       cancelInitialAlignment();
       main.style.minHeight = previousMinHeight;
       if (previousHeroHeight) main.style.setProperty("--qr-order-hero-height", previousHeroHeight);
@@ -379,6 +424,10 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
       root.style.overscrollBehaviorY = previousOverscroll;
     };
   }, [tableOrderMode, titleData.photos.length]);
+
+  useLayoutEffect(() => {
+    if (tableOrderMode && promotionSessionState === "invalid") activateOrderRef.current?.();
+  }, [tableOrderMode, promotionSessionState]);
 
   useLayoutEffect(() => {
     const content = document.querySelector<HTMLElement>("[data-qr-content]");
@@ -1892,7 +1941,7 @@ export default function QrMenuClient({ waitingMode = false, tableOrderMode = fal
           {!waitingMode && !tableOrderMode && <a className="mt-3 flex min-h-11 items-center justify-center rounded-xl bg-amber-50 text-sm font-bold text-amber-900" href="/qr/wait">{qrText(locale, "waitQrLink")}</a>}
         </div></div>
       </div>
-    {tableOrderMode && <QrWebtoonSection showHistoryCards={false} homeHref="/qrorder" returnToCart={cartSheetOpen} storeName={titleData.storeName} />}
+    {tableOrderMode && <QrWebtoonSection showHistoryCards={false} homeHref="/qrorder" returnToCart={cartSheetOpen} onReturnToCart={onWebtoonReturnToCart} storeName={titleData.storeName} />}
     {tableOrderMode && <QrBottomNavigation mode="order" inactive={!cartSheetOpen} homeDisabled={!cartReady || cartTableId === null || tableOrderBusy} sendDisabled={!cartReady || !cart.length || tableOrderBusy || cartTableId === null || !orderingStatus?.availability.allowed || orderingStatus.authUnavailable || ["OWN_PENDING", "OTHER_PENDING", "OTHER_CONFIRMED", "STALE"].includes(representativeState)} covered={visitorDialogOpen || qrAuthDialogOpen} onHome={() => {
       try { if (cartStorageKey) localStorage.setItem(cartStorageKey, JSON.stringify(cart)); }
       catch { if (cart.length) { setHistoryNoticeMessage("장바구니를 저장할 수 없어 이동하지 못했습니다. 브라우저 저장 공간을 확인해 주세요."); return; } }

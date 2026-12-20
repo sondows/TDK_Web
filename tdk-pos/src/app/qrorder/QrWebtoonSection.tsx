@@ -25,7 +25,7 @@ function WebtoonCards({ cards, settings, onOpen, showTitle = true }: { cards: Ca
   </section>;
 }
 
-export default function QrWebtoonSection({ storeName, showHistoryCards = true, homeHref, onReturnHome, returnToCart = false }: { storeName: string; showHistoryCards?: boolean; homeHref?: string; onReturnHome?: () => void; returnToCart?: boolean }) {
+export default function QrWebtoonSection({ storeName, showHistoryCards = true, homeHref, onReturnHome, returnToCart = false, onReturnToCart }: { storeName: string; showHistoryCards?: boolean; homeHref?: string; onReturnHome?: () => void; returnToCart?: boolean; onReturnToCart?: () => void }) {
   const router = useRouter();
   const { locale } = useQrCustomerLanguage();
   const [cards, setCards] = useState<Card[]>([]);
@@ -67,14 +67,14 @@ export default function QrWebtoonSection({ storeName, showHistoryCards = true, h
   const close = useCallback(() => {
     closeOverlay();
     if (cartHistoryRef.current) {
-      cartHistoryRef.current = false;
       if (window.history.state?.tdkQrCartWebtoon) window.history.back();
+      else { cartHistoryRef.current = false; onReturnToCart?.(); }
       return;
     }
     if (homeHref) { router.push(homeHref, { scroll: false }); return; }
     if (onReturnHome) { onReturnHome(); return; }
     requestAnimationFrame(() => window.scrollTo(0, scrollY.current));
-  }, [closeOverlay, homeHref, onReturnHome, router]);
+  }, [closeOverlay, homeHref, onReturnHome, onReturnToCart, router]);
   const goOrder = useCallback(() => {
     if (cartHistoryRef.current) { close(); return; }
     closeOverlay();
@@ -104,6 +104,7 @@ export default function QrWebtoonSection({ storeName, showHistoryCards = true, h
       if (cartHistoryRef.current && !event.state?.tdkQrCartWebtoon) {
         cartHistoryRef.current = false;
         closeOverlay();
+        onReturnToCart?.();
       } else if (returnToCart && event.state?.tdkQrCartWebtoon && !cartHistoryRef.current) {
         cartHistoryRef.current = true;
         listOpenRef.current = true;
@@ -116,7 +117,7 @@ export default function QrWebtoonSection({ storeName, showHistoryCards = true, h
     window.addEventListener("popstate", onPopState);
     window.addEventListener("keydown", onKeyDown);
     return () => { window.removeEventListener("qr-webtoon-open-list", openList); window.removeEventListener("qr-webtoon-close", close); window.removeEventListener("qr-webtoon-return-list", returnToList); window.removeEventListener("qr-webtoon-open-id", openWebtoon); window.removeEventListener("popstate", onPopState); window.removeEventListener("keydown", onKeyDown); detailRequest.current?.abort(); };
-  }, [close, closeOverlay, open, returnToCart]);
+  }, [close, closeOverlay, open, returnToCart, onReturnToCart]);
   useEffect(() => {
     if (!listOpen) return;
     const previous = document.documentElement.style.overflow;
