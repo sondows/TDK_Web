@@ -1,6 +1,7 @@
 .git
 .next
 .pos-runtime
+.codex-backups
 node_modules
 .env*
 !.env.production.example

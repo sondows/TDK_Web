@@ -2,10 +2,11 @@ import "server-only";
 import { eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { auditLogs, systemSettings } from "@/db/schema";
-import { encryptOpenAiKey, decryptOpenAiKey, readApiEncryptionKey } from "@/lib/openai-key-crypto";
+import { encryptOpenAiKey, decryptOpenAiKey } from "@/lib/openai-key-crypto";
+import { getApiMasterKey, openAiCostsCredential, readApiCiphertext } from "@/lib/api-master-key";
 import { openAiCostsPath, parseOpenAiCostsPage } from "@/lib/openai-costs-model";
 
-const metaKey = "api_openai_costs_v1_meta", chunks = Array.from({ length:4 }, (_, i) => `api_openai_costs_v1_secret_${i}`);
+const { meta: metaKey, chunks } = openAiCostsCredential;
 type Meta = { revision:number; projectId:string|null; parts:number };
 export function readCostsMeta(raw?: string):Meta {
   if (!raw) return { revision:0, projectId:null, parts:0 };
@@ -21,13 +22,16 @@ export async function getCostsCredentialState() {
 export async function saveCostsCredential(input:{ key:string; projectId:string; revision:number; remove:boolean }, actor:number) {
   if (!Number.isSafeInteger(input.revision) || input.revision < 0 || typeof input.remove !== "boolean" || typeof input.key !== "string" || typeof input.projectId !== "string") throw new Error("INVALID_CONFIG");
   if (!input.remove && (!/^proj_[A-Za-z0-9_-]{1,150}$/.test(input.projectId) || input.key.length < 16 || input.key.length > 512 || !/^[\x21-\x7e]+$/.test(input.key))) throw new Error("INVALID_CONFIG");
-  const encrypted = input.remove ? null : encryptOpenAiKey(input.key, readApiEncryptionKey());
-  const parts = encrypted?.match(/.{1,240}/g) ?? [];
-  if (parts.length > chunks.length) throw new Error("INVALID_CONFIG");
   await db.transaction(async tx => {
     await tx.insert(systemSettings).values({ settingKey:metaKey, settingValue:JSON.stringify({ revision:0, projectId:null, parts:0 }) }).onDuplicateKeyUpdate({ set:{ settingValue:sql`${systemSettings.settingValue}` } });
     const [row] = await tx.select().from(systemSettings).where(eq(systemSettings.settingKey, metaKey)).for("update");
     const old = readCostsMeta(row.settingValue); if (old.revision !== input.revision || !Number.isSafeInteger(old.revision + 1)) throw new Error("CONFIG_CONFLICT");
+    const previous = await tx.select().from(systemSettings).where(inArray(systemSettings.settingKey, chunks));
+    const ciphertext = readApiCiphertext(new Map(previous.map(piece => [piece.settingKey, piece.settingValue])), openAiCostsCredential, old.parts);
+    const master = !input.remove || ciphertext ? await getApiMasterKey() : null;
+    if (ciphertext && master) decryptOpenAiKey(ciphertext, master);
+    const parts = !input.remove && master ? encryptOpenAiKey(input.key, master).match(/.{1,240}/g) ?? [] : [];
+    if (parts.length > chunks.length) throw new Error("INVALID_CONFIG");
     await tx.delete(systemSettings).where(inArray(systemSettings.settingKey, chunks));
     if (parts.length) await tx.insert(systemSettings).values(parts.map((value,i) => ({ settingKey:chunks[i], settingValue:value, updatedByStaffId:actor })));
     const meta:Meta = { revision:old.revision+1, projectId:input.remove ? null : input.projectId, parts:parts.length };
@@ -50,5 +54,5 @@ export async function readCostsCredentialForFuture() {
   if (!meta.parts || !meta.projectId) return null;
   const pieces = chunks.slice(0,meta.parts).map(key => rows.find(row => row.settingKey === key)?.settingValue);
   if (pieces.some(piece => !piece)) throw new Error("COSTS_CONFIG_INVALID");
-  return { projectId:meta.projectId, key:decryptOpenAiKey(pieces.join(""),readApiEncryptionKey()) };
+  return { projectId:meta.projectId, key:decryptOpenAiKey(pieces.join(""), await getApiMasterKey()) };
 }

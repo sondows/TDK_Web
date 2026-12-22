@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { readJsonResponse } from "@/lib/api-response";
-import { EMPTY_OPENAI_INFO, type OpenAiInfoField, type OpenAiManagementInfo } from "@/lib/openai-management-model";
+import { API_CREDENTIAL_MESSAGES, EMPTY_OPENAI_INFO, type OpenAiInfoField, type OpenAiManagementInfo } from "@/lib/openai-management-model";
 
 type State = { configured: boolean; maskedKey: string | null; enabled: boolean; masterKeyConfigured: boolean;
   updatedAt: string | null; updatedByStaffId: number | null; updatedByName: string | null; revision: number; info: OpenAiManagementInfo;
@@ -33,6 +33,7 @@ export default function OpenAiApiManagement() {
   const [message, setMessage] = useState("");
   const [conflict, setConflict] = useState(false);
   const lock = useRef(false);
+  const storageError = state && (state.credentialError ?? (!state.masterKeyConfigured ? "MASTER_KEY_ERROR" : null));
 
   useEffect(() => {
     const controller = new AbortController();
@@ -97,11 +98,11 @@ export default function OpenAiApiManagement() {
       <dt className="mb-1 text-xs font-bold text-slate-600">{group.title}</dt><dd><dl>{group.fields.map(([field, label]) => row(label, state.info[field]))}
         {group.title === "API 정보" && <>{row("API 키 등록 상태", state.configured ? `등록됨 · ${state.maskedKey ?? "••••••••"}` : "미등록")}{row("API 사용 허용", state.enabled ? "ON" : "OFF")}{row("마지막 변경 직원", state.updatedByName ? `${state.updatedByName} (ID ${state.updatedByStaffId})` : null)}{row("마지막 변경 일시", state.updatedAt ? new Intl.DateTimeFormat("ko-KR", { timeZone: "Asia/Seoul", dateStyle: "medium", timeStyle: "short" }).format(new Date(state.updatedAt)) : null)}</>}
       </dl></dd></div>)}</dl>}
-    {state && <section className="border-t border-slate-200 py-3"><div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-sm font-bold text-slate-800">연결 정보</h3><button className="min-h-10 rounded-lg border border-slate-300 px-3 text-sm font-semibold disabled:opacity-50" disabled={!state.configured || busy || editing} onClick={() => void testConnection()} type="button">{busy ? "처리 중…" : "연결 테스트"}</button></div>
+    {state && <section className="border-t border-slate-200 py-3"><div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-sm font-bold text-slate-800">연결 정보</h3><button className="min-h-10 rounded-lg border border-slate-300 px-3 text-sm font-semibold disabled:opacity-50" disabled={!state.configured || Boolean(storageError) || busy || editing} onClick={() => void testConnection()} type="button">{busy ? "처리 중…" : "연결 테스트"}</button></div>
       <dl className="mt-1">{row("연결 상태", !state.configured ? "미등록" : state.credentialError ? "서버 설정 오류" : state.connection ? (connectionLabels[state.connection.status] ?? "기타 오류") : "미확인", state.credentialError ? "text-red-700" : !state.connection ? "text-slate-500" : state.connection.status === "OK" ? "text-emerald-700" : "text-red-700")}{row("응답 시간", state.connection ? `${state.connection.durationMs}ms` : null)}{row("마지막 테스트", state.connection ? new Intl.DateTimeFormat("ko-KR", { timeZone: "Asia/Seoul", dateStyle: "medium", timeStyle: "short" }).format(new Date(state.connection.checkedAt)) : null)}{row("테스트 실행 관리자", state.connection ? `${state.connection.staffName ?? "관리자"} (ID ${state.connection.staffId})` : null)}</dl>
       <p className="mt-2 text-xs text-slate-500">모델 목록 조회를 확인합니다. 답변 생성이나 결제 잔액 확인은 수행하지 않습니다.</p></section>}
     <div className="flex flex-wrap gap-x-4 gap-y-2 border-t border-slate-200 pt-3">{links.map(([label, href]) => <a className="text-sm font-semibold text-blue-700 underline underline-offset-2" href={href} key={href} rel="noopener noreferrer" target="_blank">{label} ↗</a>)}</div>
-    {!editing && error && <p className="mt-3 text-sm text-red-700" role="alert">{error}</p>}
+    {!editing && (error || storageError) && <p className="mt-3 text-sm text-red-700" role="alert">{error || (storageError && API_CREDENTIAL_MESSAGES[storageError])}</p>}
     {!editing && message && <p className="mt-3 text-sm text-emerald-800" role="status">{message}</p>}
     {editing && state && <div className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/55 p-3" onClick={close}>
       <section aria-labelledby="openai-edit-title" aria-modal="true" className="flex max-h-[min(90dvh,48rem)] w-full max-w-lg flex-col overflow-hidden rounded-2xl bg-white shadow-2xl" onClick={event => event.stopPropagation()} role="dialog">
@@ -111,14 +112,14 @@ export default function OpenAiApiManagement() {
             {field === "loginMethod" ? <select className="mt-1 min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 font-normal" onChange={event => setInfo(value => ({ ...value, [field]: event.target.value }))} value={info[field]}><option value="">선택 안 함</option>{["Google", "이메일", "Microsoft", "Apple", "기타"].map(item => <option key={item}>{item}</option>)}</select>
               : <input autoComplete="off" className="mt-1 min-h-11 w-full rounded-lg border border-slate-300 px-3 font-normal" maxLength={100} onChange={event => setInfo(value => ({ ...value, [field]: event.target.value }))} value={info[field]} />}</label>)}
         </fieldset>)}
-          <label className="block text-sm font-semibold text-slate-700">새로운 API 키<input autoComplete="new-password" className="mt-1 min-h-11 w-full rounded-lg border border-slate-300 px-3 font-normal" maxLength={512} onChange={event => setKey(event.target.value)} type="password" value={key} /></label>
+          <label className="block text-sm font-semibold text-slate-700">새로운 API 키<input autoComplete="new-password" className="mt-1 min-h-11 w-full rounded-lg border border-slate-300 px-3 font-normal" disabled={Boolean(storageError)} maxLength={512} onChange={event => setKey(event.target.value)} type="password" value={key} /></label>
           <p className="mt-1 text-xs text-slate-500">새로운 API 키를 입력하지 않으면 기존 API 키가 유지됩니다.</p>
-          <label className="mt-3 flex min-h-11 items-center gap-2 text-sm font-semibold"><input checked={enabled} disabled={busy || (!state.configured && !key)} onChange={event => setEnabled(event.target.checked)} type="checkbox" /> API 사용 허용</label>
-          {state.configured && <button className="min-h-10 text-sm font-semibold text-red-700 underline" disabled={busy} onClick={() => void submit("delete")} type="button">기존 API 키 삭제</button>}
-          {!state.masterKeyConfigured && <p className="mt-2 text-sm text-amber-800">서버에 TDK_API_ENCRYPTION_KEY를 설정해야 키를 저장하거나 사용을 허용할 수 있습니다.</p>}
+          <label className="mt-3 flex min-h-11 items-center gap-2 text-sm font-semibold"><input checked={enabled} disabled={busy || Boolean(storageError) || (!state.configured && !key)} onChange={event => setEnabled(event.target.checked)} type="checkbox" /> API 사용 허용</label>
+          {state.configured && <button className="min-h-10 text-sm font-semibold text-red-700 underline" disabled={busy || Boolean(storageError)} onClick={() => void submit("delete")} type="button">기존 API 키 삭제</button>}
+          {storageError && <p className="mt-2 text-sm text-amber-800" role="alert">{API_CREDENTIAL_MESSAGES[storageError]}</p>}
           <p className="mt-2 text-xs text-slate-500">비밀번호, 전체 카드번호, CVC, PIN, 유효기간과 로그인 토큰은 입력하지 마세요.</p>
           {error && <p className="mt-3 text-sm text-red-700" role="alert">{error}</p>}{conflict && <button className="mt-2 min-h-11 text-sm font-semibold text-blue-700 underline" disabled={busy} onClick={() => void reloadAfterConflict()} type="button">최신 정보 불러오기 (입력 내용 초기화)</button>}{message && <p className="mt-3 text-sm text-emerald-800" role="status">{message}</p>}
-        </div><div className="grid shrink-0 grid-cols-2 gap-2 border-t border-slate-200 p-4"><button className="min-h-12 rounded-xl bg-slate-100 font-bold text-slate-700 disabled:opacity-50" disabled={busy} onClick={close} type="button">취소</button><button className="min-h-12 rounded-xl bg-blue-700 font-bold text-white disabled:opacity-50" disabled={busy} onClick={() => void submit("save")} type="button">{busy ? "저장 중…" : "저장"}</button></div>
+        </div><div className="grid shrink-0 grid-cols-2 gap-2 border-t border-slate-200 p-4"><button className="min-h-12 rounded-xl bg-slate-100 font-bold text-slate-700 disabled:opacity-50" disabled={busy} onClick={close} type="button">취소</button><button className="min-h-12 rounded-xl bg-blue-700 font-bold text-white disabled:opacity-50" disabled={busy || Boolean(storageError && state.configured)} onClick={() => void submit("save")} type="button">{busy ? "저장 중…" : "저장"}</button></div>
       </section></div>}
   </section>;
 }

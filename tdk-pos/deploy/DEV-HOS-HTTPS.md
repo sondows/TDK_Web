@@ -83,8 +83,8 @@ The local root CA is generated anew each time the setup script runs. Reinstall t
 The same `server.cjs` and `dev-https-proxy.cjs` support verified HTTPS for OWNER-only API settings. For the prepared TEST configuration, use the following commands from `tdk-pos` after the existing TEST server has been stopped with approval. The app binds `127.0.0.1:3001` and the TLS front binds `192.168.0.54:3000`. Inspect the existing listener if either port is occupied.
 
 ```powershell
-node --env-file=.env.test-https.local --env-file=.env.test-ai.local deploy/verify-dev-test-db.cjs
-node --env-file=.env.test-https.local --env-file=.env.test-ai.local server.cjs
+node --env-file=.env.test-https.local deploy/verify-dev-test-db.cjs
+node --env-file=.env.test-https.local server.cjs
 ```
 
 In a second terminal:
@@ -93,8 +93,8 @@ In a second terminal:
 node --env-file=.env.test-https.local deploy/dev-https-proxy.cjs
 ```
 
-The ignored `.env.test-https.local` contains TEST DB selection, development mode, disabled paid-test flag, loopback app binding, Secure session cookies, LAN HTTPS origin, local proxy ports and a dedicated shared proxy secret. The separate ignored `.env.test-ai.local` contains the app-only `TDK_API_ENCRYPTION_KEY`. The proxy does not load the app-only file. Ensure inherited environment variables do not override the prepared values. Keep the existing master key after API credentials are stored, and back up the app-only file separately in an encrypted private vault. Restore the same file to recover the stored credentials. Both files should be readable only by the intended local account and system administrators.
+The ignored `.env.test-https.local` contains TEST DB selection, development mode, the disabled paid-test flag, loopback app binding, Secure session cookies, LAN HTTPS origin, local proxy ports and the proxy shared secret. The TEST app reads the existing ignored `.env.test-ai.local` automatically when present and preserves its key. A new TEST installation initializes its key in `%LOCALAPPDATA%\TDKON\Secrets\TDK_POS_TEST\master-key.json`. Restrict both the previous file and the managed store to the intended local account and system administrators. Back up the matching master key in a separate encrypted vault using the [backup and recovery instructions](../docs/openai-api-key-setup.md).
 
 Open `https://192.168.0.54:3000/tdkadm` in a browser that trusts the existing development CA. Use the existing OWNER login and reauthentication flow. The new hostname may require a new local browser device enrollment or login. The API settings route still requires the verified TLS proxy and exact browser Origin. The paid model-test flag remains false.
 
-To return to the original HTTP-only development setup, stop these two TEST processes, then start `npm.cmd run dev` in a fresh terminal without the two explicit env-file arguments. Confirm the connected database is `TDK_POS_TEST` before proceeding. Keep the private files and encrypted credentials intact. API key writes require verified HTTPS, so continue to use the prepared HTTPS commands when managing API credentials.
+To return to the original HTTP-only development setup, stop these two TEST processes, then start `npm.cmd run dev` in a fresh terminal without the explicit env-file argument. Confirm the connected database is `TDK_POS_TEST` before proceeding. Keep the private files and encrypted credentials intact. API key writes require verified HTTPS, so continue to use the prepared HTTPS commands when managing API credentials.

@@ -3,6 +3,7 @@ import { hasVerifiedExternalHttpsIngress } from "@/lib/host-access";
 import { isSameOriginRequest } from "@/lib/kds-device";
 import { deleteOpenAiSettings, getOpenAiAdminState, OpenAiSettingsConflict, OpenAiSettingsError, saveOpenAiSettings } from "@/lib/openai-api-settings";
 import { normalizeOpenAiInfo } from "@/lib/openai-management-model";
+import { ApiMasterKeyError } from "@/lib/api-master-key";
 
 export const dynamic = "force-dynamic";
 const headers = { "Cache-Control": "no-store" };
@@ -26,7 +27,7 @@ export async function GET() {
     const auth = await authorize();
     if (auth.denied) return auth.denied;
     return Response.json({ success: true, ...(await getOpenAiAdminState()) }, { headers });
-  } catch { return Response.json({ success: false, message: "API 설정을 불러오지 못했습니다." }, { status: 503, headers }); }
+  } catch (error) { return Response.json({ success: false, message: error instanceof ApiMasterKeyError ? error.message : "API 설정을 불러오지 못했습니다." }, { status: 503, headers }); }
 }
 
 export async function PUT(request: Request) {
@@ -42,8 +43,9 @@ export async function PUT(request: Request) {
     await saveOpenAiSettings({ apiKey: body.apiKey, enabled: body.enabled, revision: Number(body.revision), info }, auth.actor.staffId);
     return Response.json({ success: true, ...(await getOpenAiAdminState()) }, { headers });
   } catch (error) {
-    return Response.json({ success: false, message: error instanceof OpenAiSettingsError ? error.message : "API 설정을 안전하게 저장하지 못했습니다." },
-      { status: error instanceof OpenAiSettingsConflict ? 409 : error instanceof OpenAiSettingsError ? 400 : 503, headers });
+    const expected = error instanceof OpenAiSettingsError || error instanceof ApiMasterKeyError;
+    return Response.json({ success: false, message: expected ? error.message : "API 설정을 안전하게 저장하지 못했습니다." },
+      { status: error instanceof OpenAiSettingsConflict ? 409 : expected ? 400 : 503, headers });
   }
 }
 
@@ -56,5 +58,5 @@ export async function DELETE(request: Request) {
     if (!body || !Number.isSafeInteger(body.revision) || Number(body.revision) < 0) return Response.json({ success: false, message: "API 설정을 확인해 주세요." }, { status: 400, headers });
     await deleteOpenAiSettings(auth.actor.staffId, Number(body.revision));
     return Response.json({ success: true, ...(await getOpenAiAdminState()) }, { headers });
-  } catch (error) { return Response.json({ success: false, message: error instanceof OpenAiSettingsConflict ? error.message : "API 설정을 삭제하지 못했습니다." }, { status: error instanceof OpenAiSettingsConflict ? 409 : 503, headers }); }
+  } catch (error) { return Response.json({ success: false, message: error instanceof OpenAiSettingsConflict || error instanceof ApiMasterKeyError ? error.message : "API 설정을 삭제하지 못했습니다." }, { status: error instanceof OpenAiSettingsConflict ? 409 : error instanceof ApiMasterKeyError ? 400 : 503, headers }); }
 }

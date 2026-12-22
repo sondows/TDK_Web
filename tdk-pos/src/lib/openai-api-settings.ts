@@ -2,13 +2,13 @@ import "server-only";
 import { eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { aiModelDiscoveries, aiModelDiscoverySnapshots, auditLogs, staff, systemSettings } from "@/db/schema";
-import { decryptOpenAiKey, encryptOpenAiKey, readApiEncryptionKey } from "@/lib/openai-key-crypto";
-import { EMPTY_OPENAI_INFO, OPENAI_INFO_FIELDS, type OpenAiManagementInfo } from "@/lib/openai-management-model";
+import { decryptOpenAiKey, encryptOpenAiKey } from "@/lib/openai-key-crypto";
+import { ApiMasterKeyError, getApiMasterKey, openAiCredential, readApiCiphertext, type ApiCredentialError } from "@/lib/api-master-key";
+import { API_CREDENTIAL_MESSAGES, EMPTY_OPENAI_INFO, OPENAI_INFO_FIELDS, type OpenAiManagementInfo } from "@/lib/openai-management-model";
 import { getCurrentAdminStaff, requireOwnerSecurityAccess } from "@/lib/admin-auth";
 const validModelId = (id: unknown): id is string => typeof id === "string" && /^[A-Za-z0-9_.:-]{1,160}$/.test(id);
 
-const metaKey = "api_openai_v1_meta";
-const chunkKeys = Array.from({ length: 4 }, (_, i) => `api_openai_v1_secret_${i}`);
+const { meta: metaKey, chunks: chunkKeys } = openAiCredential;
 // Only current management fields are read or written. Retired billing rows are preserved.
 const infoKeys = OPENAI_INFO_FIELDS.map(field => `api_openai_v1_info_${field}`);
 const connectionKey = "api_openai_v1_connection";
@@ -19,9 +19,21 @@ type Meta = { enabled: boolean; suffix: string | null; parts: number; revision: 
 const empty: Meta = { enabled: false, suffix: null, parts: 0, revision: 0, keyGeneration: 0 };
 type Row = { settingKey: string; settingValue: string };
 export class OpenAiSettingsError extends Error {
-  constructor(message: string, public readonly reason?: "MASTER_KEY_ERROR" | "DECRYPTION_ERROR") { super(message); }
+  constructor(message: string, public readonly reason?: ApiCredentialError) { super(message); }
 }
 export class OpenAiSettingsConflict extends OpenAiSettingsError {}
+
+async function requireMasterKey(existing: string | null) {
+  const key = await getApiMasterKey();
+  if (existing) {
+    try { decryptOpenAiKey(existing, key); } catch { throw new ApiMasterKeyError("DECRYPTION_ERROR"); }
+  }
+  return key;
+}
+
+function credentialError(error: unknown): ApiCredentialError {
+  return error instanceof ApiMasterKeyError ? error.reason : "DECRYPTION_ERROR";
+}
 
 function parseMeta(value: string | undefined): Meta {
   if (!value) return empty;
@@ -34,17 +46,16 @@ function parseMeta(value: string | undefined): Meta {
       !(meta.suffix === null || (typeof meta.suffix === "string" && /^[\x21-\x7e]{4}$/.test(meta.suffix))) ||
       (meta.parts === 0 && (meta.enabled || meta.suffix !== null)) || (meta.parts > 0 && meta.suffix === null)) throw new Error();
     return meta;
-  } catch { throw new OpenAiSettingsError("저장된 API 설정을 확인해 주세요."); }
+  } catch { throw new ApiMasterKeyError("DECRYPTION_ERROR"); }
 }
 
 function decodeRows(rows: Row[]) {
   const values = new Map(rows.map(row => [row.settingKey, row.settingValue]));
   const meta = parseMeta(values.get(metaKey));
-  const chunks = chunkKeys.slice(0, meta.parts).map(key => values.get(key));
-  if (chunks.some(value => !value)) throw new OpenAiSettingsError("저장된 API 설정을 확인해 주세요.");
+  const encrypted = readApiCiphertext(values, openAiCredential, meta.parts);
   const info = { ...EMPTY_OPENAI_INFO };
   OPENAI_INFO_FIELDS.forEach((field, index) => { info[field] = values.get(infoKeys[index]) ?? ""; });
-  return { meta, encrypted: meta.parts ? chunks.join("") : null, info, connection: values.get(connectionKey), catalog: values.get(catalogKey) };
+  return { meta, encrypted, info, connection: values.get(connectionKey), catalog: values.get(catalogKey) };
 }
 
 function decodeCatalog(value: string | undefined, generation: number) {
@@ -82,7 +93,7 @@ export async function getEnabledOpenAiModelContext() {
   const { meta, encrypted, catalog } = decodeRows(await readRows());
   if (!meta.enabled || !encrypted) return null;
   let master: Buffer;
-  try { master = readApiEncryptionKey(); } catch { throw new OpenAiSettingsError("저장된 OpenAI API 키를 안전하게 불러올 수 없습니다.", "MASTER_KEY_ERROR"); }
+  try { master = await getApiMasterKey(); } catch (error) { throw new OpenAiSettingsError("저장된 OpenAI API 키를 안전하게 불러올 수 없습니다.", credentialError(error)); }
   let key: string;
   try { key = decryptOpenAiKey(encrypted, master); } catch { throw new OpenAiSettingsError("저장된 OpenAI API 키를 안전하게 불러올 수 없습니다.", "DECRYPTION_ERROR"); }
   return { key, keyGeneration: meta.keyGeneration, modelIds: decodeCatalog(catalog, meta.keyGeneration)?.ids ?? [] };
@@ -99,13 +110,8 @@ export async function getOpenAiAdminState() {
   const rows = await readRows();
   const { meta, encrypted, info, connection } = decodeRows(rows);
   const row = rows.find(item => item.settingKey === metaKey);
-  let masterKeyConfigured = false;
-  try { readApiEncryptionKey(); masterKeyConfigured = true; } catch { /* Fail closed. */ }
-  let credentialError: "MASTER_KEY_ERROR" | "DECRYPTION_ERROR" | null = null;
-  if (encrypted) {
-    if (!masterKeyConfigured) credentialError = "MASTER_KEY_ERROR";
-    else { try { decryptOpenAiKey(encrypted, readApiEncryptionKey()); } catch { credentialError = "DECRYPTION_ERROR"; } }
-  }
+  let securityError: ApiCredentialError | null = null;
+  try { await requireMasterKey(encrypted); } catch (error) { securityError = credentialError(error); }
   let connectionState: { status: string; checkedAt: string; durationMs: number; staffId: number } | null = null;
   try {
     const value = connection ? JSON.parse(connection) : null;
@@ -114,7 +120,7 @@ export async function getOpenAiAdminState() {
   } catch { /* Corrupted connection metadata is not trusted. */ }
   const connectionRow = rows.find(item => item.settingKey === connectionKey);
   return { configured: Boolean(encrypted), maskedKey: encrypted && meta.suffix ? `••••••••${meta.suffix}` : null,
-    enabled: Boolean(encrypted && meta.enabled), masterKeyConfigured, credentialError, updatedAt: row?.updatedAt ?? null,
+    enabled: Boolean(encrypted && meta.enabled), masterKeyConfigured: securityError === null, credentialError: securityError, updatedAt: row?.updatedAt ?? null,
     updatedByStaffId: row?.updatedByStaffId ?? null, updatedByName: row?.updatedByName ?? null, revision: meta.revision, info,
     connection: connectionState ? { ...connectionState, staffName: connectionRow?.updatedByName ?? null } : null };
 }
@@ -124,7 +130,7 @@ export async function getEnabledOpenAiApiKey(): Promise<string | null> {
   const { meta, encrypted } = decodeRows(await readRows());
   if (!meta.enabled || !encrypted) return null;
   let master: Buffer;
-  try { master = readApiEncryptionKey(); } catch { throw new OpenAiSettingsError("저장된 OpenAI API 키를 안전하게 불러올 수 없습니다.", "MASTER_KEY_ERROR"); }
+  try { master = await getApiMasterKey(); } catch (error) { throw new OpenAiSettingsError("저장된 OpenAI API 키를 안전하게 불러올 수 없습니다.", credentialError(error)); }
   try { return decryptOpenAiKey(encrypted, master); }
   catch { throw new OpenAiSettingsError("저장된 OpenAI API 키를 안전하게 불러올 수 없습니다.", "DECRYPTION_ERROR"); }
 }
@@ -137,9 +143,9 @@ export async function getOwnerProbeCredential() {
   const { meta, encrypted } = decodeRows(await readRows());
   if (!encrypted) throw new OpenAiSettingsError("API 키가 등록되지 않았습니다.");
   let master: Buffer;
-  try { master = readApiEncryptionKey(); } catch { throw new OpenAiSettingsError("서버 암호화 키를 확인해 주세요.", "MASTER_KEY_ERROR"); }
+  try { master = await getApiMasterKey(); } catch (error) { const reason = credentialError(error); throw new OpenAiSettingsError(API_CREDENTIAL_MESSAGES[reason], reason); }
   let key: string;
-  try { key = decryptOpenAiKey(encrypted, master); } catch { throw new OpenAiSettingsError("저장된 인증정보를 복호화하지 못했습니다.", "DECRYPTION_ERROR"); }
+  try { key = decryptOpenAiKey(encrypted, master); } catch { throw new OpenAiSettingsError(API_CREDENTIAL_MESSAGES.DECRYPTION_ERROR, "DECRYPTION_ERROR"); }
   return { key, generation: meta.keyGeneration, actorId: actor.staffId };
 }
 
@@ -209,11 +215,6 @@ export async function reserveOpenAiProbeAttempt(actorId: number) {
 export async function saveOpenAiSettings(input: { apiKey: string; enabled: boolean; revision: number; info: OpenAiManagementInfo }, actorId: number) {
   const key = input.apiKey;
   if (key && (key.length < 16 || key.length > 512 || !/^[\x21-\x7e]+$/.test(key))) throw new OpenAiSettingsError("API 키 입력값을 확인해 주세요.");
-  let encrypted: string | null = null;
-  if (key) {
-    try { encrypted = encryptOpenAiKey(key, readApiEncryptionKey()); }
-    catch { throw new OpenAiSettingsError("서버 암호화 키를 확인해 주세요."); }
-  }
   await db.transaction(async tx => {
     await tx.insert(systemSettings).values({ settingKey: metaKey, settingValue: JSON.stringify(empty) })
       .onDuplicateKeyUpdate({ set: { settingValue: sql`${systemSettings.settingValue}` } });
@@ -221,12 +222,10 @@ export async function saveOpenAiSettings(input: { apiKey: string; enabled: boole
     const existing = decodeRows(await tx.select({ settingKey: systemSettings.settingKey, settingValue: systemSettings.settingValue })
       .from(systemSettings).where(inArray(systemSettings.settingKey, allKeys)));
     if (input.revision !== existing.meta.revision) throw new OpenAiSettingsConflict("다른 관리자가 설정을 변경했습니다. 다시 불러와 확인해 주세요.");
+    if (input.enabled && !key && !existing.encrypted) throw new OpenAiSettingsError("API 키를 등록한 후 사용을 허용해 주세요.");
+    const master = key || existing.encrypted ? await requireMasterKey(existing.encrypted) : null;
+    const encrypted = key && master ? encryptOpenAiKey(key, master) : null;
     const nextEncrypted = encrypted ?? existing.encrypted;
-    if (input.enabled) {
-      if (!nextEncrypted) throw new OpenAiSettingsError("API 키를 등록한 후 사용을 허용해 주세요.");
-      try { decryptOpenAiKey(nextEncrypted, readApiEncryptionKey()); }
-      catch { throw new OpenAiSettingsError("서버 암호화 키 또는 저장된 인증정보를 확인해 주세요."); }
-    }
     const infoChanged = OPENAI_INFO_FIELDS.some(field => input.info[field] !== existing.info[field]);
     const actions = [...(encrypted ? [existing.encrypted ? "CHANGE" : "REGISTER"] : []),
       ...(infoChanged ? ["INFO_UPDATE"] : []),
@@ -259,8 +258,10 @@ export async function deleteOpenAiSettings(actorId: number, revision: number) {
     const [row] = await tx.select().from(systemSettings).where(eq(systemSettings.settingKey, metaKey)).for("update");
     const meta = parseMeta(row?.settingValue);
     if (meta.revision !== revision) throw new OpenAiSettingsConflict("다른 관리자가 설정을 변경했습니다. 다시 불러와 확인해 주세요.");
-    if (!row) return;
-    if (!meta.parts && !meta.enabled) return;
+    const existing = decodeRows(await tx.select({ settingKey: systemSettings.settingKey, settingValue: systemSettings.settingValue })
+      .from(systemSettings).where(inArray(systemSettings.settingKey, [metaKey, ...chunkKeys])));
+    if (!existing.encrypted) return;
+    await requireMasterKey(existing.encrypted);
     await tx.delete(systemSettings).where(inArray(systemSettings.settingKey, chunkKeys));
     await tx.delete(systemSettings).where(inArray(systemSettings.settingKey, [connectionKey, catalogKey]));
     await tx.update(systemSettings).set({ settingValue: JSON.stringify({ ...empty, revision: meta.revision + 1, keyGeneration: meta.keyGeneration + 1 }), updatedAt: new Date(), updatedByStaffId: actorId }).where(eq(systemSettings.settingKey, metaKey));

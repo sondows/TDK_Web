@@ -19,3 +19,7 @@ export function normalizeOpenAiInfo(input: unknown): OpenAiManagementInfo | null
   if (!['', 'Google', '이메일', 'Microsoft', 'Apple', '기타'].includes(info.loginMethod)) return null;
   return info;
 }
+export const API_CREDENTIAL_MESSAGES = {
+  MASTER_KEY_ERROR: "API 보안 저장소에 문제가 발생했습니다. 서버 설정을 확인해 주세요.",
+  DECRYPTION_ERROR: "저장된 API 인증정보를 읽을 수 없습니다. 기존 API 보안 저장소를 복구해 주세요.",
+} as const;

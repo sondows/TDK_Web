@@ -23,6 +23,9 @@ assert.equal(process.env.AI_ASSISTANT_PAID_TEST_ENABLED, "false");
 assert.ok(/^[a-f0-9]{64}$/i.test(process.env.TDK_API_ENCRYPTION_KEY ?? ""), "TEST master key format invalid");
 assert.ok(/^[a-f0-9]{64}$/i.test(process.env.TDK_TEST_HTTPS_PROXY_SECRET ?? ""), "TEST proxy secret format invalid");
 const liveHttps = process.argv.includes("--live-https");
+const liveCredentialWrite = process.argv.includes("--live-credential-write");
+assert.ok(!liveCredentialWrite || liveHttps, "Live synthetic writes require TEST HTTPS");
+const credentialScope = "setting_key LIKE 'api#_openai#_v1#_%' ESCAPE '#'";
 const configuredOrigin = new URL(process.env.TDK_TEST_HTTPS_ORIGIN);
 const base = liveHttps ? configuredOrigin : new URL("http://localhost:3000");
 const directory = join(process.env.LOCALAPPDATA, "TDKON", "DevHttps");
@@ -73,7 +76,7 @@ const loginId = tag.toLowerCase();
 const pin = String(100000 + randomBytes(3).readUIntBE(0, 3) % 900000);
 const password = `Synthetic!${randomBytes(16).toString("hex")}`;
 const originalFetch = globalThis.fetch;
-let staffId, ordinaryId, trustId, sessionId, ordinaryTrustId, ordinarySessionId, before;
+let staffId, ordinaryId, trustId, sessionId, ordinaryTrustId, ordinarySessionId, before, liveFixtureStarted;
 const listen = server => new Promise((resolve, reject) => {
   server.once("error", reject);
   server.listen(0, "127.0.0.1", () => resolve(server.address().port));
@@ -172,6 +175,10 @@ async function verifyIsolatedSave(cookie, ordinaryCookie) {
 try {
   assert.equal((await db.query("SELECT DATABASE() name"))[0][0].name, "TDK_POS_TEST");
   before = await snapshot();
+  if (liveCredentialWrite) {
+    const [rows] = await db.query(`SELECT COUNT(*) AS count FROM system_settings WHERE ${credentialScope}`);
+    assert.equal(Number(rows[0].count), 0, "Existing OpenAI settings must not be changed by this browser test");
+  }
   async function createFixture(owner) {
     const [person] = await db.execute("INSERT INTO staff(staff_code,name,role,is_active,admin_enabled,security_password_hash) VALUES (?,?,'MANAGER',1,1,'synthetic')", [`${tag}${owner ? "O" : "N"}`, tag]);
     const id = person.insertId;
@@ -207,7 +214,7 @@ try {
   assert.equal(policy.data.enforcement, "NOT_ENFORCED");
   assert.equal((await get("/api/admin/ai/models")).status, 200);
   assert.equal((await get("/api/admin/ai/costs?view=usage")).status, 200);
-  await verifyIsolatedSave(cookie, ordinaryCookie);
+  if (!liveCredentialWrite && !process.argv.includes("--browser-readiness-only")) await verifyIsolatedSave(cookie, ordinaryCookie);
   if (!liveHttps) {
     console.log("PASS existing HTTP TEST server: master missing, same-origin write denied, OWNER/reauth and paid blocking verified");
   } else {
@@ -235,12 +242,10 @@ try {
         assert.equal(adminSession?.secure, true);
         assert.equal(adminSession?.httpOnly, true);
         await navigate("/tdkadm/security/api");
-        await wait('!!document.querySelector("#owner-security-password")', "OWNER reauthentication prompt");
-        await evaluate(`(() => {
-          const input = document.querySelector("#owner-security-password");
-          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, ${JSON.stringify(password)});
-          input.dispatchEvent(new Event("input", { bubbles: true }));
-        })()`);
+        const passwordInput = 'document.querySelector("#owner-security-password")';
+        await wait(`!!(${passwordInput}) && Object.keys(${passwordInput}).some(key=>key.startsWith("__reactProps$"))`, "hydrated OWNER reauthentication prompt");
+        await evaluate(`(${passwordInput}).focus()`);
+        await send("Input.insertText", { text: password });
         await wait(`!!(${button("인증")})`, "OWNER reauthentication button enabled");
         await click(button("인증"));
         await wait(`${card}?.innerText.includes("API 키 등록 상태")`, "HTTPS API management");
@@ -255,7 +260,43 @@ try {
         const response = await send("Runtime.evaluate", { expression: `fetch("/api/admin/security/openai",{method:"PUT",headers:{"Content-Type":"application/json"},body:"{}"}).then(async r=>({status:r.status,message:(await r.json()).message}))`, awaitPromise: true, returnByValue: true });
         assert.equal(response.result.value.status, 400);
         assert.match(response.result.value.message, /API 설정을 확인/);
-        await click(button("취소", dialog));
+        if (liveCredentialWrite) {
+          assert.equal(current.data.configured, false);
+          const [existing] = await db.query(`SELECT COUNT(*) AS count FROM system_settings WHERE ${credentialScope}`);
+          assert.equal(Number(existing[0].count), 0, "Credential settings must remain empty before the synthetic save");
+          const { decryptOpenAiKey } = await import("../src/lib/openai-key-crypto.ts");
+          const keyInput = `(${dialog}).querySelector('input[type=password]')`;
+          async function saveSynthetic(suffix) {
+            const synthetic = `sk-test-${randomBytes(24).toString("hex")}-${suffix}`;
+            await wait(`!!(${keyInput}) && Object.keys(${keyInput}).some(key=>key.startsWith("__reactProps$"))`, "hydrated API key input");
+            assert.equal(await evaluate(`(${dialog}).querySelector('input[type=checkbox]').checked`), false);
+            await evaluate(`(${keyInput}).focus()`);
+            await send("Input.insertText", { text: synthetic });
+            await click(button("저장", dialog));
+            await wait(`!(${dialog}) && (${card})?.innerText.includes("••••••••${suffix}") && (${card})?.innerText.includes("OpenAI 관리 정보를 저장했습니다.")`, "masked credential and save confirmation");
+            const latest = await get(endpoint.pathname);
+            assert.equal(latest.status, 200);
+            assert.equal(latest.data.maskedKey, `••••••••${suffix}`);
+            assert.equal(latest.data.enabled, false);
+            assert.equal(latest.data.connection, null);
+            assert.ok(!JSON.stringify(latest.data).includes(synthetic), "API response must not expose the credential");
+            const [chunks] = await db.execute("SELECT setting_value FROM system_settings WHERE setting_key LIKE 'api#_openai#_v1#_secret#_%' ESCAPE '#' AND updated_by_staff_id=? ORDER BY setting_key", [staffId]);
+            const ciphertext = chunks.map(row => row.setting_value).join("");
+            assert.ok(ciphertext && ciphertext !== synthetic, "Expected encrypted credential rows");
+            assert.ok(decryptOpenAiKey(ciphertext, Buffer.from(master, "hex")) === synthetic, "Stored ciphertext must decrypt to the synthetic key");
+            return latest.data.revision;
+          }
+          liveFixtureStarted = true;
+          const firstRevision = await saveSynthetic("v401");
+          console.log("PASS live TEST ADM browser registered and verified an encrypted synthetic credential");
+          await click(button("수정", card));
+          await wait(`${dialog}?.innerText.includes("새로운 API 키")`, "second edit dialog");
+          const secondRevision = await saveSynthetic("v402");
+          assert.equal(secondRevision, firstRevision + 1);
+          console.log("PASS live TEST ADM browser replaced the credential in the same server session");
+        } else {
+          await click(button("취소", dialog));
+        }
         if (current.data.configured) assert.ok(await evaluate(`${card}?.innerText.includes(${JSON.stringify(current.data.maskedKey)})`));
         await navigate("/tdkadm/ai/models");
         await wait('document.body.innerText.includes("AI 모델 관리")', "HTTPS model management");
@@ -266,6 +307,20 @@ try {
       });
   }
 } finally {
+  let fixtureCleanupError;
+  if (liveFixtureStarted && staffId) {
+    try {
+      await db.beginTransaction();
+      const [rows] = await db.query(`SELECT updated_by_staff_id FROM system_settings WHERE ${credentialScope} FOR UPDATE`);
+      if (rows.some(row => String(row.updated_by_staff_id) !== String(staffId))) throw Error("Another administrator changed the OpenAI settings. No credential rows were removed.");
+      await db.execute(`DELETE FROM system_settings WHERE ${credentialScope} AND updated_by_staff_id=?`, [staffId]);
+      await db.execute("DELETE FROM audit_logs WHERE staff_id=? AND entity_type='EXTERNAL_API' AND action_type IN ('API_REGISTER','API_CHANGE')", [staffId]);
+      await db.commit();
+    } catch (error) {
+      await db.rollback();
+      fixtureCleanupError = error;
+    }
+  }
   for (const [id, sid, tid] of [[staffId, sessionId, trustId], [ordinaryId, ordinarySessionId, ordinaryTrustId]]) {
     if (sid) await db.execute("DELETE FROM staff_sessions WHERE staff_session_id=? AND staff_id=?", [sid, id]);
     if (id === staffId && liveHttps && tid) {
@@ -276,6 +331,7 @@ try {
     if (id) { await db.execute("DELETE FROM admin_security_owners WHERE staff_id=?", [id]); await db.execute("DELETE FROM staff WHERE staff_id=? AND name=?", [id, tag]); }
   }
   try {
+    if (fixtureCleanupError) throw fixtureCleanupError;
     if (before) { assert.deepEqual(await snapshot(), before); console.log(`PASS ${protectedTables.length} protected TEST DB table hashes equal`); }
   } finally { await db.end(); }
 }

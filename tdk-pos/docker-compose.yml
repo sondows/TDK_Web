@@ -8,12 +8,19 @@ services:
     env_file:
       - .env.production
     environment:
+      TDK_API_SECRET_SCOPE: PRODUCTION
+      TDK_API_SECRET_DIRECTORY: /run/tdkon-api-secrets
       QR_TITLE_IMAGE_STORAGE_PATH: /app/storage/qr-title
       QR_NOTICE_IMAGE_STORAGE_PATH: /app/storage/qr-notices
       TDKTV_IMAGE_STORAGE_PATH: /app/storage/tdktv-images
       WEBTOON_IMAGE_STORAGE_PATH: /app/storage/webtoons
     network_mode: host
     volumes:
+      - type: bind
+        source: /volume1/tdk-pos-api-secrets/production
+        target: /run/tdkon-api-secrets
+        bind:
+          create_host_path: false
       - ./public/uploads/menu:/app/public/uploads/menu
       - ./storage/receipt-logo:/app/storage/receipt-logo
       - ./storage/qr-title:/app/storage/qr-title
