@@ -2,7 +2,7 @@ import "server-only";
 import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { aiBudgetPeriods, aiCostReservations, aiDispatchRequests } from "@/db/schema";
-import { lockedBudget, assertReservationTotals } from "@/lib/ai-cost-reservation";
+import { lockedBudget, assertReservationTotals, transientDbLock } from "@/lib/ai-cost-reservation";
 import { actualCostNanoUsd } from "@/lib/ai-cost-settlement-model";
 import { isDispatchDigest } from "@/lib/ai-dispatch-fingerprint";
 import { actualApprovedCacheCost } from "@/lib/ai-admin-cache-cost";
@@ -15,7 +15,7 @@ const identifier = (s: unknown): s is string => typeof s === "string" && /^[A-Za
 /** Internal only: future caller must verify provenance and authorization; never expose as a client API. */
 export async function settleAiCost(input: { requestId: string; subjectHash: string; fingerprint: string; responseId: string; responseModel: string; usage: Usage | null }) {
   if (!identifier(input.requestId) || !identifier(input.responseId) || typeof input.responseModel !== "string" || !/^[A-Za-z0-9_.:-]{1,160}$/.test(input.responseModel) || !isDispatchDigest(input.subjectHash) || !isDispatchDigest(input.fingerprint)) throw new Error("INVALID_SETTLEMENT");
-  return db.transaction(async tx => {
+  const settle=() => db.transaction(async tx => {
     const [hint] = await tx.select().from(aiCostReservations).where(eq(aiCostReservations.requestId, input.requestId));
     if (!hint || (hint.area !== "ADMIN" && hint.area !== "CUSTOMER")) throw new Error("SETTLEMENT_NOT_FOUND_OR_DENIED");
     const global = await lockedBudget(tx, hint.periodKey, "GLOBAL"), area = await lockedBudget(tx, hint.periodKey, hint.area);
@@ -55,4 +55,8 @@ export async function settleAiCost(input: { requestId: string; subjectHash: stri
     await tx.update(aiDispatchRequests).set({ state: "SETTLED", responseId: input.responseId, responseModel: input.responseModel, inputTokens: input.usage!.inputTokens, cachedInputTokens: input.usage!.cachedInputTokens, outputTokens: input.usage!.outputTokens, reasoningTokens: input.usage!.reasoningTokens, totalTokens: input.usage!.totalTokens, receivedAt: new Date(), actualNanoUsd: cost, settlementFingerprint: resultHash, reservationOverrun: overrun ? 1 : 0, settledAt: new Date(), uncertaintyCode: null, updatedAt: new Date() }).where(eq(aiDispatchRequests.requestId, input.requestId));
     return { status: "SETTLED" as const, duplicate: false, actualNanoUsd: cost, overrun };
   });
+  for (let attempt=0;;attempt++) {
+    try { return await settle(); }
+    catch(error) { if(attempt>=2 || !transientDbLock(error)) throw error; }
+  }
 }

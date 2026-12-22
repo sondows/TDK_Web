@@ -4,20 +4,32 @@ import { db } from "@/db";
 import { aiBudgetPeriods, aiCostReservations, aiDispatchRequests, auditLogs } from "@/db/schema";
 import { currentAiBudgetPeriod } from "@/lib/ai-budget-clock";
 import { validateBudgetChange } from "@/lib/ai-budget-edit-model";
+import { getAiDailyCostInTransaction } from "@/lib/ai-daily-cost";
 
 /** A period is the reservation's Seoul month; totals already include both areas. */
 export async function getAiCostDashboard() {
   const period = currentAiBudgetPeriod();
   return db.transaction(async tx => {
-    const budgets = await tx.select({ area: aiBudgetPeriods.area, budget: aiBudgetPeriods.budgetNanoUsd,
+    // A daily-data error is explicit and must not make the existing monthly view disappear.
+    const daily = await getAiDailyCostInTransaction(tx).then(value=>({status:"OK" as const,...value}))
+      .catch((error:unknown)=>({status:"UNAVAILABLE" as const,enforcement:"UNKNOWN" as const,
+        reason:error instanceof Error && ["DAILY_BUDGET_TIMEZONE_UNCONFIRMED","DAILY_COST_ORIGIN_UNCONFIRMED","DAILY_COST_UNCONFIRMED","DAILY_BUDGET_CORRUPT","PRIOR_PERIOD_RESERVATION_UNSETTLED"].includes(error.message) ? error.message : "DAILY_COST_UNAVAILABLE"}));
+    const budgets = await tx.select({ area: aiBudgetPeriods.area, budget: aiBudgetPeriods.budgetNanoUsd, requestCap: aiBudgetPeriods.requestCapNanoUsd,
       spent: aiBudgetPeriods.spentNanoUsd, reserved: aiBudgetPeriods.reservedNanoUsd, revision: aiBudgetPeriods.revision }).from(aiBudgetPeriods).where(eq(aiBudgetPeriods.periodKey, period));
     const calls = await tx.select({ area: aiCostReservations.area, count: sql<number>`count(*)` }).from(aiCostReservations)
       .innerJoin(aiDispatchRequests, eq(aiDispatchRequests.requestId, aiCostReservations.requestId))
       .where(and(eq(aiCostReservations.periodKey, period), sql`${aiDispatchRequests.state} IN ('DISPATCHING','RESPONSE_RECEIVED','SETTLED','UNKNOWN')`))
       .groupBy(aiCostReservations.area);
-    return { period, areas: ["GLOBAL", "ADMIN", "CUSTOMER"].map(area => {
+    return { period, daily, areas: ["GLOBAL", "ADMIN", "CUSTOMER"].map(area => {
       const row = budgets.find(item => item.area === area);
-      return { area, budget: row?.budget ?? null, spent: row?.spent ?? null, reserved: row?.reserved ?? null, revision: row?.revision ?? null,
+      let remaining: string | null = null;
+      if (row?.budget !== null && row?.budget !== undefined && /^(0|[1-9]\d{0,29})$/.test(row.budget) && /^(0|[1-9]\d{0,29})$/.test(row.spent) && /^(0|[1-9]\d{0,29})$/.test(row.reserved)) {
+        const left=BigInt(row.budget)-BigInt(row.spent)-BigInt(row.reserved);
+        remaining=(left>BigInt(0)?left:BigInt(0)).toString();
+      }
+      const reservationPolicy = !row || row.budget === null || row.requestCap === null ? "UNCONFIGURED" : row.budget === "0" || row.requestCap === "0" ? "BLOCKED" : "CONFIGURED";
+      return { area, budget: row?.budget ?? null, spent: row?.spent ?? null, reserved: row?.reserved ?? null, revision: row?.revision ?? null, reservationPolicy,
+        remaining,
         calls: area === "GLOBAL" ? null : Number(calls.find(item => item.area === area)?.count ?? 0) };
     }), openAi: { status: "NOT_QUERIED" as const, amount: null, checkedAt: null }, exchangeRate: null };
   });

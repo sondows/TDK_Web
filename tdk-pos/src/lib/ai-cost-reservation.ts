@@ -1,9 +1,10 @@
 import "server-only";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { aiBudgetPeriods, aiCostReservations, aiDispatchRequests } from "@/db/schema";
 import { classifyAiCallPurpose, type AiCallPurpose } from "@/lib/ai-call-purpose";
-import { checkBudgetReservation, maximumCostNanoUsd } from "@/lib/ai-cost-reservation-model";
+import { checkBudgetReservation, checkDailyBudgetReservation, maximumCostNanoUsd, seoulBudgetDay } from "@/lib/ai-cost-reservation-model";
+import { assertNoOtherMonthOpenReservationsForUpdate, ensureAiDailyOriginForUpdate, getAiDailyBudgetForUpdate, getAiDailyCostInTransaction, invalidateAiDailyOriginForUpdate } from "@/lib/ai-daily-cost";
 import { getAdminCostContext, getCustomerCostContext } from "@/lib/ai-cost-reservation-context";
 import { currentAiBudgetPeriod } from "@/lib/ai-budget-clock";
 import { parseModelUsd } from "@/lib/ai-model-policy";
@@ -20,6 +21,14 @@ function tableMissing(error: unknown): boolean {
     const item = current as { code?: unknown; errno?: unknown; cause?: unknown };
     if (item.code === "ER_NO_SUCH_TABLE" || item.errno === 1146) return true;
     current = item.cause;
+  }
+  return false;
+}
+export function transientDbLock(error: unknown): boolean {
+  for (let current=error,depth=0;current && typeof current==="object" && depth<6;depth++) {
+    const item=current as {code?:unknown;errno?:unknown;cause?:unknown};
+    if (item.code==="ER_LOCK_DEADLOCK" || item.code==="ER_LOCK_WAIT_TIMEOUT" || item.errno===1213 || item.errno===1205) return true;
+    current=item.cause;
   }
   return false;
 }
@@ -54,7 +63,8 @@ export async function reserveAiCost(input: { requestId: string; purpose: AiCallP
       !(input.actorStaffId === null || Number.isSafeInteger(input.actorStaffId) && input.actorStaffId > 0)) return reject("INVALID_REQUEST");
   const purpose = profile.purpose;
   const periodKey = currentAiBudgetPeriod();
-  return db.transaction(async tx => {
+  const dayKey = seoulBudgetDay(new Date()).periodKey;
+  const reserve=() => db.transaction(async tx => {
     const context = purpose === "ORDER" || purpose === "TRANSLATION" ? await getCustomerCostContext(tx, purpose) : await getAdminCostContext(tx, purpose, input.actorStaffId);
     const { modelId, outputTokenBound, keyGeneration, priceVersion, modelRevision, inputUsd, outputUsd } = context;
     if (profile.area === "ADMIN" && (parseCacheWriteUsd(context.cacheWrite30mUsd) === null || context.cacheWriteCondition !== "STANDARD_30M" || !context.cachedInputUsd)) return reject("CACHE_WRITE_APPROVAL_UNAVAILABLE");
@@ -79,6 +89,13 @@ export async function reserveAiCost(input: { requestId: string; purpose: AiCallP
       }
       return { requestId: existing.requestId, status: existing.status, periodKey, maxNanoUsd, duplicate: true };
     }
+    // Lock older reservations before dispatch rows, matching settlement's order.
+    try { await assertNoOtherMonthOpenReservationsForUpdate(tx,periodKey); }
+    catch(error) {
+      if(transientDbLock(error)) throw error;
+      if(error instanceof Error && error.message==="PRIOR_PERIOD_RESERVATION_UNSETTLED") return reject("PRIOR_PERIOD_RESERVATION_UNSETTLED");
+      return reject("DAILY_BUDGET_UNAVAILABLE");
+    }
     // Any unresolved reservation overrun is a global safety stop, including later months.
     try {
       const [overrun] = await tx.select().from(aiDispatchRequests).where(eq(aiDispatchRequests.reservationOverrun, 1)).for("update");
@@ -88,9 +105,36 @@ export async function reserveAiCost(input: { requestId: string; purpose: AiCallP
     }
     const result = checkBudgetReservation(global, area, maxNanoUsd);
     if (result !== "OK") return reject(result === "LIMIT" ? "BUDGET_LIMIT" : "BUDGET_UNCONFIGURED");
+    if (currentAiBudgetPeriod() !== periodKey || seoulBudgetDay(new Date()).periodKey !== dayKey) return reject("BUDGET_PERIOD_CHANGED");
+    let dayOffset: number | null = null;
+    try {
+      const dailySetting=await getAiDailyBudgetForUpdate(tx);
+      if (dailySetting.budget !== null) {
+        // Locking reads are essential under REPEATABLE READ after earlier policy reads.
+        const daily=await getAiDailyCostInTransaction(tx,new Date(),true);
+        if (daily.periodKey !== dayKey || daily.budget !== dailySetting.budget) return reject("BUDGET_PERIOD_CHANGED");
+        await ensureAiDailyOriginForUpdate(tx,periodKey,daily.databaseOffsetMinutes);
+        const check=checkDailyBudgetReservation(daily.budget,daily.spent,daily.reserved,maxNanoUsd);
+        if(check !== "OK") return reject(check === "LIMIT" ? "DAILY_BUDGET_LIMIT" : "DAILY_BUDGET_UNAVAILABLE");
+        dayOffset=daily.databaseOffsetMinutes;
+      } else await invalidateAiDailyOriginForUpdate(tx);
+    } catch(error) {
+      if(transientDbLock(error)) throw error;
+      if(error instanceof AiReservationError) throw error;
+      if(error instanceof Error && error.message==="DAILY_COST_ORIGIN_UNCONFIRMED") return reject("DAILY_COST_ORIGIN_UNCONFIRMED");
+      if(error instanceof Error && error.message==="PRIOR_PERIOD_RESERVATION_UNSETTLED") return reject("PRIOR_PERIOD_RESERVATION_UNSETTLED");
+      return reject("DAILY_BUDGET_UNAVAILABLE");
+    }
+    if (currentAiBudgetPeriod() !== periodKey || seoulBudgetDay(new Date()).periodKey !== dayKey) return reject("BUDGET_PERIOD_CHANGED");
     await tx.insert(aiCostReservations).values({ requestId: input.requestId, purpose, area: profile.area, periodKey, modelId,
       priceVersion, modelRevision, keyGeneration, inputUsd, outputUsd, cacheWrite30mUsd: profile.area === "ADMIN" ? context.cacheWrite30mUsd : null, cacheWriteCondition: profile.area === "ADMIN" ? context.cacheWriteCondition : null,
       inputTokenBound: input.inputTokenBound, outputTokenBound, maxNanoUsd, actorStaffId: input.actorStaffId });
+    if (dayOffset !== null) {
+      // The DB clock determines created_at. Roll back if it crossed midnight or differs from the application clock.
+      const [created]=await tx.select({day:sql<string>`DATE_FORMAT(DATE_ADD(${aiCostReservations.createdAt}, INTERVAL ${540-dayOffset} MINUTE), '%Y-%m-%d')`})
+        .from(aiCostReservations).where(eq(aiCostReservations.requestId,input.requestId)).for("update");
+      if (!created || created.day !== dayKey) return reject("BUDGET_PERIOD_CHANGED");
+    }
     if (binding) await tx.insert(aiDispatchRequests).values({ requestId: input.requestId, ...binding, cachedInputUsd: context.cachedInputUsd ?? null, cacheStatus: context.cacheStatus ?? null, chargesVerified: context.chargesVerified === true ? 1 : null });
     for (const row of [global, area]) {
       const next = numeric(row.reservedNanoUsd) + numeric(maxNanoUsd);
@@ -100,12 +144,17 @@ export async function reserveAiCost(input: { requestId: string; purpose: AiCallP
     }
     return { requestId: input.requestId, status: "RESERVED" as const, periodKey, maxNanoUsd, duplicate: false };
   });
+  // Transactions end before retrying; no provider request has been sent.
+  for (let attempt=0;;attempt++) {
+    try { return await reserve(); }
+    catch(error) { if(attempt>=2 || !transientDbLock(error)) throw error; }
+  }
 }
 
 /** Release only an explicitly not-sent reservation; unknown/sent costs stay reserved. */
 export async function releaseAiCost(requestId: string) {
   if (typeof requestId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(requestId)) return reject("INVALID_REQUEST");
-  return db.transaction(async tx => {
+  const release=() => db.transaction(async tx => {
     const [hint] = await tx.select().from(aiCostReservations).where(eq(aiCostReservations.requestId, requestId));
     if (!hint || (hint.area !== "ADMIN" && hint.area !== "CUSTOMER")) return reject("RESERVATION_NOT_FOUND");
     const global = await lockedBudget(tx, hint.periodKey, "GLOBAL");
@@ -133,4 +182,8 @@ export async function releaseAiCost(requestId: string) {
     if (dispatch) await tx.update(aiDispatchRequests).set({ state: "RELEASED", updatedAt: new Date() }).where(eq(aiDispatchRequests.requestId, requestId));
     return { requestId, status: "RELEASED" as const, duplicate: false };
   });
+  for (let attempt=0;;attempt++) {
+    try { return await release(); }
+    catch(error) { if(attempt>=2 || !transientDbLock(error)) throw error; }
+  }
 }

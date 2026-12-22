@@ -42,9 +42,9 @@ try {
     await tx.insert(schema.aiModelDiscoveries).values({keyGeneration:generation,modelId:id,checkedAt:now});
     await management.updateManagedModel(update,actorId);
     const policy = purpose => management.getManagedCallPolicyInTransaction(tx,{modelId:id,purpose,keyGeneration:generation});
-    assert.ok((await policy("ORDER")).reasons.includes("SAFETY_CAPS_UNSET"));
+    assert.equal((await policy("ORDER")).allowed,true);
     await caps.saveManagedPriceCaps({revision:0,maxInputUsd:"0.05",maxCachedInputUsd:"0.01",maxOutputUsd:"0.50"},actorId);
-    assert.ok((await policy("ORDER")).reasons.includes("PRICE_CAP_EXCEEDED"));
+    assert.equal((await policy("ORDER")).allowed,true);
     await caps.saveManagedPriceCaps({revision:1,maxInputUsd:"0.10",maxCachedInputUsd:"0.01",maxOutputUsd:"0.50"},actorId);
     assert.equal((await policy("ORDER")).allowed,true);
     assert.equal((await policy("TRANSLATION")).allowed,true);
@@ -68,7 +68,7 @@ try {
     assert.equal((await provider.generateOpenAiText({purpose:"ORDER",instructions:"test",message:"test"})).record.success,false);
     const newer = await management.approveManualManagedPrice({...manual,revision:3,currentPriceVersion:version,pendingReviews:[{reviewId:pending.reviewId,revision:0}],inputUsd:"0.11",effectiveFrom:"2026-02-01T00:00:00Z"},actorId);
     assert.notEqual(newer.priceVersion,version);
-    assert.ok((await policy("ORDER")).reasons.includes("PRICE_CAP_EXCEEDED"));
+    assert.equal((await policy("ORDER")).allowed,true);
     await caps.saveManagedPriceCaps({revision:2,maxInputUsd:"0.11",maxCachedInputUsd:"0.01",maxOutputUsd:"0.50"},actorId);
     assert.equal((await policy("ORDER")).allowed,true);
     assert.equal((await policy("ORDER")).priceVersion,newer.priceVersion);
@@ -102,6 +102,13 @@ try {
     assert.equal((await policy("ORDER")).allowed,true); assert.equal((await policy("TRANSLATION")).allowed,false);
     assert.equal((await provider.generateOpenAiText({purpose:"TRANSLATION",instructions:"test",message:"test"})).record.success,false);
     await management.updateManagedModel({...update,revision:7,enabled:false,orderEnabled:false,translationEnabled:false},actorId);
+    assert.equal((await policy("TRANSLATION")).allowed,false);
+    await management.setManagedModelEnabled({modelId:id,revision:8,enabled:true},actorId);
+    model = (await management.listManagedModels(id)).models[0];
+    assert.deepEqual([model.enabled,model.orderEnabled,model.translationEnabled],[1,0,0]);
+    assert.equal((await policy("ORDER")).allowed,false);
+    await assert.rejects(management.setManagedModelEnabled({modelId:id,revision:8,enabled:false},actorId),management.ModelConflict);
+    await management.setManagedModelEnabled({modelId:id,revision:9,enabled:false},actorId);
     assert.equal((await policy("TRANSLATION")).allowed,false);
     assert.equal((await provider.generateOpenAiText({purpose:"TRANSLATION",instructions:"test",message:"test"})).record.success,false);
     assert.equal(calls,2);

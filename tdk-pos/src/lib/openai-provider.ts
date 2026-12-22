@@ -3,6 +3,8 @@ import { getEnabledOpenAiApiKey, getEnabledOpenAiModelContext, getOpenAiAdminSta
 import { getAiRuntimeSettings, getAiSettingsForCallInTransaction } from "@/lib/ai-settings";
 import { db } from "@/db";
 import { getManagedCallPolicyInTransaction } from "@/lib/ai-model-management";
+import type { AssistantProviderResult } from "@/lib/ai-access-counted-mock";
+import { MAX_ASSISTANT_RESPONSE_CHARS, type buildAssistantResponsesRequest } from "@/lib/ai-public-request-model";
 
 export type OpenAiErrorCode = "KEY_MISSING" | "API_DISABLED" | "SERVICE_DISABLED" | "MASTER_KEY_ERROR" | "DECRYPTION_ERROR" | "AUTH_FAILED" | "FORBIDDEN" | "MODEL_UNAVAILABLE" | "RATE_LIMIT" | "QUOTA_EXCEEDED" | "SERVER_ERROR" | "NETWORK_ERROR" | "TIMEOUT" | "CANCELLED" | "INVALID_RESPONSE" | "UNKNOWN";
 export class OpenAiFailure extends Error {
@@ -35,19 +37,26 @@ function safeId(value: unknown): string | null {
 function count(value: unknown): number | null {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
-export function parseOpenAiTextResponse(body: unknown) {
+function readOpenAiResponse(body: unknown) {
   const result = body as { id?: unknown; model?: unknown; status?: unknown; output?: Array<{ type?: unknown; content?: Array<{ type?: unknown; text?: unknown }> }>;
+    incomplete_details?: { reason?: unknown };
     usage?: { input_tokens?: unknown; output_tokens?: unknown; total_tokens?: unknown; input_tokens_details?: { cached_tokens?: unknown }; output_tokens_details?: { reasoning_tokens?: unknown } } } | null;
-  if (!result || result.status !== "completed" || !Array.isArray(result.output) || !safeId(result.id) || !safeId(result.model)) throw new OpenAiFailure("INVALID_RESPONSE");
+  if (!result || !Array.isArray(result.output) || !safeId(result.id) || !safeId(result.model)) throw new OpenAiFailure("INVALID_RESPONSE");
   const pieces: string[] = [];
   for (const item of result.output) if (item && item.type === "message" && Array.isArray(item.content)) {
     for (const part of item.content) if (part && part.type === "output_text" && typeof part.text === "string") pieces.push(part.text);
   }
-  if (!pieces.length) throw new OpenAiFailure("INVALID_RESPONSE");
   const u = result.usage;
   const usage: OpenAiUsage | null = u ? { input: count(u.input_tokens), cachedInput: count(u.input_tokens_details?.cached_tokens),
     output: count(u.output_tokens), reasoning: count(u.output_tokens_details?.reasoning_tokens), total: count(u.total_tokens) } : null;
-  return { text: pieces.join(""), responseId: safeId(result.id)!, responseModel: safeId(result.model)!, usage };
+  return { text: pieces.join(""), responseId: safeId(result.id)!, responseModel: safeId(result.model)!, usage,
+    status: result.status, incompleteReason: result.incomplete_details?.reason };
+}
+
+export function parseOpenAiTextResponse(body: unknown) {
+  const { text, responseId, responseModel, usage, status } = readOpenAiResponse(body);
+  if (status !== "completed" || !text) throw new OpenAiFailure("INVALID_RESPONSE");
+  return { text, responseId, responseModel, usage };
 }
 
 async function request(key: string, path: "models" | "responses", payload: unknown, timeoutMs: number, signal?: AbortSignal) {
@@ -62,7 +71,7 @@ async function request(key: string, path: "models" | "responses", payload: unkno
       headers: { Authorization: `Bearer ${key}`, ...(path === "responses" ? { "Content-Type": "application/json" } : {}) },
       ...(path === "responses" ? { body: JSON.stringify(payload) } : {}), redirect: "error", cache: "no-store", signal: controller.signal });
     const text = await response.text();
-    if (text.length > 2_000_000) throw new OpenAiFailure("INVALID_RESPONSE");
+    if (text.length > MAX_ASSISTANT_RESPONSE_CHARS) throw new OpenAiFailure("INVALID_RESPONSE");
     let body: unknown;
     try { body = JSON.parse(text); } catch { if (!response.ok) throw new OpenAiFailure(classify(response.status, null), safeId(response.headers.get("x-request-id"))); throw new OpenAiFailure("INVALID_RESPONSE"); }
     if (!response.ok) throw new OpenAiFailure(classify(response.status, body), safeId(response.headers.get("x-request-id")));
@@ -87,6 +96,36 @@ export async function requestModelsForOwnerProbe(key: string, signal?: AbortSign
       : /^(?:whisper|tts)-/i.test(id) ? "AUDIO" : /^(?:sora)-/i.test(id) ? "VIDEO" : "UNKNOWN";
     return { id, categoryHint, textSupport: "UNKNOWN" as const };
   }), requestId };
+}
+
+/** The pre-ledger owner probe is retired. Model tests use the common assistant flow. */
+export async function requestOpenAiModelTest(): Promise<never> {
+  throw new OpenAiFailure("SERVICE_DISABLED");
+}
+
+/** Sends the authorized payload once. A transport failure may have incurred usage. */
+export async function requestAssistantResponses(key: string, payload: ReturnType<typeof buildAssistantResponsesRequest>,
+  timeoutMs: number): Promise<AssistantProviderResult> {
+  const started = Date.now();
+  try {
+    const response = await request(key, "responses", payload, timeoutMs);
+    const parsed = readOpenAiResponse(response.body);
+    const u = parsed.usage;
+    const usage = u && u.input !== null && u.cachedInput !== null && u.output !== null
+      ? { inputTokens: u.input, cachedInputTokens: u.cachedInput, outputTokens: u.output, reasoningTokens: u.reasoning } : null;
+    const success = parsed.status === "completed" && Boolean(parsed.text.trim());
+    const incomplete = parsed.status === "incomplete";
+    const error = success ? null : incomplete
+      ? parsed.incompleteReason === "max_output_tokens" ? "OUTPUT_LIMIT_REACHED" : "INCOMPLETE_RESPONSE"
+      : parsed.status === "failed" ? "RESPONSE_FAILED" : "INVALID_RESPONSE";
+    return { success, usage, answer: parsed.text || undefined, responseModel: parsed.responseModel,
+      durationMs: Date.now() - started, responseStatus: typeof parsed.status === "string" ? parsed.status : "unknown",
+      error, uncertain: !["completed", "incomplete", "failed", "cancelled"].includes(String(parsed.status)) };
+  } catch (cause) {
+    const error = cause instanceof OpenAiFailure ? cause.code : "UNKNOWN";
+    return { success: false, usage: null, error, durationMs: Date.now() - started,
+      uncertain: ["NETWORK_ERROR", "TIMEOUT", "CANCELLED", "SERVER_ERROR", "INVALID_RESPONSE", "UNKNOWN"].includes(error) };
+  }
 }
 
 async function generalCredential() {

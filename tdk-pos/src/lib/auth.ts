@@ -140,13 +140,13 @@ async function verifyNumericPin(pin: string, storedHash: string) {
   return timingSafeEqual(derivedKey, expectedKeyBuffer);
 }
 
-export async function getCurrentStaff(): Promise<CurrentStaff | null> {
+export async function getCurrentStaff(tx?: Pick<typeof db, "select">): Promise<CurrentStaff | null> {
   const cookieStore = await cookies();
   const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
   if (!token || token.startsWith("admin.")) return null;
 
   const sessionCutoff = new Date(Date.now() - SESSION_MAX_AGE_SECONDS * 1000);
-  const [currentStaff] = await db
+  const query = (tx ?? db)
     .select({
       staffId: staff.staffId,
       staffCode: staff.staffCode,
@@ -172,6 +172,7 @@ export async function getCurrentStaff(): Promise<CurrentStaff | null> {
     )
     .limit(1);
 
+  const [currentStaff] = tx ? await query.for("update") : await query;
   if (!currentStaff) return null;
   const member: CurrentStaff = {
     staffId: currentStaff.staffId,
@@ -180,7 +181,7 @@ export async function getCurrentStaff(): Promise<CurrentStaff | null> {
     name: currentStaff.name,
     role: currentStaff.role,
   };
-  const trust = await getCurrentProgramTrust("POS", { tokenId: currentStaff.trustTokenId ?? undefined });
+  const trust = await getCurrentProgramTrust("POS", { tokenId: currentStaff.trustTokenId ?? undefined }, tx);
   return trust && currentStaff.trustTokenId === trust.tokenId ? member : null;
 }
 

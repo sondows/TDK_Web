@@ -31,10 +31,12 @@ export function createAdminSessionToken() {
   return `${ADMIN_TOKEN_PREFIX}${createSessionToken()}`;
 }
 
-export async function getCurrentAdminStaff(): Promise<CurrentStaff | null> {
+type AuthReader = Pick<typeof db, "select">;
+
+export async function getCurrentAdminStaff(tx?: AuthReader): Promise<CurrentStaff | null> {
   const token = (await cookies()).get(ADMIN_SESSION_COOKIE_NAME)?.value;
   if (!token?.startsWith(ADMIN_TOKEN_PREFIX)) return null;
-  const [member] = await db.select({
+  const query = (tx ?? db).select({
     staffId: staff.staffId,
     managedDeviceId: staffSessions.managedDeviceId,
     trustTokenId: staffSessions.trustTokenId,
@@ -54,17 +56,18 @@ export async function getCurrentAdminStaff(): Promise<CurrentStaff | null> {
     ne(staff.staffCode, "000"),
     eq(staff.adminEnabled, 1),
   )).limit(1);
+  const [member] = tx ? await query.for("update") : await query;
   if (!member) return null;
-  const trust = await getCurrentProgramTrust("ADM", { tokenId: member.trustTokenId ?? undefined });
+  const trust = await getCurrentProgramTrust("ADM", { tokenId: member.trustTokenId ?? undefined }, tx);
   return trust && member.trustTokenId === trust.tokenId ? member : null;
 }
 
 export type OwnerSecurityState = "NOT_OWNER" | "OWNER_UNCONFIGURED" | "NEEDS_REAUTH" | "AUTHORIZED";
 
-export async function getOwnerSecurityState(): Promise<OwnerSecurityState> {
+export async function getOwnerSecurityState(tx?: AuthReader): Promise<OwnerSecurityState> {
   const token = (await cookies()).get(ADMIN_SESSION_COOKIE_NAME)?.value;
   if (!token?.startsWith(ADMIN_TOKEN_PREFIX)) return "NOT_OWNER";
-  const [record] = await db.select({
+  const query = (tx ?? db).select({
     staffId: staff.staffId, isActive: staff.isActive,
     adminEnabled: staff.adminEnabled,
     ownerStaffId: adminSecurityOwners.staffId,
@@ -76,6 +79,7 @@ export async function getOwnerSecurityState(): Promise<OwnerSecurityState> {
     .where(and(eq(staffSessions.sessionTokenHash, hashSessionToken(token)), eq(staffSessions.sessionType, "ADMIN"),
       eq(staffSessions.status, "ACTIVE"), eq(staff.isActive, 1), eq(staff.adminEnabled, 1), ne(staff.staffCode, "000")))
     .limit(1);
+  const [record] = tx ? await query.for("update") : await query;
   if (!record || record.ownerStaffId !== record.staffId) return "NOT_OWNER";
   if (!record.masterPasswordHash) return "OWNER_UNCONFIGURED";
   const freshAfter = new Date(Date.now() - 5 * 60 * 1000);
@@ -88,11 +92,11 @@ export async function isDesignatedOwnerStaff(staffId: number) {
   return record?.ownerStaffId === staffId;
 }
 
-export async function requireOwnerSecurityAccess() {
-  if (!await getCurrentAdminStaff()) return Response.json(
+export async function requireOwnerSecurityAccess(tx?: AuthReader) {
+  if (!await getCurrentAdminStaff(tx)) return Response.json(
     { success: false, message: "관리센터 로그인 및 승인된 ADM 기기가 필요합니다." }, { status: 401 },
   );
-  const state = await getOwnerSecurityState();
+  const state = await getOwnerSecurityState(tx);
   if (state === "AUTHORIZED") return null;
   const status = state === "NOT_OWNER" ? 403 : 428;
   return Response.json({ success: false, code: state, message: state === "NOT_OWNER" ? "OWNER 보안 권한이 필요합니다." : "관리자 보안 비밀번호 인증이 필요합니다." }, { status });

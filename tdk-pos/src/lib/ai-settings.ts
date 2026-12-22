@@ -1,11 +1,12 @@
 import "server-only";
 import { eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { auditLogs, staff, systemSettings } from "@/db/schema";
+import { aiModels, auditLogs, staff, systemSettings } from "@/db/schema";
 import { AI_DEFAULTS, AI_MODEL_KEYS, AI_SETTING_KEYS, validStoredAiSettings, type AiSettings } from "@/lib/ai-settings-model";
 import { getEnabledOpenAiApiKey } from "@/lib/openai-api-settings";
 import { isManagedModelSelectableInTransaction } from "@/lib/ai-model-management";
 import { ADMIN_AI_SETTING_KEYS, decodeAdminAiSettings } from "@/lib/admin-ai-settings-model";
+import { modelSupportsReasoningEffort } from "@/lib/ai-reasoning-effort";
 
 const metaKey = "ai_assistant_v1_meta";
 const fieldKey = (key: string) => `ai_assistant_v1_${key}`;
@@ -39,8 +40,12 @@ export async function getAiSettingsForCallInTransaction(tx: Transaction) {
   // Lock the existing revision or its unique-key gap so a first save cannot race the call authorization.
   await tx.select({ settingKey: systemSettings.settingKey }).from(systemSettings).where(eq(systemSettings.settingKey, metaKey)).for("update");
   const rows = await tx.select({ settingKey: systemSettings.settingKey, settingValue: systemSettings.settingValue })
-    .from(systemSettings).where(inArray(systemSettings.settingKey, keys));
-  return decode(rows);
+    .from(systemSettings).where(inArray(systemSettings.settingKey, keys)).for("update");
+  const configuredOutput = {
+    ORDER: rows.some(row => row.settingKey === fieldKey("orderTokens")),
+    TRANSLATION: rows.some(row => row.settingKey === fieldKey("translationTokens")),
+  };
+  return { ...decode(rows), configuredOutput };
 }
 
 /** Internal-only configuration; effective use stays off until provider integration and budget enforcement exist. */
@@ -51,7 +56,7 @@ export async function getAiRuntimeSettings() {
   return { settings, apiReady, orderAvailable: false, translationAvailable: false, budgetEnforcementReady: false };
 }
 
-export async function saveAiSettings(settings: AiSettings, revision: number, actorId: number, adminOptions?: { descriptionEnabled: boolean; translationEnabled: boolean; descriptionModel?: string | null; translationModel?: string | null }) {
+export async function saveAiSettings(settings: AiSettings, revision: number, actorId: number, adminOptions?: { descriptionEnabled: boolean; translationEnabled: boolean; descriptionModel?: string | null; translationModel?: string | null }, confirmOrderModel = false, confirmTranslationModel = false) {
   if (!validStoredAiSettings(settings)) throw new AiSettingsValidationError("AI 설정값을 확인해 주세요.");
   if (adminOptions && (typeof adminOptions.descriptionEnabled !== "boolean" || typeof adminOptions.translationEnabled !== "boolean")) throw new AiSettingsValidationError("관리자 AI 설정값을 확인해 주세요.");
   if (adminOptions && [adminOptions.descriptionModel, adminOptions.translationModel].some(value => value !== undefined && value !== null && (typeof value !== "string" || !/^[A-Za-z0-9_.:-]{1,160}$/.test(value)))) throw new AiSettingsValidationError("관리자 모델을 확인해 주세요.");
@@ -62,15 +67,35 @@ export async function saveAiSettings(settings: AiSettings, revision: number, act
     const current = decode(await tx.select({ settingKey: systemSettings.settingKey, settingValue: systemSettings.settingValue })
       .from(systemSettings).where(inArray(systemSettings.settingKey, keys)));
     if (current.revision !== revision) throw new AiSettingsConflict("다른 관리자가 설정을 변경했습니다. 최신 설정을 다시 확인해 주세요.");
+    let permissionChanged = false;
+    for (const [confirmed, modelId, purpose] of [[confirmOrderModel,settings.orderModel,"ORDER"],[confirmTranslationModel,settings.translationModel,"TRANSLATION"]] as const) {
+      if (!confirmed) continue;
+      if (!modelId) throw new AiSettingsValidationError("사용할 AI 모델을 선택해 주세요.");
+      const [model] = await tx.select().from(aiModels).where(eq(aiModels.modelId, modelId)).for("update");
+      if (!model) throw new AiSettingsValidationError("등록된 모델을 선택해 주세요.");
+      const needsPermission = purpose === "ORDER" ? !model.orderEnabled : !model.translationEnabled;
+      if (needsPermission) {
+        await tx.update(aiModels).set({ ...(purpose === "ORDER" ? {orderEnabled:1} : {translationEnabled:1}), revision:model.revision + 1, updatedByStaffId:actorId, updatedAt:new Date() }).where(eq(aiModels.modelId,model.modelId));
+        permissionChanged = true;
+      }
+      if (!await isManagedModelSelectableInTransaction(tx, modelId, purpose))
+        throw new AiSettingsValidationError("모델 사용 상태, 승인 가격과 API 접근을 확인해 주세요.");
+      if (needsPermission) await tx.insert(auditLogs).values({ staffId:actorId, actionType:"AI_PURPOSE_MODEL_PERMISSION", entityType:"AI_MODEL", description:JSON.stringify({ modelId:model.modelId, purpose, enabled:true }) });
+    }
     if (AI_MODEL_KEYS.some(key => settings[key] !== current.settings[key] && settings[key] !== null)) {
       for (const key of AI_MODEL_KEYS) {
         const modelId = settings[key];
         if (modelId === null || modelId === current.settings[key]) continue;
         const purpose = key === "orderModel" ? "ORDER" : "TRANSLATION";
         if (!await isManagedModelSelectableInTransaction(tx, modelId, purpose)) {
-          throw new AiSettingsValidationError("현재 정책을 모두 충족하는 모델만 선택할 수 있습니다. 모델 목록과 안전 상한을 다시 확인해 주세요.");
+          throw new AiSettingsValidationError("현재 정책을 모두 충족하는 모델만 선택할 수 있습니다. 모델 목록과 승인 상태를 다시 확인해 주세요.");
         }
       }
+    }
+    const assistantModel = settings.orderModel;
+    if (assistantModel && (assistantModel !== current.settings.orderModel || settings.orderReasoningEffort !== current.settings.orderReasoningEffort) &&
+        !modelSupportsReasoningEffort(assistantModel, settings.orderReasoningEffort)) {
+      throw new AiSettingsValidationError("선택한 모델이 지원하는 추론 수준을 선택해 주세요.");
     }
     const adminRows: Array<{ settingKey: string; settingValue: string }> = [];
     if (adminOptions) for (const settingKey of ADMIN_AI_SETTING_KEYS) {
@@ -83,7 +108,7 @@ export async function saveAiSettings(settings: AiSettings, revision: number, act
       if (modelId !== undefined && modelId !== null && modelId !== previous && !await isManagedModelSelectableInTransaction(tx, modelId, purpose)) throw new AiSettingsValidationError("승인된 관리자 모델만 선택할 수 있습니다.");
     }
     const adminChanged = Boolean(adminOptions && admin && (modelsChanged || admin.descriptionEnabled !== adminOptions.descriptionEnabled || admin.translationEnabled !== adminOptions.translationEnabled));
-    if (JSON.stringify(current.settings) === JSON.stringify(settings) && !adminChanged) return;
+    if (JSON.stringify(current.settings) === JSON.stringify(settings) && !adminChanged && !permissionChanged) return;
     for (const key of AI_SETTING_KEYS) {
       if (current.settings[key] === settings[key]) continue;
       const settingValue = JSON.stringify(settings[key]);

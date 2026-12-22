@@ -4,13 +4,13 @@ import test from "node:test";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { classifyAiCallPurpose } from "../src/lib/ai-call-purpose.ts";
-import { checkBudgetReservation, maximumCostNanoUsd } from "../src/lib/ai-cost-reservation-model.ts";
+import { checkBudgetReservation, checkDailyBudgetReservation, maximumCostNanoUsd, seoulBudgetDay } from "../src/lib/ai-cost-reservation-model.ts";
 import { parseModelUsd } from "../src/lib/ai-model-policy.ts";
 import { maximumApprovedCacheCost, parseCacheWriteUsd } from "../src/lib/ai-admin-cache-cost.ts";
 import { ADMIN_AI_INPUT_TOKEN_LIMIT, ADMIN_AI_OUTPUT_TOKEN_LIMIT } from "../src/lib/admin-ai-settings-model.ts";
 
 const code = ts.transpileModule(readFileSync(new URL("../src/lib/ai-cost-reservation.ts", import.meta.url), "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
-function setup({ missingDispatch = false } = {}) {
+function setup({ missingDispatch = false, periodChanged = false, dayChanged = false, dailyBudget = null, dailyUnavailable = false } = {}) {
   const schema = { aiBudgetPeriods: { periodKey: "periodKey", area: "area" }, aiCostReservations: { periodKey: "periodKey", status: "status", area: "area", maxNanoUsd: "maxNanoUsd", requestId: "requestId" }, aiDispatchRequests: { requestId: "requestId" } };
   let failAreaUpdate = false;
   let budgets = ["GLOBAL", "ADMIN", "CUSTOMER"].map(area => ({ periodKey: "2099-01", area, budgetNanoUsd: "300000", requestCapNanoUsd: "300000", spentNanoUsd: "0", reservedNanoUsd: "0", revision: 0 })), reservations = [];
@@ -30,15 +30,30 @@ function setup({ missingDispatch = false } = {}) {
     const result = await fn(tx); budgets = b; reservations = r; return result;
   } };
   const context = { modelId: "synthetic", outputTokenBound: 100, keyGeneration: 1, priceVersion: 42, modelRevision: 2, inputUsd: "1", outputUsd: "1" };
+  let periodReads = 0, dayReads = 0;
   const mocks = { "server-only": {}, "drizzle-orm": { eq: (key, value) => ["eq", key, value], and: (...parts) => ["and", ...parts] }, "@/db": { db }, "@/db/schema": schema,
-    "@/lib/ai-call-purpose": { classifyAiCallPurpose }, "@/lib/ai-cost-reservation-model": { checkBudgetReservation, maximumCostNanoUsd },
+    "@/lib/ai-call-purpose": { classifyAiCallPurpose }, "@/lib/ai-cost-reservation-model": { checkBudgetReservation, checkDailyBudgetReservation, maximumCostNanoUsd, seoulBudgetDay:date=>dayChanged && ++dayReads>1 ? {periodKey:"2099-01-02"} : seoulBudgetDay(date) },
+    "@/lib/ai-daily-cost": { assertNoOtherMonthOpenReservationsForUpdate:async()=>{}, ensureAiDailyOriginForUpdate:async()=>{}, invalidateAiDailyOriginForUpdate:async()=>{}, getAiDailyBudgetForUpdate:async()=>({budget:dailyBudget}), getAiDailyCostInTransaction:async()=>{if(dailyUnavailable)throw new Error("unavailable");return {budget:dailyBudget,periodKey:seoulBudgetDay(new Date()).periodKey,spent:"0",reserved:"0",databaseOffsetMinutes:540};} },
     "@/lib/ai-cost-reservation-context": { getAdminCostContext: async () => context, getCustomerCostContext: async () => context },
-    "@/lib/ai-budget-clock": { currentAiBudgetPeriod: () => "2099-01" }, "@/lib/ai-model-policy": { parseModelUsd }, "@/lib/ai-admin-cache-cost": { maximumApprovedCacheCost, parseCacheWriteUsd }, "@/lib/admin-ai-settings-model": { ADMIN_AI_INPUT_TOKEN_LIMIT, ADMIN_AI_OUTPUT_TOKEN_LIMIT }, "@/lib/ai-dispatch-fingerprint": {} };
+    "@/lib/ai-budget-clock": { currentAiBudgetPeriod: () => periodChanged && ++periodReads > 1 ? "2099-02" : "2099-01" }, "@/lib/ai-model-policy": { parseModelUsd }, "@/lib/ai-admin-cache-cost": { maximumApprovedCacheCost, parseCacheWriteUsd }, "@/lib/admin-ai-settings-model": { ADMIN_AI_INPUT_TOKEN_LIMIT, ADMIN_AI_OUTPUT_TOKEN_LIMIT }, "@/lib/ai-dispatch-fingerprint": {} };
   const exports = {};
   runInNewContext(code, { exports, require: name => mocks[name], Error, Number, BigInt, Date, process: { env: { NODE_ENV: "test" } } });
   return { api: exports, context, budgets: () => budgets, reservations: () => reservations, failAreaUpdate: () => { failAreaUpdate = true; } };
 }
 const request = { requestId: "11111111-1111-4111-8111-111111111111", purpose: "ORDER", inputTokenBound: 100, actorStaffId: null };
+test("a month change while waiting for locks rejects without creating a reservation", async () => {
+  const h = setup({periodChanged:true});
+  await assert.rejects(h.api.reserveAiCost(request), /BUDGET_PERIOD_CHANGED/);
+  assert.equal(h.reservations().length,0);
+  assert.ok(h.budgets().every(row=>row.reservedNanoUsd === "0"));
+});
+test("a day change while waiting for locks rejects without creating a reservation", async () => {
+  const h = setup({dayChanged:true});await assert.rejects(h.api.reserveAiCost(request),/BUDGET_PERIOD_CHANGED/);assert.equal(h.reservations().length,0);
+});
+test("daily limit or unavailable aggregation rejects before reservation", async () => {
+  const limited=setup({dailyBudget:"100000"});await assert.rejects(limited.api.reserveAiCost(request),/DAILY_BUDGET_LIMIT/);assert.equal(limited.reservations().length,0);
+  const broken=setup({dailyBudget:"300000",dailyUnavailable:true});await assert.rejects(broken.api.reserveAiCost(request),/DAILY_BUDGET_UNAVAILABLE/);assert.equal(broken.reservations().length,0);
+});
 test("administrator request with unrecordable cache-write price is denied before reservation", async () => {
   const h = setup(); h.context.modelId = "gpt-6-luna";
   await assert.rejects(h.api.reserveAiCost({ ...request, purpose: "ADMIN_TRANSLATION", actorStaffId: 1 }), /CACHE_WRITE_APPROVAL_UNAVAILABLE/);

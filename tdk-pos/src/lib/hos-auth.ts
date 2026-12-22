@@ -17,10 +17,10 @@ export const hosSessionCookieOptions = {
   path: "/",
 };
 
-export async function getCurrentHosStaff() {
+export async function getCurrentHosStaff(tx?: Pick<typeof db, "select">) {
   const token = (await cookies()).get(HOS_SESSION_COOKIE_NAME)?.value;
   if (!token) return null;
-  const [member] = await db.select({
+  const query = (tx ?? db).select({
     sessionId: staffSessions.staffSessionId,
     staffId: staff.staffId,
     staffCode: staff.staffCode,
@@ -40,13 +40,14 @@ export async function getCurrentHosStaff() {
     isNull(staff.terminatedAt),
     ne(staff.staffCode, "000"),
   )).limit(1);
+  const [member] = tx ? await query.for("update") : await query;
   if (!member || !member.employeePinHash) return null;
   if (!isHosSessionCurrentBusinessDate(member.sessionBusinessDate, member.currentBusinessDate)) {
-    await db.update(staffSessions).set({ status: "EXPIRED", loggedOutAt: new Date(), ownerReauthenticatedAt: null })
+    if (!tx) await db.update(staffSessions).set({ status: "EXPIRED", loggedOutAt: new Date(), ownerReauthenticatedAt: null })
       .where(and(eq(staffSessions.staffSessionId, member.sessionId), eq(staffSessions.status, "ACTIVE")));
     return null;
   }
-  const trust = await getCurrentProgramTrust("HOS", { tokenId: member.trustTokenId ?? undefined });
+  const trust = await getCurrentProgramTrust("HOS", { tokenId: member.trustTokenId ?? undefined }, tx);
   if (!trust || member.trustTokenId !== trust.tokenId) return null;
   const trustCookie = (await cookies()).get(trust.cookieName)?.value;
   if (!trustCookie || !trust.cookieName.startsWith(programCookieName.HOS)) return null;

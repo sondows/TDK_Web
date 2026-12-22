@@ -6671,3 +6671,345 @@ Implementation/verification notes:
 - Actual TEST QR browser integration passed. It verified cancel keeps the cart open; same-language and changed-language selections close the dialog/cart; `ko → en → ja → zh-CN → zh-TW → ko`, category/menu anchor, sticky header behavior, and existing QR navigation checks passed at 360, 390, and 430px. Temporary synthetic QR fixtures were cleaned up by the integration script.
 - The browser run used an empty cart. Cart item/options/quantity/amount/visitor count preservation and live menu addition remain unverified. `tsc --noEmit` and ESLint on the changed provider, menu client, and browser test passed.
 - `tsc --noEmit` and ESLint on the changed provider, menu client, and browser test passed. No DB/API/schema files changed and nothing was deployed to production.
+## TDKON AI 모델 선정 및 비용 비교 기능 완성 (2026-12-21)
+
+| Step | Work | Files/area | Acceptance | Verification | State |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 기존 AI 기본 설정, 모델 관리, 등록·승인 가격, API 연결 검사, 비용 조회 구조와 TEST DB 등록 상태 조사 | AI settings/model APIs, `system_settings`, AI model tables | 기존 기능과 미완성 항목, 적용 가능한 DB 키·가격 정책을 구분 | Source review and read-only TEST DB inspection; `checkpoints/20261221-ai-model-cost-stage-01.md` | PASS |
+| 2 | QR AI assistant model and supported reasoning effort selection/save using existing policy and settings storage | AI settings model, service, API, admin settings client | only enabled, eligible models with approved Standard prices are selectable; supported effort values are validated; no assistant auto activation | focused model tests, TypeScript and ESLint passed; TEST settings integration stopped at its existing-data safety guard | IN_PROGRESS |
+| 3 | Add live estimate calculator and latest low-cost model TOP 5 comparison with approved price versions clearly distinguished from lookup results | AI settings client and pure comparison/calculation model | input/cached-input/output assumptions, KRW/USD estimates, comparison basis, active-model emphasis, price and model lookup status are explicit; no inferred or zero pricing | calculation, ranking, and official Standard Markdown parser tests passed | PASS |
+| 4 | Add a user-triggered short API test for selected model and reasoning effort | secured owner-only API and settings client | one explicit request, bounded prompt/output/timeout, response/latency/usage/cost basis and safe failure shown; API key is never returned or logged | bounded Responses request mock passed; actual authenticated route/API credentials not exercised | IN_PROGRESS |
+| 5 | Verify existing model settings, prices and logs remain intact; TEST-only admin browser/API checks and responsive layout | TDK_POS_TEST and admin AI settings | no production writes/deploy; existing approved price versions and models unchanged unless manually acted upon | read-only TEST snapshot matched before/after; integration guard blocked at 12 existing settings; actual browser not verified | BLOCKED |
+| 6 | Record implementation and evidence, limitations, and production non-deployment | `PLANS.md` | only verified work is marked PASS; unresolved internet/credential/browser checks remain explicit | diff and checkpoint review | IN_PROGRESS |
+
+Scope: TDK_POS_TEST only. No production DB or deployment work. Keep the existing QR AI runtime disabled; this task stores and tests administrator-selected configuration only.
+
+### Stage 2–4 implementation notes (2026-12-21)
+
+- Added `orderReasoningEffort` to the existing versioned `system_settings` AI key/value scheme. Existing rows decode to the non-activating default `low`; no table or migration was added. Server rejects a changed model/effort pair unless the level is in the documented model capability list. Current TEST models `gpt-6-luna` and `gpt-5.6-luna` support `none`, `low`, `medium`, `high`, `xhigh`, and `max` per their official model documentation.
+- The admin page includes the current QR model setting, reasoning effort, approved-price display, estimated question/day/month costs (default 5,000 input + 500 output tokens, 100 questions/day, USD/KRW 1,450, 30 days), and four TOP 5 bases. Estimates use exact integer arithmetic and do not apply cached input discounts by default. Missing prices/usage remain unknown, never zero.
+- Latest API model IDs remain user-triggered through the existing `/v1/models` check. A separate OWNER-only button fetches the fixed OpenAI official `.md` pricing source and parses only Standard Short-context token rows. The comparison intersects discovered API IDs with official price rows; unregistered models can appear by ID. Results are reference-only: they do not register models, change approved price versions, change usage flags, or select the cheapest model. Failed model-list probes now preserve the last successful list for display while the current failed status keeps policy selection fail-closed.
+- Added an OWNER-triggered one-request Responses API check using the saved model and effort. It has a fixed short prompt, 16-token output cap, 10-second timeout, shared 10-second probe throttle, `store:false`, and returns only response model, elapsed time, token counts, price version, and calculated cost. No key, prompt, or response text is returned or stored. Customer AI and budget-enforced runtime remain disabled.
+- Verification: 9 pure settings/cost/ranking/pricing-parser/reasoning tests passed; 5 OpenAI provider tests passed (including the bounded model-test request); `tsc --noEmit` and ESLint on changed product files passed. The attempted existing TEST integration script stopped at its guard because 12 `ai_assistant_v1_*` settings already exist, before creating any temporary staff or changing settings. Read-only TEST model/price/settings hashes matched before and after. The current price policy has no safety caps, so the existing two models are not selectable for runtime use; no cap was invented or applied.
+- Remaining verification: authenticated TEST API save path, live official-price endpoint from the user-run server, actual AI call (no API connection/capability verified in this session), and authenticated admin browser/responsive layout. The server is user-run on port 3000 and was not restarted. No production DB, service, or deployment was touched.
+## TDKON AI 모델 관리 및 기본 설정 간소화 (2026-12-21)
+
+| 단계 | 상태 | 내용 |
+| --- | --- | --- |
+| 간소화 1 | IN_PROGRESS | 현재 모델·가격·호출 정책과 TEST DB 참조 조사, 보안 메뉴 순서 조정 |
+| 간소화 2 | BLOCKED | 가격 상한 제거 및 단위·읽기 전용 서버 검증 완료; 인증된 TEST ADM 화면 및 격리 통합 검증 대기 |
+| 간소화 3 | IN_PROGRESS | 가격 승인 및 모델 사용 스위치 통합, 목적별 OFF와 승인 이력 보존 |
+| 간소화 4 | TODO | 가격 비교 이동 및 기본 설정 간소화 |
+| 간소화 5 | TODO | 격리 또는 읽기 전용 TEST 검증, 인증 브라우저 및 회귀 검사 |
+
+조사: 모델 가격 상한은 `policyReasons`뿐 아니라 `canUseManagedModel`을 통해 실제 선택 및 호출 정책에도 적용된다. 수동 가격 확인은 승인 이력과 별개 감사 기록을 확인하며, 기존 미확인 가격을 자동 승인하지 않아야 한다. 목적별 ON/OFF는 호출 정책에 사용되므로 화면만 숨기거나 일괄 ON 처리하면 안 된다. 기존 TEST 설정을 보호하기 위해 통합 테스트의 빈 설정 검사 우회는 금지한다.
+
+간소화 2 결과: 모델 관리 상한 카드·팝업·안내와 전용 POST 동작, 모델 목록 응답의 상한 필드를 제거했다. 선택·호출 정책의 상한 조회와 비교만 제거하고 관리자 수동 가격 확인, 승인 가격, 접근 및 목적별 승인 조건은 유지했다. 상한 DB 데이터와 기존 내부 유틸리티는 보존했으나 실행 경로에서 참조하지 않는다. 예산·예약·정산 코드는 변경하지 않았다. 관련 정책 및 예산·예약·정산 17개 테스트, TypeScript, 변경 파일 ESLint, diff 검사 통과. TEST DB 읽기 전용 검사에서 두 모델과 가격 71·72 및 기존 설정 해시가 변경 전과 동일했고, 두 모델 모두 API_ACCESS_UNCONFIRMED와 PRICE_CONDITIONS_UNCONFIRMED로 차단되며 상한 사유는 없었다. 인증된 관리자 브라우저의 PC·모바일 확인, 기존 공용 설정 보호 조건을 만족하는 격리 DB 통합 검증, 실제 외부 API 호출은 미실행이다. 실제 QR 고객 AI는 기존 비활성 정책을 유지한다.
+
+간소화 3 조사: 기존 가격 승인 함수는 가격 확인과 승인 감사 기록을 같은 트랜잭션에서 같은 가격 버전에 기록하며, 기존 확인 누락 이력을 자동 승인하지 않는다. 주문·통역 권한은 신규 모델 기본 OFF이고 호출 판단에 쓰이므로 모델 사용 ON에 따라 일괄 변경할 수 없다. 기본 설정의 모델 선택 또한 현재 목적별 권한을 요구한다.
+
+간소화 3 진행: 모델 카드에 사용 스위치와 가격 승인 상태를 추가하고 별도 수동 확인 표시를 정리했다. `setEnabled`는 revision 충돌 검증과 감사 기록을 적용하며 기존 목적별 값을 보존한다. 기존 목적별 권한의 안전한 관리 경로가 아직 기본 설정에 없어 모델 수정 화면의 주문·통역 항목은 남아 있다. 가격 승인 서버 조건 통합 및 목적별 관리 이전은 미완료다. 기존 가격 승인 트랜잭션은 수정하지 않았다. 모델 정책·비용 회귀 16개 및 라우트 권한 테스트 3개, TypeScript, ESLint, diff 검사는 통과했다. TEST DB 읽기 전용 스냅샷의 모델·가격·설정 해시가 이전과 동일했다. 격리 DB 및 인증 브라우저 검증, 스위치의 실제 DB 통합 테스트는 미실행이다. 고객 AI 상태와 가격 71·72는 변경하지 않았다.
+
+간소화 3-B: BLOCKED (구현 및 합성 TEST DB 검증 완료, 인증 브라우저·격리 DB 통합 검증 대기) — 기존 `approveManualManagedPrice`의 단일 트랜잭션과 감사 기록을 재사용했다. 승인 가격·적용 기간·확인 출처·동일 모델/버전의 감사 기록·재검토 여부를 공통 승인 상태로 평가해 목록, 선택, 호출 및 연결 테스트에 적용하고 UI가 서버 상태를 사용한다. 미확인 기존 71·72는 REAPPROVAL_REQUIRED이며 API_ACCESS_UNCONFIRMED와 PRICE_UNCONFIRMED로 차단된다. 기존 목적별 권한, 예산·정산 및 DB 스키마는 변경하지 않았다. 합성 모델 승인·동일 가격 재확인·충돌·감사 실패 롤백·이력·정리 검증 통과, 정책 및 비용 관련 테스트 21개와 TypeScript·ESLint·diff 검사 통과. TEST DB 모델·가격·설정 해시는 전후 동일하다. 합성 데이터는 정리했으나 자동 증가 번호는 소모될 수 있다. 기존 감사 기록 전체 해시의 전후 비교, 실제 관리자 브라우저와 별도 격리 DB의 통합 검증 및 유료 호출은 미실행이다. 모델 목록 API 탐색은 별도 API 연결 테스트가 수행하며 선택 모델 유료 테스트의 접근 요건을 우회하지 않는다.
+
+간소화 3-C: BLOCKED (구현 및 연결별 임시 테이블 검증 완료, 인증된 ADM 화면·전체 통합 검증 대기) — 모델 관리 UI의 주문·통역 스위치를 제거했다. 실제 통역 호출 및 모델 설정 경로가 이미 있으므로 기존 기본 설정에서 주문 또는 통역 모델을 명시적으로 지정하고 해당 확인을 체크한 경우에만 기존 내부 권한을 설정 저장과 같은 트랜잭션에서 갱신한다. 확인 없이 OFF는 유지되며 모델 사용·가격·API 접근 검사 실패 시 권한 변경도 롤백된다. 기능 활성 상태와 현재 모델은 자동 변경하지 않는다. 구형 모델 수정 API는 기존 클라이언트 호환을 위해 유지하며 기존 OWNER 인증과 승인 검증이 적용된다. 연결별 임시 테이블 검증에서 권한 OFF 보존, 명시적 승인, 모델 OFF·가격 미승인·API 비활성 롤백, 기존 모델 재지정, 통역 설정, revision 충돌 및 기존 데이터·감사 해시 보존을 확인했다. 권한 라우트 4개, 정책·비용 관련 21개, provider 5개 테스트와 TypeScript·ESLint·diff 검사가 통과했다. TEST 기존 모델·가격 71·72 및 설정 해시는 동일하며 두 모델은 재승인·API 접근 확인이 필요하다. 실제 인증 ADM PC·모바일 화면과 유료 호출은 미실행이다.
+
+간소화 4: BLOCKED (실제 TEST 등록 해제 및 서버 검증 완료, 인증 PC·모바일 화면 검증 대기) — `system_settings`의 모델별 보관 표식과 모델 OFF를 같은 트랜잭션에 기록하고 일반 목록·선택·신규 호출에서 제외한다. 기존 모델 행·가격·비용 데이터는 보존한다. 이력은 별도 등록 해제 모델 영역에서 조회하고 관리자가 수동 복구하면 사용 OFF 상태로 돌아온다. 모델 revision과 OWNER 인증·감사 기록을 사용한다. DB 스키마 변경 없음. 연결별 TEST 임시 테이블에서 등록 해제, 참조 보존, 정책 차단, stale revision, 복구 및 기존 DB 해시 보존 검증 통과. 합성 가격 승인 회귀와 관련 테스트 23개, TypeScript·ESLint·diff 검사 통과. 사용자가 인증된 화면에서 GPT-5.6 Luna 등록 해제를 실행했고, TEST DB 및 서비스 읽기 전용 검증 결과 일반 목록은 GPT-6 Luna만 포함한다. GPT-5.6 Luna는 보관 표식·OFF·가격 72를 유지하고 신규 정책 호출은 MODEL_NOT_REGISTERED로 차단된다. GPT-6 Luna는 ON·가격 71을 유지하고 가격 재승인 및 API 접근 확인이 필요하다. 등록 해제 전부터 있던 설정 155건과 감사 684건의 해시 및 가격·비용 기록 해시가 동일하다. 추가된 보관 표식과 신규 감사 기록이 있으며 GPT-5.6 Luna의 이전 설정 참조 및 예약은 없었다. 기존 모델·가격 저장 데이터는 삭제하지 않았다. 마이그레이션·seed·서버 초기화에서 두 모델의 고정 ID 자동 등록 참조를 찾지 못했다. 사용자 화면의 버튼 동작은 사용자 완료 응답과 DB로 확인했으며 PC·모바일 렌더링 및 진행 중 요청의 실제 정산은 직접 확인하지 못했다.
+
+간소화 5: BLOCKED (구현 및 단위·격리 DB 검증 완료, 인증 ADM 화면 검증 대기) — 모델 관리 상단 버튼과 하단 TOP 5·표를 구성하고 기본 설정에 승인 가격 계산만 남겼다. 공식 모델 목록 문서의 Flagship/More 분류와 공식 Standard 단기 문맥 가격표 교집합을 사용하며 특수·종료 모델, 확인되지 않은 가격을 제외한다. API 계정 목록은 접근 상태로 별도 표시한다. 각 문서의 마지막 성공 시각과 부분 실패를 구분하며 기존 화면 내 성공 결과를 보존한다(화면을 떠나면 초기화). 반올림 전 USD 정수값으로 전체 후보를 다시 정렬하고 등록 모델을 TOP 5 밖에 별도 표시한다. 확인된 공식 단가와 기존 승인 단가가 다르면 가격이나 승인 버전을 바꾸지 않고 관리자 재승인 필요 검토를 기록한다. 임시 TEST 테이블에서 차이 감지·중복 방지·수동 재승인을 확인했다. 공식 공개 문서 직접 조회는 양쪽 HTTP 200, 가격 24행·일반 모델 18개·교집합 18개였으나 API 계정의 접근 가능 여부와 전체 공식 모델 가격을 뜻하지 않는다. 관련 테스트 10개, 가격·비용·권한 회귀 23개, TypeScript·ESLint·diff 검사 통과. 작업 후 TEST 기존 모델·가격·설정·감사·비용 해시는 4단계 완료 시점과 동일하다. 실제 OWNER 인증 화면에서 조회 버튼, PC·모바일 렌더링 및 실패 후 표시 보존은 직접 검증하지 못했으며 사용자 확인을 요청했다. 공개 문서 형식 변경 시 조회가 실패할 수 있고 가격 비교는 추가 요금·세금 및 긴 문맥을 제외한다.
+
+간소화 5-A: BLOCKED (구현·격리 TEST 검증 완료, 인증 화면 및 실제 서버 프로세스 재생성 검증 대기) — 기존 system_settings의 255자 제한을 고려해 공식 모델·가격 마지막 성공 결과와 출처별 시각을 분할 저장하며 별도 스키마 변경은 없다. 최초 진입 GET은 서버 저장값만 읽고 외부 요청은 하지 않는다. OWNER 수동 조회 시 DB 명명 잠금으로 동시 조회를 차단하고 출처별 성공만 교체한다. 전체 실패는 성공 자료와 성공 시각을 유지하면서 시도 상태를 저장한다. 전체 성공 시 공식 단가 변경에 따른 재승인 검토와 저장을 한 트랜잭션에 묶으며 복원 GET은 이를 실행하지 않는다. TEST 연결별 임시 테이블에서 22개 모델 보존, 출처별·전체 실패, 잘못된 값 롤백, 별도 모듈 인스턴스 복원, DB 잠금 경합, 가격 검토 실패 시 전체 롤백 및 기존 DB 해시 보존을 확인했다. 관련 단위 11개·회귀 23개, TypeScript·ESLint·diff 검사 통과. 실제 TEST DB에는 아직 저장된 조회 결과가 없다. 사용자에게 인증 ADM에서 수동 조회 및 새로고침 확인을 요청했으나 응답 대기 중이다. 실제 재로그인·브라우저 재접속·PC/모바일 화면 및 별도 서버 프로세스 재생성 후 복원은 미검증이다. 기존 개발 서버를 재시작하지 않았고 운영 환경에 반영하지 않았다.
+
+간소화 6: BLOCKED (구현 및 격리 검증 완료, 인증 ADM 화면 검증 대기) — AI 기본 설정을 서비스·모델, 예상 비용, 실제 제한, API 테스트, 저장 순서로 재배치하고 기존 통역·관리자·이용 설정을 유지했다. 모델 지원 추론 수준과 서버의 가격·접근·가용성 상태를 표시한다. 재승인 필요한 기존 승인 가격은 참고용으로 예상하고 일·월 계산의 중간 절삭을 제거했다. 기존 원화 일·월 값은 실제 USD 월간 예약 한도와 별개이며 현재 실제 호출에 적용되지 않음을 표시한다. 고객 AI 실행은 서버에서 미준비 상태다. 선택 모델 테스트는 저장된 모델·승인·접근을 요구하며 수동 확인 후에만 실행한다. 모델 목록 API 연결 테스트는 모델 지정 전 API 관리에서 실행할 수 있어 논리적 순환은 없으나 현재 해당 POST 경로는 검증된 HTTPS만 허용하므로 로컬 HTTP TEST에서 직접 실행할 수 없다. 또한 `accessibleForUpdate`는 최근 조회 실패 후에도 기존 legacy 모델 목록에 있으면 실패 snapshot 확인 전에 true를 반환할 수 있다. 본 단계에서 서버 접근 정책은 바꾸지 않았고 화면에서는 최근 실패 시 신규 선택 및 유료 테스트를 차단하지만 직접 API 경로의 서버 fail-closed 수정이 7단계 전 별도 필요하다. 관련 단위·렌더링 테스트 11개, 정책·비용 회귀 23개, 목적별 권한 격리 TEST, TypeScript·ESLint·diff 검사 통과. 기존 TEST 모델·가격·설정·감사·비용 전후 해시가 동일하다. 인증된 ADM PC·모바일 화면, 실제 저장 및 실제 유료 테스트는 미실행이다. 5-A 후속: 현재 TEST DB에서 공식 모델 18개와 가격 24개가 저장된 것을 별도 Node 프로세스로 읽어 확인했으며 브라우저 재접속 및 서버 자체 재시작은 미검증이다.
+
+## TDKON AI 관리 간소화 6-A (2026-12-21)
+
+| 단계 | 상태 | 내용 |
+| --- | --- | --- |
+| 1 | PASS | 접근 확인 저장·동시성·전체 호출 경로 및 HTTPS 조사 |
+| 2 | PASS | 공통 서버 접근 정책 수정 및 기존 이력 보존 |
+| 3 | PASS | 격리 TEST 및 보안·호출·정산 회귀 검증 |
+| 4 | BLOCKED | TEST 데이터 보존 확인; 실제 인증 HTTPS 화면 및 계정 검증 대기 |
+
+6-A 결과 — 구현 완료·통합 검증 대기 (2026-12-21): `accessibleForUpdate`가 이전 성공 compatibility 목록을 최신 연결 및 snapshot 검사 전에 허용하던 원인을 제거했다. 현재 키 세대·활성 상태, 최신 연결 성공, 같은 확인 시각의 성공 snapshot과 전체 discovery 소속을 서버에서 확인한다. 목록·설정·권한·예약 및 provider 정책은 이 함수를 통해 적용되며, OWNER 유료 테스트에도 실제 보유 키 세대와 가격 버전 최종 재검증을 추가했다. OK 결과에 모델 목록이 없으면 저장을 거부한다. 기존 성공 목록·discovery는 실패 시 참고 기록으로 보존된다. 비생성 목록 조회는 모델 선택 전에 실행할 수 있다.
+
+동시성 조사: 모델 목록 조회는 DB 명명 잠금 및 재시도 제한으로 직렬화하고, 저장 트랜잭션은 키 세대 행 잠금과 세대 일치를 확인한다. 키 교체 중 지연 응답은 저장되지 않는다. 조직·프로젝트 입력란은 관리 메모이며 실제 provider 요청 설정이나 헤더에 쓰이지 않는다. HTTPS·OWNER·재인증·동일 출처 검사는 변경하지 않았다. 공식 가격 조회 캐시는 계정 접근 검증과 별도이다. 기존 QR·통역 runtime은 준비되지 않아 비활성이며 비용 예약·정산 코드는 변경하지 않았다.
+
+검증: TDK_POS_TEST 연결별 임시 테이블에서 확인 기록 없음, 구 목록만 존재, 최근 실패, snapshot 실패, 시각 불일치, 모델 부재, 키 세대 불일치, 복구 및 직접 설정 저장·목적 권한 차단, 가격·OFF·등록 해제 회귀와 기존 DB 해시 보존을 확인했다. 정책·가격·예약·정산·권한 테스트 24개, provider 모의 테스트 5개, 비용·공식 가격·화면 및 경로 테스트 14개, 공식 조회 캐시 격리 검증, TypeScript와 변경 파일 ESLint, diff 검사를 통과했다. 최초 추가 회귀 실행은 TSX 로더 누락으로 실패했고 기존 TSX 로더를 사용해 재실행하여 통과했다. 이전 TEST DB 읽기 전용 해시와 모델 71·72, 등록 해제 마커가 동일했다. 스키마·상주 TEST 데이터 변경, 유료 외부 호출, 운영 반영 및 개발 서버 재시작은 없다.
+
+미검증: 실제 인증 HTTPS TEST ADM PC/모바일 화면, 실제 계정 목록 재조회, 유료 호출, 실제 QR·통역 실행 및 진행 중 외부 요청의 정산, 병렬 지연 응답의 실제 네트워크 통합 테스트. 소스와 격리 검증만으로 이 항목을 완료로 간주하지 않는다. 6-B는 별도 요청 범위이며 이 단계에서는 진행하지 않았다.
+
+## TDKON AI 관리 간소화 6-B (2026-12-21)
+
+| 단계 | 상태 | 내용 |
+| --- | --- | --- |
+| 1 | PASS | 기존 비용 제한·실행 경로·시간대 및 데이터 조사 |
+| 2 | BLOCKED | 일간·월간 공통 서버 제한과 안전한 예약·정산 통합 미완료 |
+| 3 | IN_PROGRESS | 구 원화 입력 제거 및 월간 사용률 수정; 일간 화면 미완료 |
+| 4 | BLOCKED | 기존 예약·정산 회귀 통과; 일간 동시성·기간 경계 미검증 |
+| 5 | BLOCKED | TEST 데이터 보존 확인; 인증 화면 미검증 |
+
+6-B 중간 결과 — 부분 구현 (2026-12-21): 기존 원화 일간·월간 설정 6개는 설정 저장·검증과 기존 관리 화면 외에 실제 비용 호출 경로에서 참조되지 않는다. 입력란을 제거하고 이전 클라이언트 호환 및 기존 DB 값 보존을 위해 저장 필드는 유지한다. 기존 월간 비용은 서울 시간 기준 period_key, nanodollar, GLOBAL 및 ADMIN/CUSTOMER 예산·요청당 상한을 사용한다. 예산 미설정은 차단이고 0도 차단이며 서로 구분된다. 진행 중인 예약과 정산은 예약 생성 월에 귀속되며 불확실한 요청은 예약을 유지한다. 월간 사용률 표시에서 예약 누락을 수정했다.
+
+기존 관리자 유료 모델 테스트는 `requestOpenAiModelTest`를 직접 호출하며 비용 예약·정산 경로를 거치지 않는 문제가 있다. 기존 공통 dispatch는 테스트 전용이고 고객 runtime도 비활성 상태다. 미터링 되지 않는 실제 유료 요청이 한도를 우회하지 않도록 관리자 유료 테스트는 서버 및 화면에서 임시 차단한다. 비생성 모델 목록 확인은 유지한다. 비용 예약·정산 코드는 변경하지 않았다.
+
+핵심 미완료: USD 일간 한도 저장과 기간별 집계, 일간·월간 원자적 예약, 자정·월말 이월 미정산 금액의 잠금·귀속, 관리자 유료 테스트 예약·정산 통합, 일간 현황 및 설정 화면, 실제 DB 동시성 및 경계 검증. 기존 한도·권한·예산을 임의로 변경하거나 안전하지 않은 전송을 활성화하지 않았다. 따라서 6-B 완료 및 7단계 진입 준비로 판단하지 않는다.
+
+검증: 유료 테스트가 DB 연결·자격 증명·외부 호출 전에 차단되는 모의 테스트 1개, 기존 비용 예약·정산 회귀 12개, TypeScript 및 변경 파일 ESLint, diff 검사를 통과했다. TEST DB의 모델·가격·설정·감사·비용 해시와 가격 71·72는 이전 6-A 확인값과 동일하다. 실제 인증 ADM PC·모바일 및 실제 유료 호출은 미검증이다. 스키마와 실제 DB는 변경하지 않았고 운영 반영 및 개발 서버 재시작도 하지 않았다.
+
+## TDKON AI 관리 간소화 6-B-2 (2026-12-21)
+
+| 단계 | 상태 | 내용 |
+| --- | --- | --- |
+| 1 | PASS | 기존 월간 예약·정산·시간대·직접 호출 및 6-B-1 조사 |
+| 2 | IN_PROGRESS | 일일 계산 기반 및 기존 월간 경계 보호; 일일 원자적 예약 미구현 |
+| 3 | TODO | 서버 사용 현황과 관리자 저장·권한·이력 구현 |
+| 4 | IN_PROGRESS | 기존 월간 다중 연결 회귀 통과; 일일 정책은 미검증 |
+| 5 | BLOCKED | 기존 DB 해시 보존 확인; 일일 통합 구현 및 검증 대기 |
+
+6-B-2 중간 결과 — 부분 구현 (2026-12-21): 서울 일일 경계 계산과 나노달러 BigInt 일일 한도 판정 함수를 추가했으나 실제 예약 서비스에 연결하지 않았다. 미설정 시 일일 한도 추가 적용 없음, 0은 차단으로 모델링했으며 기존 월간 미설정·0 차단 정책은 유지한다. 기존 월간 예약은 잠금 대기 중 월이 바뀌면 이전 월에 신규 예약을 생성하지 않도록 `BUDGET_PERIOD_CHANGED`로 안전하게 거절한다. 유료 관리자 테스트 차단은 유지한다.
+
+DB 보호 검사에서 기존 cache-write 컬럼의 ORM 선언 순서가 실제 TEST·PRODUCTION 추가 마이그레이션 순서와 다른 것을 발견해 선언 순서만 수정했다. DB 구조 및 데이터는 수정하지 않았다. 실제 DB 합성 테스트는 기존 관리자 가격 및 응답 증빙 요구사항에 맞게 fixture를 보완했고, 기존 검사·검증 조건은 유지했다. TDK_POS_TEST MariaDB REPEATABLE-READ 독립 연결로 기존 월간 예약 경쟁, 중복·해제, rollback, 정산 경쟁·rollback, 미확정, 초과 정산을 확인했다. 합성 행 정리 후 보호 테이블 해시 일치. 해당 테스트의 모델·권한 context는 모의이며 새 일일 한도 테스트는 아니다.
+
+검증: 일일 자정·윤년·연말 계산, 정수 한도 경계, 기존 정책·예약·정산·유료 테스트 차단 등 24개 테스트 및 provider 모의 5개 통과. TypeScript·변경 파일 ESLint·diff 검사 통과. 실제 유료 호출, 운영 변경, 개발 서버 재시작 없음.
+
+핵심 미완료: 일일 한도 저장·감사, 실제 일간 집계 및 일일/월간 단일 트랜잭션 예약, 기간을 넘는 미확정 예약의 집계, 관리자 현황 데이터, 새 일일 정책의 독립 DB 연결 동시성·정산·기간 경계 검증. 사용자 요구상 핵심 기능 완료 전 6-B-3 진행 불가. 실제 DB 통합 테스트의 1차 스키마 순서 불일치와 2차 관리자 미검증 증빙 문제는 상기 원인 수정 후 재실행하여 통과했다.
+
+## TDKON AI 관리 간소화 6-B-2B (2026-12-21)
+
+| 단계 | 상태 | 내용 |
+| --- | --- | --- |
+| 1 | PASS | 월간 원장·DB 시간대·보안 API 조사 |
+| 2 | PASS | 일일 한도 저장·revision·감사 및 관리자 API |
+| 3 | PASS | 기존 예약·정산 기반 일일 집계와 사용 현황 |
+| 4 | PASS | 격리 TEST DB 저장·감사·집계 및 회귀 검증 |
+| 5 | PASS | 데이터 보존 및 미적용 상태 확인; 합성 테이블 관리자 삭제 확인 |
+
+6-B-2B 결과 — 구현 완료·통합 검증 대기 (2026-12-21): `system_settings.ai_daily_budget_v1`에 나노달러 문자열 또는 null과 revision을 저장하며 `PUT /api/admin/ai/costs`의 daily 분기로 기존 OWNER·재인증·동일 출처 검증을 적용한다. 한도 변경과 관리자, 변경 전후 금액 감사 기록은 단일 트랜잭션이며 revision 충돌·숫자 검증을 유지한다. 신규 설정의 null은 일일 미설정, 0은 저장 가능한 별도 값이다. 어느 값도 6-B-2C 이전에는 실제 호출을 제한하지 않으며 GET에 `NOT_ENFORCED`로 명시한다. 월간 값과 기존 원화 데이터는 변경하지 않았다.
+
+기존 예약 생성 시각과 서울 시간 날짜에 귀속하여 정산완료 금액, RESERVED 금액과 그 중 미확정 금액을 기존 예약·dispatch 테이블에서 구분한다. 미확정은 예약의 부분집합으로 중복 합산하지 않고 RELEASED를 제외한다. 정산 증빙이 빠진 경우 및 DB 시간대를 신뢰할 수 없는 경우 일일 상태는 `UNAVAILABLE`이며 0으로 대체하지 않고 월간 현황은 유지한다. 기존 월간 잔여액도 문자열 정밀도로 제공한다. DB DATETIME은 생성 당시 DB의 로컬 시간이며 TEST DB는 SYSTEM/KST이다. 과거 DB 시간대가 변경된 기록은 확인할 수 없으므로 과거 일간 귀속에는 이 제약이 있다. 기간을 넘긴 미정산 건의 후속 정책 및 일일 한도 적용은 6-B-2C/2D 대상이다.
+
+격리 TEST DB 합성 테이블에서 미설정·저장·독립 연결 재조회·수정·충돌·서버 입력 검증·감사 전후값·감사 실패 롤백, 일일 시작·종료 경계, 정산 350000000·예약 70000000·그중 미확정 20000000·총 420000000 나노달러, 설정 2000000000 대비 잔여 1580000000, 해제·일자 제외·정산 중복 방지·동시 revision 충돌을 확인했다. 각 실행 전후 보호 테이블 행 해시는 일치했다. 실제 TEST 조회는 일일 미설정·0 사용·NOT_ENFORCED 및 기존 월간 미설정을 확인했다. 일일 API 권한 및 혼합 요청 테스트를 포함한 관련 25개, TypeScript·ESLint·diff 검사 통과. 실제 인증 ADM 화면은 미검증이고 유료 테스트 차단은 유지된다.
+
+테스트용 물리 합성 테이블 7개를 생성한 후 TEST 계정에 DROP 권한이 없어 테이블 삭제에 실패했다. 합성 행은 모두 삭제했고 해당 테이블은 빈 상태이다. `tests/cleanup-daily-test-tables.sql`에 이번 실행의 고정 이름만 나열한 관리자 정리 SQL을 준비했으며 사용자에게 요청했다. 이후 테스트는 DROP 권한 선확인 후에만 합성 테이블을 만들도록 변경했다. 기존 TEST 모델·가격·설정·비용은 유지되었다. 감사 로그는 이전 작업 이후 OWNER_SECURITY_AUTH_SUCCEEDED 1건이 추가됐으며 본 격리 테스트의 전후 해시는 일치한다. 실제 운영 DB·서비스는 변경하지 않았고 서버도 재시작하지 않았다.
+
+6-B-2B 후속: 사용자가 TEST DB 관리자 권한으로 정리 SQL을 실행했고, information_schema 읽기 전용 확인에서 합성 테이블 7개가 모두 삭제된 것을 확인했다.
+
+## TDKON AI 관리 간소화 6-B-2C (2026-12-21)
+
+| 단계 | 상태 | 내용 |
+| --- | --- | --- |
+| 1 | PASS | 일일 집계·잠금·격리 수준과 이전 합성 테이블 정리 확인 |
+| 2 | PASS | 일일·월간 단일 트랜잭션 예약과 기간 경계 보호 구현 |
+| 3 | PASS | 격리 TEST DB 독립 연결 경쟁 및 기존 기능 회귀 |
+| 4 | PASS | 데이터 보존·미검증 항목·결과 기록 |
+
+6-B-2C 결과 — 구현 완료·후속 통합 검증 대기 (2026-12-21): 공통 `reserveAiCost`는 기존 GLOBAL → 목적 영역 잠금 후 일일 설정을 잠금 읽기하고, 일일 한도가 설정된 경우 동일 트랜잭션에서 잠금 읽기로 정산·미정산 금액을 다시 집계한다. REPEATABLE READ에서 선행 일반 읽기로 생긴 이전 snapshot을 사용하지 않는다. 일일·월간 조건 중 하나라도 실패하면 예약 전체가 롤백되고, 단일 예약 기록을 두 기간에 사용한다. 일일 미설정은 기존 월간 정책을 유지하며 0은 신규 예약 차단이다. 설정 변경과 예약은 일일 설정 행 잠금으로 직렬화한다.
+
+날짜·월은 잠금 대기 후와 삽입 직전에 다시 확인하고, 일일 한도가 적용되는 경우 DB가 실제 기록한 생성일을 서울 날짜로 변환해 검사한다. 집계 실패·오류 및 확인 불가 시 `DAILY_BUDGET_UNAVAILABLE`, 한도 초과 시 `DAILY_BUDGET_LIMIT`으로 차단한다. 과거 DB 시간대 변경 이력이 불명확하므로 일일 한도의 신뢰 가능한 기준점이 없고 현재 월에 이미 예약 기록이 있으면 `DAILY_COST_ORIGIN_UNCONFIRMED`로 차단한다. 비어 있는 월에서 첫 예약을 승인할 때만 `system_settings.ai_daily_budget_verified_origin_v1`에 기준 월·DB offset을 같은 트랜잭션으로 남긴다. 이후 기준점의 offset이 현재 DB offset과 다르거나 데이터가 손상되면 차단한다. 이 보수적 정책은 기준점 없는 월에 이전 예약이 있으면 당월 일일 제한을 즉시 이용하지 못한다. 월 경계 미정산·역사 시간대 전체 검증은 6-B-2D 대상이다. 관리자 화면 API는 일일 미설정, 공통 예약 경로 적용, 한도 도달과 집계 불가를 구분한다. 공통 예약 경로의 적용 상태이며 비활성 QR·통역 실행이나 관리자 유료 테스트 활성화를 의미하지 않는다.
+
+독립 연결 TEST MariaDB REPEATABLE-READ 합성 시험에서 일일만 초과·월간만 초과·양쪽 초과·미설정, 경쟁 시 1건, 정확히 한도 일치, 중복, 잠금 전 snapshot과 설정 변경 경쟁, 집계 불가, 출처 미확인, 잠금 대기 중 날짜·월 변경, 삽입·예산 갱신 실패 rollback, 정산 후 금액과 해제, 모의 provider 미호출 및 정상 경로를 확인했다. 모델 자격 context와 테스트 시각·설정 키는 격리 목적의 모의이며 실제 승인 자격·유료 API 검증이 아니다. 별도 기존 월간 테스트는 정산 경쟁·rollback·미확정·초과 정산을 통과했다. 합성 설정·기준점·예산·예약·모델·직원·dispatch 행은 정리됐고 보호 대상 해시가 각 실행 전후 일치했다. 별도 합성 테이블은 생성하지 않았다. 6-B-2B의 테이블 7개가 없는 것도 시작 시 읽기 전용 확인했다.
+
+검증: 예약·설정·권한·가격 및 차단 테스트 27개, provider 모의 5개, 연결별 임시 테이블의 모델 권한·일일 설정 회귀, TypeScript·변경 파일 ESLint·diff 검사 통과. 실제 TEST 모델 및 가격 71·72, 설정·감사·비용 해시는 6-B-2B 확인값과 같다. 실제 일일 한도는 미설정이고 DB에 기준점을 만들지 않았다. 관리자 유료 테스트는 계속 차단되며 실제 유료 호출, 운영 DB/서비스 변경, 기존 개발 서버 재시작은 없다. 실제 인증 ADM 화면, 활성 QR·통역 실호출 및 장시간 월 경계·이전 기간 미정산의 종합 검증은 미실시이며 6-B-2D에서 진행한다.
+6-B-2C 시간대 제한: 기준점에 저장한 offset과 현재 offset 비교는 중간에 DB 시간대가 바뀐 뒤 원래 값으로 복구된 이력까지 증명하지 못한다. 이러한 외부 설정 이력과 과거 기간의 미정산 비용은 6-B-2D 운영 검증에서 별도로 확인해야 한다.
+
+## TDKON AI 관리 간소화 6-B-2D (2026-12-21)
+
+정책 변경으로 6-B-2D와 예정된 6-B-3·6-B-4는 아래 계획으로 대체한다. 기존 내역은 보존한다.
+
+| 단계 | 상태 | 내용 |
+| --- | --- | --- |
+| 1 | IN_PROGRESS | 기간 귀속·미정산·DB 시간대 및 연결 풀 조사 |
+| 2 | TODO | 기간 경계 안전 차단 및 시간대 신뢰·복구 처리 |
+| 3 | TODO | 독립 TEST DB 지연 정산·기간 경계 동시성 검증 |
+| 4 | TODO | 기존 안전장치 회귀·데이터 보존 및 결과 기록 |
+
+6-B-2D 조사 중: 정산은 예약의 `periodKey`를 이용해 해당 월 원장을 갱신하고, 일일 집계는 예약 생성일을 사용한다. 이전 기간 RESERVED 예약은 일일 한도 적용 시 차단하며 다른 월의 RESERVED 예약은 월간 예약도 차단한다. 연결 풀에는 세션 시간대 초기화가 없고 일일 집계 시 현재 세션의 시간대와 offset을 확인한다. 현재 offset 비교만으로 중간 변경 후 복구된 이력을 증명할 수 없다. 실제 DB 및 경계 동시성은 이번 조사에서 아직 검증하지 않았다.
+
+모의 회귀 10개 통과: 서울 자정·월·연도·윤일 계산, 잠금 대기 중 경계 변경, 예약 및 유료 관리자 테스트 차단. 최초 실행은 TypeScript 및 경로 별칭 로더 누락으로 실패했고 `--experimental-strip-types --loader ./tests/ai-model-management-test-loader.mjs`로 재실행했다. 실제 DB 통합 검증 결과로 간주하지 않는다.
+
+## AI 관리 정책 변경 — 질문 횟수 중심
+
+### 2026-12-22 접근 토큰별 정책으로 변경
+
+최종 연결 결과는 아래 단계의 PASS 및 6-B-S2 최종 검증 기록을 기준으로 한다. 이전 부분 구현 기록은 개발 이력으로 보존한다.
+
+추가 변경: 정확한 사전 입력 토큰 계수 대신 기본 질문 500 유니코드 코드포인트, 최근 대화 5쌍, 전체 입력 200,000 UTF-8 바이트를 사용한다. 기본 출력 토큰은 1,000이며 기존 명시 설정은 보존한다. 응답 설정은 기존 정책 revision·감사에 통합하고 기존 값은 마이그레이션으로 덮어쓰지 않는다. 실제 소유자 검증 대화 이력과 모델별 출력 파라미터는 연결 전까지 임의로 사용하지 않는다.
+
+6-B-S2 입력 제한 보완 (2026-12-22) — 부분 구현: 응답 정책의 질문 길이·대화 쌍·바이트·출력 한도를 추가하고 TEST DB에는 nullable 컬럼만 추가해 기존 값을 보존했다. 고객/직원 요청 조립기는 500 코드포인트를 검사하고 내부에서 소유권이 확인된 것으로 전달된 이력만 최근 5쌍으로 제한한다. 직렬화된 현재 요청의 역할 지시사항과 입력 전체가 바이트 상한을 넘으면 오래된 이력을 먼저 제거하며 필수 데이터만으로 초과하면 차단한다. 현재 공개 요청 준비 경로에는 소유자 검증 이력 저장소가 연결되지 않아 이력을 전달하지 않는다. 실제 provider의 모델·출력 등 추가 필드까지 포함한 전체 크기 확인도 별도로 필요하다.
+
+기본 200,000바이트 근거: TEST DB의 공개 메뉴 33개·활성 지식 0건과 테스트 질문으로 구성한 현재 직렬화 요청은 13,121바이트였다. 이는 단일 시점 표본이며 추후 지식 증가와 모델 컨텍스트 적합성을 보장하지 않는다. 바이트는 토큰 수가 아니다. 관리자 모의 경로에서는 별도 입력 토큰 계수 호출을 제거하고 전체 모의 provider 요청 바이트와 질문 길이를 검사하며 1000 토큰 기본 출력 한도를 모의 요청에 넣는다. 모델의 실제 출력 파라미터·컨텍스트 한도 검증은 미완료다.
+
+TEST DB 응답 설정 additive 마이그레이션, 저장·감사 롤백, 접근별 카운터 경쟁·revision 변경·중복·오류 롤백 및 기존 데이터 해시 확인을 통과했다. 기존 공개 요청 읽기 전용 시험의 해시도 일치했다. 관련 요청·정책 모의 테스트 13개, 관리자/질문/유료 차단 모의 테스트 8개, TypeScript 및 변경 파일 ESLint 통과. 실제 고객·직원 인증/목적별 자격을 카운터 트랜잭션에 결합하는 작업, 검증된 이력 소유권 및 실제 모델 출력 기능 검증은 미완료이므로 6-B-S2 완료와 6-B-S3 진행 가능으로 판단하지 않는다. 실제 유료 호출 및 운영 반영 없이 NOT_ENFORCED를 유지한다.
+
+추가 간소화: 기존 접근 식별자가 유지되는 동안에만 횟수를 유지하고 신규 토큰·쿠키 삭제·다른 브라우저는 신규 고객으로 허용한다. 토큰 간 승계·추적 및 AI 전용 방문 세션은 구현하지 않는다. 초기 무제한·기존 인증·역할 및 공개 데이터 범위는 유지하며 실제 유료 호출과 NOT_ENFORCED 상태는 바꾸지 않는다.
+
+6-B-S2 최종 보완 진행 (2026-12-22) — 부분 구현: `preparePublicAiRequest`는 기존 QR 공개 메뉴 목록에서 장바구니 전용 항목을 제외하고 이름·가격·설명·원산지만 선택하며 활성 AI 지식은 공개 메뉴에 연결되거나 메뉴 연결이 없는 항목의 제목·내용만 포함한다. 고객 질문과 메뉴·지식은 상위 지시사항과 별도 입력으로 구성한다. 직원 요청 준비는 기존 POS/HOS 인증을 먼저 사용하고 직원 역할을 사용하되 현재는 동일한 공개 자료만 제공한다. 인증 자체가 AI 목적 사용 권한을 부여하지 않는다. 기본 입력·출력 한도 10000·1000과 명시값 우선의 순수 설정 모델을 추가했으나 실제 계수·모델별 지원 검증에 연결하지 않았다.
+
+TEST DB 읽기 전용 공개 데이터 투영 검사와 대상 테이블 해시 비교가 통과했다. 고객·직원 역할, 비공개 필드 제외, QR 사전 주문 분기 및 미인증 직원 차단은 모의 테스트로 검증했다. 기존 접근별 카운터의 이전 TEST DB 검증 결과는 그대로 유지한다. 이번 변경으로 새 DB 스키마나 합성 데이터는 추가하지 않았다.
+
+미완료: 실제 고객/직원 인증의 카운터 트랜잭션 결합, 실제 AI 목적 권한 및 모델 자격 재검사, 실사용 전체 입력 토큰의 신뢰 가능한 로컬 계수 또는 보수적 상한, 모델별 출력 제한 확인, 실제 권한별 직원 전용 데이터, 주문내역 권한 및 실제 TEST DB 인증 통합. 기존 계수 함수는 모의 콜백이고 프로젝트에서 모델별 안전한 로컬 계수 근거가 확인되지 않아 실사용 한도 검증으로 취급하지 않는다. 6-B-S2 완료 및 6-B-S3 준비 완료는 아직 판단할 수 없으며 실제 유료 호출 차단과 NOT_ENFORCED를 유지한다.
+
+검사 및 변경: 요청 구성·역할·인증 분기·기본 토큰값·유료 차단 모의 테스트 10개, TypeScript·변경 파일 ESLint·git diff --check 통과. `src/lib/ai-public-request-model.ts`, `src/lib/ai-public-request.ts`, `src/lib/ai-staff-identity.ts`, `src/lib/ai-token-limits-model.ts` 및 관련 테스트를 추가했다. 10000·1000은 설정 해석 모델의 기본값일 뿐 실제 provider 요청 제한으로 집행되지 않는다. 실제 유료 API 및 운영 환경 변경 없음.
+
+추가 정책: 테이블 20회·외부 10회·직원 일일 50회는 각각 보관하는 기본 입력값이고 세 유형 모두 초기 무제한이다. 무제한에서도 접근별 횟수는 기록하며, 무제한 해제 시 기존 누적 횟수로 차단한다. 값과 무제한 여부는 독립 저장하고 기존 카운터는 초기화하지 않는다. 기존 이력의 제한 기본값 및 무제한 직원의 카운터 미생성 설명은 이 정책으로 대체된다. 실제 ADM 배치는 6-B-S4이며 실제 유료 호출은 차단한다.
+
+추가 정책 구현·검증 (2026-12-22): 신규 설정 API의 `tableUnlimited`, `externalUnlimited`, `staffUnlimited`와 각 숫자 20·10·50을 별도로 저장한다. TEST DB의 `ai_assistant_policy`에 두 고객 무제한 컬럼을 추가했으며 기존 직원 일일 값이 NULL이면 DB 원본은 그대로 두고 조회 시 50으로 표시한다. TEST DB에는 실제 신규 정책 행을 저장하지 않았다. 독립 요청/접근별 모의 호출 경로는 고객·직원의 무제한 여부와 관계없이 카운터를 증가하고 제한된 경우에만 초과를 검사한다. 관리자는 별도 접근 카운터를 만들지 않으며 독립 사용량 요청은 기록한다.
+
+독립 연결 TEST DB 합성 시험에서 무제한 고객·직원 누적, 기존 사용량을 반영한 제한 전환과 재무제한, 입력값 보존, 마지막 1회 경쟁·중복, 설정 변경 잠금 대기, SQL 오류 롤백을 확인했다. 정책 SQL 저장·감사 실패 및 이전 NULL 값 보존은 롤백 전용 트랜잭션에서 검증했고, 직원 유한 일일 제한도 모의 시계·롤백 전용 DB 시험으로 확인했다. 합성 정책·카운터·요청을 정리하고 보호 해시 일치를 확인했다. 이 결과는 provider 및 접근 인증이 모의인 테스트 경로의 검증이며 실제 유료 호출 집행이 아니다. 6-B-S2 기존 미완료 항목과 실제 ADM 화면(6-B-S4)은 남아 있고 `NOT_ENFORCED`를 유지한다.
+
+추가 회귀: 정책·역할·고객 인증 분기 모의 8개와 관리자·토큰·유료 호출 차단 회귀 8개, TypeScript·변경 파일 ESLint·git diff --check 통과. 변경 파일은 `src/lib/ai-assistant-policy-model.ts`, `src/lib/ai-assistant-policy.ts`, `src/lib/ai-access-counted-mock.ts`, `db-migrations/20261222_ai_unlimited_policy.sql`, 관련 정책·DB 테스트 및 본 계획이다. 운영 환경 미반영·실제 유료 API 미호출.
+
+기존 전체 일일 및 테이블 이용 회차별 제한은 신규 경로에서 대체한다. 고객은 서버가 검증한 개별 접근 기준으로 테이블 QR 기본 20회, 외부 메뉴 기본 10회이며 직원은 기본 무제한(선택적 서울 일일 제한), 관리자는 인증 후 무제한이다. 기존 설정·카운터 및 이력은 보존한다. 주문 전 이용을 허용하며 기존 주문 세션을 생성하지 않는다. 고객·직원 역할과 필수 데이터 접근 제한을 분리하고, 실제 호출·토큰 계수·ADM 화면과 비용 집계는 후속 단계에 연결한다. 실제 유료 호출은 차단하고 `NOT_ENFORCED`를 유지한다.
+
+| 단계 | 상태 | 내용 |
+| --- | --- | --- |
+| 1 | PASS | 기존 접근 토큰 재사용 및 신규 정책·역할 검증 |
+| 2 | PASS | 독립 요청과 접근별 카운터 원자화 및 TEST DB 경쟁 검증 |
+| 3 | PASS | 기존 인증·모델 자격·최종 요청 크기 및 출력 제한 연결 |
+| 4 | PASS | TEST DB 인증 통합·모의 provider·데이터 보존 및 회귀 검사 |
+
+6-B-S2 최종 검증 — 완료. 고객 요청은 기존 QR 세션이나 외부 방문 쿠키로 확인하며 테이블 주문 승인 전에도 공개 메뉴를 사용한다. 직원 경로는 POS/HOS 인증과 기존 통역 목적 설정 및 모델 권한을 요구한다. 선정 모델 테스트는 HTTPS 동일 출처의 명시적 POST와 OWNER 재인증을 요구하며 기존 주문 모델 자격을 확인한다. 인증, 프로그램 기기 승인, 목적, 모델, 가격 버전과 API 접근을 카운터 트랜잭션에서 다시 확인한다. 그 사이 방문 권한이 철회된 경우 기록 없이 차단함을 TEST DB에서 확인했다.
+
+요청은 완성된 Responses JSON 전체의 UTF-8 바이트를 확인하며 기본 한도 200,000바이트를 적용한다. 역할·현재 질문·공개 메뉴·지식은 유지하고, 들어갈 공간이 부족하면 이전 대화부터 제외한다. 서버가 제공한 이력의 접근 유형과 소유자 ID가 일치할 때만 최신 5쌍을 포함한다. 저장소에 해당 대화의 영속 저장·조회 경로가 없어 첫 질문과 합성 이력으로 검증했으며, 6-B-S3에서 실제 대화 저장 및 소유자 검증 조회를 연결한다.
+
+공식 문서에서 GPT-6 Luna와 GPT-5.6 Luna의 Responses 지원과 `max_output_tokens`에 추론 및 가시 출력 토큰이 함께 포함되는 동작을 확인했다. 두 모델만 해당 어댑터에서 허용한다. 출력 설정 우선순위는 신규 명시값, 기존 목적별 명시값, 기본 1,000 순이다. 공유 TEST DB의 주문·통역 지정 모델이 비어 있어 GPT-6 Luna를 연결별 임시 설정에 지정해 모의 payload를 검증했다. GPT-5.6 Luna는 요청 조립 검사에서 다뤘으며 등록 해제 정책은 기존 모델 자격 검사를 따른다.
+
+TEST DB 통합 검사에서 첫 주문 전 QR, 외부 방문자, POS/HOS 및 OWNER의 실제 인증 함수, 목적 및 모델 거부, 권한 철회, 이력 소유권, 제한 초과 시 미집계, 기존 누적을 반영한 제한 전환, 중복 방지, 커밋 후 provider 실행과 승인 가격 버전·토큰 기록을 확인했다. 연결별 임시 테이블은 연결 종료로 정리했고 보호 대상 26개 테이블의 해시는 전후 일치했다. MariaDB에서 사용할 수 있는 `FOR UPDATE`로 인증 읽기를 잠근 후 재검증했다. 관련 회귀 30개, TypeScript, 변경 파일 ESLint, git diff --check 통과. 신규 DB 스키마 변경 없이 실제 유료 호출 차단 및 `NOT_ENFORCED`를 유지한다.
+
+6-B-S3 진행 가능. 공통 준비 경로에 승인된 실제 provider 및 대화 저장·조회 기능을 연결하고, 승인 후 실제 응답 품질과 다국어 동작을 검증한다. ADM 배치는 6-B-S4에서 진행한다.
+
+정책 전환 부분 구현 (2026-12-22): `ai_assistant_policy`에 신규 설정을 독립 보관하도록 추가하고 기본값은 테이블 20·외부 10·직원 무제한으로 정의했다. 최초 조회는 기본값을 반환하되 저장하지 않는다. OWNER 인증과 기존 동일 출처·HTTPS 정책, revision 충돌·설정/감사 트랜잭션, 기본 역할 복원 확인을 지원하는 별도 API를 추가했다. 고객·직원 기본 역할과 5개 언어용 요청 지시사항 조립 함수를 분리했다. 지시사항은 데이터 접근 보안의 대체가 아니며 실제 AI 요청의 공개 데이터 필터는 아직 연결되지 않았다.
+
+`ai_access_question_counts`는 접근 종류·서버 주체 ID·기간을 PK로 사용하며 `ai_usage_requests.access_type`을 nullable로 추가했다. 신규 테스트 전용 모의 경로는 기존 일일 전체·테이블 이용 회차 카운터를 사용하지 않고 독립 요청 기록과 접근별 카운터를 함께 커밋한다. 관리자와 기본 무제한 직원은 접근 카운터를 읽거나 잠그지 않는다. 직원 유한 제한은 직원 ID와 서울 날짜를 사용한다. 관리자 모의 경로도 새 카운터 경로로 전환했다. 실제 유료 호출은 차단 중이고 `NOT_ENFORCED`다.
+
+QR 접근 조사: 유효한 동일 테이블 QR 토큰을 재스캔하면 `qr_session_id`를 재사용하며 첫 주문 전 session_id는 null일 수 있다. 외부 방문 쿠키는 만료 전 서버 `visitor_id`를 재사용하나 만료·삭제되면 새 방문자로 발급된다. `resolveAiCustomerAccess`는 기존 QR 인증 또는 만료·철회되지 않은 기존 방문 쿠키만 읽으며 호출자가 제출한 접근 종류를 사용하지 않고 세션을 생성하지 않는다. 아직 카운터/호출 경로와 원자적으로 연결되지 않았다. 쿠키 삭제·별도 브라우저를 사용하는 경우 익명 고객을 같은 사람으로 판별하거나 반복 재발급을 완전히 막을 수 없다. QR 초대 등으로 접근 토큰이 교체될 때 동일 방문자 연결도 아직 검증하지 않았다.
+
+실제 TEST DB: 신규 정책·접근 카운터 테이블 및 기존 사용량 테이블의 nullable 접근 유형 컬럼을 추가했다. 합성 데이터로 테이블 20·외부 10의 마지막 1회 경쟁, 중복 방지, 직원·관리자 무제한의 카운터 미생성, SQL 오류 롤백과 접근 카운터 PRIMARY 인덱스를 확인했다. 직원 유한 일일 한도는 단일 연결의 롤백 전용 합성 트랜잭션에서 두 날짜 분리 및 초과 차단을 확인했다. 정책 저장·감사 실패 롤백도 롤백 전용 DB 시험에서 확인했으며 실제 설정값은 저장하지 않았다. 기존 모델·가격·설정·감사·예약·사용량·일일/회차 카운터의 보호 해시가 시험 전후 일치하고 합성 행은 정리됐다. 실제 사용자 인증·토큰 갱신 시나리오와 provider 호출은 모의하지 않은 DB 검증 대상이 아니다.
+
+검증: 신규 정책·역할·라우트·고객 인증 분기 모의 테스트 8개, 관리자 모의 및 유료 차단 테스트 3개, QR 만료·인증 정책과 모델/가격 모의 회귀 18개, 기존 독립 사용량 TEST DB 회귀, TypeScript·변경 파일 ESLint·git diff --check 통과. 다국어 역할 전달은 문자열 시험만 했고 실제 모델 답변 품질은 검증하지 않았다.
+
+미완료: 실제 고객/직원 인증 및 유형·토큰 갱신과 카운터의 단일 트랜잭션 결합, 실제 자격·전체 입력 토큰 검증과 데이터 접근 범위 구성, 신규 API의 실제 고객 호출 연결, 토큰 설정과 ADM 화면, 기존 이력과 신규 비용 통계, 실제 역할 응답 품질, 설정 변경/접근 허용 경쟁 및 성능 측정. 신규 제한과 역할은 실사용 집행 상태가 아니며 6-B-S2 완료 또는 6-B-S3 준비 완료로 간주하지 않는다. 운영 DB 변경·배포·유료 API 호출은 없었다.
+
+비용 예약과 일일·월간 비용 잠금의 자원 및 유지보수 부담을 줄인다. 외부 결제는 OpenAI에서 관리하며 TDKON은 질문 횟수·토큰을 제한하고 실제 사용량 및 비용을 통계로 기록한다. 기존 비용·감사 데이터 및 미완료 요청은 보존한다. 횟수 제한이 준비되기 전에 기존 유료 호출 안전장치를 제거하지 않는다.
+
+| 단계 | 상태 | 내용 |
+| --- | --- | --- |
+| 6-B-S1 | IN_PROGRESS | 실제 호출 흐름과 기존 데이터 조사, 안전한 전환 및 레거시 호환 설계 |
+| 6-B-S2 | PASS | 접근별 카운터 및 실제 인증과 요청 준비의 TEST DB 통합 |
+| 6-B-S3 | PASS | 실제 provider와 기존 ADM 테스트 연결, 실제 TEST 테이블 통합 시험 및 데이터 보존 |
+| 6-B-S4 | PASS | ADM 6개 설정 영역, 승인 가격 버전별 실제 사용량 집계, TEST DB 및 PC·모바일 브라우저 검증 |
+
+6-B-S4 순서: (1) 기존 설정 및 이력의 기록 방식 확인, 실제·모의 호출 구분과 승인 가격 버전별 집계 연결. (2) 기존 ADM 설정 화면의 6개 영역 구성 및 정책 API 연결. (3) TEST DB 합성 자료의 통합·보존 검사와 회귀·반응형 검증 후 결과 기록. 실제 유료 호출 차단 및 NOT_ENFORCED 상태를 유지한다.
+
+### 2026-12-22 6-B-S4 완료 결과
+
+| 항목 | 상태 | 검증 결과 |
+| --- | --- | --- |
+| 사용 모델 및 추론 수준 | PASS | 기존 저장 API·모델 자격·승인 가격 및 목적 권한 유지, 승인일 표시, 모델 설정 회귀 시험 |
+| 질문 제한·응답 제한·역할 | PASS | 기존 정책 API, 영역별 저장, 무제한 입력 보존·0회·유효 범위·동시 변경 충돌·고객/직원 역할 복원 및 최종 Responses 요청 구성 확인 |
+| 오늘·이번 달 사용량과 비용 | PASS | 서울 자정·월 경계, 호출 당시 모델 및 가격 버전, 일반·캐시 입력과 출력 토큰의 정확한 합계. 추론 토큰 중복 과금 없음 |
+| 미확인 사용량·가격 및 중복 | PASS | NULL 사용량과 계산 불가 가격의 별도 집계, 모의 호출 제외, 기존 예약 요청 ID·멱등 식별자 중복 거부 및 출처 미확인 이력 별도 안내 |
+| USD·KRW 및 조회 성능 | PASS | 집계 시 정밀 정수 계산, 표시 시 반올림, 기존 환율 설정 재사용. 월 기간 인덱스 활용, 최초 진입·수동 조회만 수행 |
+| 기존 ADM 모델 테스트 및 화면 | PASS | 기존 테스트 API와 차단 정책 유지, 실제 인증된 기존 TEST 서버 PC 2열·모바일 1열, 화면 입력·새로고침·조회 실패 시 기존 결과 유지·저장 실패 시 입력 유지 확인 |
+| TEST DB 통합·기존 데이터 보존 | PASS | 실제 테이블의 합성 가격·사용량 및 정책 SQL을 외부 호출 없이 검증하고 롤백 후 11개 테이블 해시 일치. 브라우저 전용 인증 자료 정리 후 13개 테이블 해시 일치. 기존 공통 호출·모델 권한 격리 회귀도 통과 |
+
+기존 AI 모델 관리 메뉴 및 등록·가격 승인 화면을 유지했다. 기본 설정은 사용 모델, 질문 횟수, 응답 제한, 고객/직원 역할, 사용량·비용, 모델 테스트 순으로 구성했다. 비용 제한·예약/정산·OpenAI 비용 조회 UI를 제거했으며 기존 예약/정산 코드와 데이터는 보존했다. 기존 예상 비용 계산기의 참고 환율 입력은 기존 저장 환율에 연결하고, 저장된 환율을 실제 비용 참고 원화 환산에 적용한다. 정책 최대 출력 설정의 기존 명시값과 공통 설정의 우선순위도 보존했으며 질문/역할만 저장할 때 기존 출력 제한을 덮어쓰지 않는다.
+
+기존 독립 요청의 실제/모의 호출 식별 정보가 없어 `db-migrations/20261222_ai_usage_provider_kind.sql`로 nullable `provider_kind` 열 1개를 TEST DB에 추가하고 재실행 및 기존 열의 해시 일치를 확인했다. 앞으로 실제 호출은 REAL, 테스트는 MOCK 기록을 남긴다. 기존 출처 미확인 행의 값을 변경하지 않았으며 확인 가능한 실제 비용 합계와 구분한다. 이전 예약 흐름은 모의 전용 실행 코드로만 연결돼 있고 실제 provider 출처 및 UTC 시각 증거가 없어 이력을 임의로 실제 비용으로 합산하지 않는다. TEST DB 기존 예약 행은 0건이었다. 중복된 기존 요청은 요청 ID 및 멱등 해시로 제외한다. 추가 캐시 쓰기 등의 과금 정보가 부족한 경우 가격 계산 불가로 표시한다. 영구 스키마 변경은 출처 열 추가뿐이며 새 인덱스·집계 테이블 없음.
+
+검증: 단위·회귀 29개, `tests/ai-usage-summary-db.integration.mjs` 실제 TEST DB 통합, `tests/ai-assistant-call-db.integration.mjs` 및 `tests/ai-order-model-permission-isolated.integration.mjs` 회귀, `tests/ai-settings-s4-browser.mjs` 실제 기존 개발 서버 인증 브라우저 PASS. 정책 저장은 실제 테이블에서 테스트 외부 트랜잭션으로 롤백하고, 브라우저 저장 실패 응답은 모의하여 입력 보존을 확인했다. TypeScript·변경 파일 ESLint·git diff --check PASS. 실제 유료 API 및 모델 답변 품질은 미실행. API 키와 모델 미설정, 실제 관리자 유료 테스트 차단, 고객 서비스 미사용, NOT_ENFORCED 유지. 운영 DB·배포·개발 서버 재시작 없음.
+
+6-B-S4 구현 PASS이며 7단계 진행 가능. 유료 테스트 전 사용자 승인, ADM API 키 등록 및 사용 허용, 모델 접근 확인·텍스트 지원 및 Standard 가격 승인·QR 목적 권한·모델과 추론 수준 저장, 서버 허용 플래그의 별도 설정 및 OWNER 재인증이 필요하다. 이번 작업에서 허용 플래그는 적용하지 않았다.
+
+6-B-S3 최종 보완 순서: 공통 호출과 Responses 전송기 연결 → 기존 ADM 테스트 API 및 결과 화면 연결 → 실제 TEST 테이블에서 모의 응답으로 검증 및 보존 확인. 유료 호출은 기본 차단 상태에서 검증한다.
+
+### 2026-12-22 6-B-S3 최종 보완 결과
+
+| 항목 | 상태 | 검증 결과 |
+| --- | --- | --- |
+| 실제 Responses provider 및 공통 호출 | PASS | 기존 OpenAI HTTP 전송기 재사용, 최종 payload 1회 전송, 커밋 후 호출, 정상·불완전·오류 및 미확인 사용량 처리 |
+| 기존 ADM 모델 테스트 | PASS | 기존 OWNER·재인증·동일 출처·HTTPS·모델 자격·시간 제한 유지, 질문과 답변·추론·시간·토큰 및 오류 결과 처리, 실제 POST 모의 응답 시험 |
+| 실제 TEST DB 전체 흐름 | PASS | 실제 인증·접근 카운터·독립 요청·대화 테이블에서 커밋된 합성 행을 사용하고 별도 연결로 커밋 확인. 공유 설정·모델 자격 및 관련 감사 자료만 연결별 임시 테이블에 격리 |
+| 중복 및 오류 처리 | PASS | 이력 변경 후 재전송, 동시 제출 1회 실행, 다른 소유자 격리, 최신 5쌍, API 오류·미확인 사용량·불완전 응답·저장 실패 후 재호출 방지 |
+| 데이터 보존 및 유료 호출 차단 | PASS | 합성 행만 정리하고 27개 보호 대상 테이블의 전후 해시 일치. API 키·모델 미설정, 실제 유료 테스트 허용 환경 변수 미설정 확인 |
+
+기존 프로젝트에는 OpenAI SDK 의존성이 없어 기존 공식 Responses HTTP 전송기와 암호화 자격 정보를 활용했다. SDK 자동 재시도 없이 단일 HTTP 요청을 전송하며, 토큰 사용량과 호출 당시 승인 가격 버전을 기존 독립 요청에 기록한다. 비용 예약·정산은 신규 경로에 추가하지 않았다. 공식 Responses 요청·응답 형식 및 출력 상한에 따른 incomplete 상태는 OpenAI 공식 문서에서 확인했다.
+
+실제 TEST DB 시험은 `tests/ai-assistant-call-real-db.integration.mjs`로 수행했다. 인증·대화 이력·카운터·사용량은 실제 테이블을 사용했다. 공유 API 키·모델·승인 가격을 변경하지 않기 위해 해당 설정·자격 자료만 연결별 임시 테이블에 두었다. 실제 API 호출 대신 합성 응답을 사용했고, 기존 ADM POST에서 키·모델·가격 미설정 차단, 실제 응답 형식 추출 및 관리자 카운터 미증가를 확인했다. 실제 호출 허용 조건은 테스트 프로세스에서만 합성 자격 정보 및 fetch 응답으로 검증했다. 기존 운영 DB·TEST DB 설정·영구 스키마 변경 없이 테스트 자료를 정리했다.
+
+관련 모의 단위·회귀 24개, 신규 실제 TEST DB 통합 및 기존 격리 DB 통합, TypeScript, 변경 파일 ESLint, git diff --check를 통과했다. 실제 유료 호출 및 모델 응답 품질, ADM 브라우저 화면 실동작은 미검증이다. 기존 고객 서비스 차단 및 NOT_ENFORCED 유지. 관리자 유료 테스트는 기본 차단이며 사용자 승인 후 서버의 `AI_ASSISTANT_PAID_TEST_ENABLED=true` 허용, ADM API 키 등록·사용 허용·모델 목록 확인, 모델의 텍스트 지원·Standard 가격 승인·QR AI 목적 권한·모델 및 추론 수준 저장, OWNER 재인증과 클릭 확인이 필요하다. 이번 작업에서는 허용 설정을 변경하거나 개발 서버를 재시작하지 않았다. 6-B-S3 구현 PASS, 실제 유료 검증 미실행, 6-B-S4 진행 가능.
+| 7 | 7-A PASS / 7-B 조건부 가능 | 전체 호출 경로 및 TEST DB 최종 검증 완료. 실제 유료 호출 및 답변 품질은 사용자 승인 이후 7-B에서 검증 |
+
+7-A 순서: (1) 1~6단계 이력과 현재 실제 호출 경로·권한·테스트 환경 및 마이그레이션 확인. (2) 발견한 유료 호출 우회 또는 TEST HTTPS 준비 결함만 최소 보완하고 실제 TEST DB·모의 provider·회귀 검증. (3) 관리자 유료 테스트 및 종료 절차, 품질 평가 범위와 운영 반영 준비를 기록한다. 실제 유료 호출, 운영 DB 접근, 기존 서버 재시작 및 실제 환경변수 변경은 하지 않는다.
+
+7-A 최종 결과 (2026-12-22) — PASS. 관리자 실제 호출의 TEST DB 및 서버 런타임 조건, 검증된 HTTPS·동일 출처를 강제하고 이전 직접 모델 테스트 helper를 차단했다. TEST 전용 개발 TLS 프록시 검증 및 긴 정상 응답의 저장·이력 적용 한도를 보완했다. 실제 TEST DB 22개 AI 테이블 및 24개 보호 테이블 해시, 공통 인증·모의 Responses 전송·대화·카운터·중복 방지·MOCK 비용 제외 및 27개 보호 테이블 해시 일치, 긴 답변 롤백, 공개 데이터 투영, 기존 실제 ADM OWNER 설정·차단 상태 조회, 독립 TLS 검증, 관련 단위/회귀·TypeScript·ESLint·git diff --check PASS. S3/S4의 DB 사용량·비용 및 PC/모바일 검증 결과 재사용. API 키·모델·암호화 마스터 키 미설정, 유료 호출 차단 및 NOT_ENFORCED 유지. DB 스키마·기존 데이터 변경, 운영 DB 접근·배포, 기존 서버 재시작·환경변수 변경 및 실제 유료 호출 없음. 7-B는 필요한 사용자 설정 및 승인 이후 조건부 가능하며 실제 ADM HTTPS 기동·키 등록·유료 요청 및 답변 품질은 미검증이다. ADM 단발 질문의 한계와 메뉴/역할/언어/대화 품질 검증 방법, 운영 마이그레이션 및 시작·종료 절차는 `checkpoints/20261222-ai-7a-final-integration.md`에 기록했다.
+
+### TDKADM OpenAI API 관리 결제 정보 제거 (2026-12-22)
+
+| 단계 | 작업 | 상태 |
+|---|---|---|
+| 1 | 결제 필드 UI·요청 검증·system_settings 저장 및 AI 기능 의존성 확인 | PASS |
+| 2 | 등록·수정·조회에서 결제 필드 제거 및 기존 보안·데이터 보존 | PASS |
+| 3 | TEST DB 격리 등록·수정, 실제 ADM PC/모바일 확인, 관련 회귀 및 정적 검사 | PASS |
+
+결과: OpenAI 관리 화면의 공통 표시 그룹 및 입력 모델에서 결제 정보 제목, 카드사·별칭·마지막 4자리·메모를 제거했다. 서버가 동일한 관리 필드 목록을 사용하므로 신규·수정 요청에 해당 필드를 요구하지 않으며 기존 `system_settings` 결제 관련 네 행은 조회·쓰기·삭제 대상에서 제외한다. DB 컬럼 또는 스키마 변경 없음. 실제 TDK_POS_TEST 연결 전용 임시 테이블에서 합성 API 키 등록·수정, 기존 결제 행 해시/원본 비교, 암호화·마스킹·ON/OFF·감사 이력·모의 모델 목록 조회 PASS. 기존 인증된 ADM의 API 관리·모델·AI 기본 설정·사용량 조회 정상, Chrome PC/모바일의 상세·팝업·저장 요청 형식과 레이아웃 PASS(브라우저 쓰기는 모의 응답, 실제 저장은 격리 DB에서 검증). 14개 보호 테이블 해시 일치. 관련 단위·회귀 14개, TypeScript, 변경 파일 ESLint, git diff --check PASS. 기존 실제 API 키/암호화 마스터 키·가격·모델·서버 설정 변경 및 재시작, 실제 유료 호출, 운영 접근/배포 없음. 고객·직원 서비스 차단 및 NOT_ENFORCED 유지. 실제 OpenAI 연결과 결제는 미실행. 기존 결제 설정 행은 향후 별도 승인된 정리 대상으로 보존. 체크포인트 `checkpoints/20261222-openai-billing-info-removal.md`.
+
+### 7-B-1 TEST API 키 등록 환경 준비 (2026-12-22)
+
+| 단계 | 작업 | 상태 |
+|---|---|---|
+| 1 | 실제 TEST 서버·DB·암호화 자료·실행 계정·HTTPS 인증서·기존 보안 조건 확인 | PASS |
+| 2 | TEST 전용 비밀 환경파일 및 기존 TLS 프록시 실행 준비, 격리된 HTTPS 저장 검증 | PASS |
+| 3 | 사용자 승인 후 TEST 앱 재시작 및 실제 HTTPS ADM 브라우저 검증 | BLOCKED |
+| 4 | 기존 데이터 보존·차단 상태·회귀 검사 및 결과 기록 | PASS |
+
+실제 실행 환경 확인: `npm run dev`의 `node server.cjs`, HTTP `0.0.0.0:3000`, 실제 DB `TDK_POS_TEST` 확인. 기존 TLS 프록시와 Caddy는 실행 중이지 않으며 LAN IP `192.168.0.54`의 개발 인증서는 검증되었다. Windows 현재 사용자/컴퓨터 루트 저장소에 해당 CA는 미등록. TEST DB 일반 OpenAI 인증정보 및 비용 조회용 암호화 조각과 메타데이터는 모두 0건, 기존 마스터 변수 미설정. 운영 환경 및 실제 고객 API 키에는 접근하지 않는다.
+
+준비 결과: 기존 마스터 키·암호화 자료가 없어 안전한 난수로 마스터 키와 별도 프록시 비밀을 생성했다. Git 제외 및 파일 ACL 보호된 `.env.test-ai.local`(앱 전용), `.env.test-https.local`(TEST·HTTPS 설정)을 신규 준비했고 기존 `.env.local`은 유지했다. 재시작 전 실제 TEST HTTP 서버에서 OWNER 조회의 마스터 미설정 및 안전한 동일 출처 저장 차단을 재현했다. 연결 전용 임시 테이블 및 실제 개발 인증서의 독립 TLS 경로를 이용한 가상 키 등록·복호화·마스킹·미설정/비인가/잘못된 출처 차단·기존 키 유지 PASS. 14개 보호 테이블 해시 일치. 사용자 승인 후 기존 개발 CA를 현재 사용자 신뢰 루트에 등록하고 기존 PID 38244 TEST 앱을 종료, 새 TEST 앱(127.0.0.1:3001) 및 기존 개발 TLS 프록시(192.168.0.54:3000) 실행에 성공했다. 실제 사용자 API 키 등록 및 OpenAI 연결 테스트는 하지 않는다.
+
+실제 HTTPS API 재검증: 인증서·`TDK_POS_TEST`·마스터 키 로딩, 비인가/재인증 만료와 다른 출처·직접 HTTP 거부, 동일 출처의 본문 검증 도달을 확인했다. 실제 Chrome에서 임시 OWNER의 PIN 로그인 API와 Secure/HttpOnly 세션을 확인했고 ADM 로그인·API 관리 페이지는 HTTP 500이었다. Next.js가 `127.0.0.1`을 `localhost`로 정규화하면서 `/tdkadm` 별칭이 외부 rewrite가 되어 내부 HTTP 포트에 TLS 연결을 시도했다. `server.cjs`에서 TEST TLS 모드의 Next.js 호스트명만 `localhost`로 맞췄고, 로컬 Next.js 라우터에서 별칭이 내부 경로로 해석되는 것을 확인했다. 현재 앱은 재시작 승인 대기 중이다.
+
+가상 키 암호화 저장 재검증 및 정리 후 15개 보호 테이블 해시 일치, 관리자 유료 모델 테스트 차단 및 주문·번역 비가용, 정책 `NOT_ENFORCED` 확인. TypeScript, ESLint, 단위·회귀 32건, `git diff --check` PASS. 재시작 후 `tests/ai-7b1-registration-readiness.integration.mjs --live-https`로 OWNER 재인증, API 관리, 두 경고 해제, 저장 버튼 및 AI 설정 화면을 확인한다. 체크포인트 `checkpoints/20261222-ai-7b1-registration.md`.
+
+6-B-S3 진행 계획: 기존 요청·인증 흐름과 provider 응답 처리를 확인하고, 소유자별 대화 저장 및 조회를 추가한 뒤 공통 요청과 연결한다. TEST DB에서 모의 provider와 데이터 보존을 검증한다. 관리자 유료 테스트와 실제 서비스는 사용자 승인 전 차단 상태를 유지한다.
+
+6-B-S3 보완 순서: (1) TEST DB 대상과 기존 대화 테이블 충돌을 확인하고 마이그레이션을 적용·재실행 검증한다. (2) 인증된 소유자의 불변 요청 정보로 중복 판정하고 카운터·사용량·대화 저장을 통합한다. (3) 실제 provider와 관리자 테스트를 기존 차단 상태로 연결한다. (4) 실제 TEST DB와 모의 provider 통합 및 회귀·보존 검사를 수행한다. 각 단계는 검증 후에만 PASS로 기록한다.
+
+6-B-S3 보완 결과: (1) PASS. TDK_POS_TEST의 실제 대화 테이블을 생성하고 같은 SQL을 재실행했으며, 기존 사용량·카운터·예약 해시가 유지됐다. 실제 테이블에 롤백 전용 자료를 넣어 소유자별 저장·조회와 중복 거부를 확인했다. (2) IN_PROGRESS. 테스트 전용 공통 호출에서 이력·메뉴·설정과 독립적인 불변 요청 fingerprint, 완료 답변 반환, 원자적 성공 상태·사용량·대화 저장을 구현했다. TEST DB 격리 설정 및 모의 provider로 인증, 최근 이력, 동일 요청 동시 제출, 이력·설정 변경 뒤 재전송, 다른 질문·소유자 충돌, 저장 실패 뒤 재호출 금지와 보호 데이터 해시를 확인했다. (3) TODO. 실제 provider와 기존 ADM 모델 테스트는 새 경로에 연결되지 않았다. (4) IN_PROGRESS. 실제 대화 테이블 단독 시험과 연결별 임시 테이블을 이용한 전체 모의 흐름은 통과했으나 실제 테이블을 이용한 전체 흐름은 미검증이다. TypeScript, ESLint, 요청 구성 회귀와 카운터 DB 회귀를 통과했다. TEST DB에서 API 키 미설정·비활성, 연결 미확인, 주문/번역 모델 미선택을 확인했으며 설정은 변경하지 않았다. 유료 호출·운영 반영은 없고 NOT_ENFORCED를 유지한다.
+
+6-B-S3 진행 결과: 대화 저장용 additive SQL과 소유자 유형·식별자·대화 ID로 제한하는 최근 이력 조회 및 성공한 동일 소유자 요청에만 저장하는 내부 함수를 추가했다. TEST DB의 연결별 임시 테이블에서 최신 이력, 소유자 간 격리, 중복 요청 저장 거부와 보호 데이터 해시 일치를 확인했다. 마이그레이션은 실제 TEST DB에 적용하지 않았다. TypeScript와 변경 파일 ESLint를 확인했다.
+
+미완료: 이 저장소는 아직 공통 인증·호출 경로에 연결되지 않았고 실제 Responses provider, 답변과 사용량의 통합 처리, 불완전 응답 및 저장 오류 처리, 관리자 모델 테스트 연결, 모의 provider를 이용한 전체 흐름 통합 검증이 필요하다. 특히 현재 중복 판정에 최종 payload의 이력이 포함되므로 저장된 이력 변화 후 동일 요청 재시도를 안전하게 식별하는 설계가 필요하다. 실제 API 호출 차단과 고객 서비스 비활성 상태를 유지한다. 6-B-S3는 IN_PROGRESS이며 실제 유료 테스트 및 6-B-S4 진행 준비 완료로 판단하지 않는다.
+
+6-B-S2 진행: 일일·테이블 이용 회차 카운터, 설정 revision·감사, 요청 기록과의 단일 트랜잭션 및 기존 인증·모델·토큰 검증 연결을 구현하고 TEST DB 동시성을 검증한다. 실제 유료 호출은 계속 차단한다. 고객 이용 회차는 서버가 인증한 QR 세션에 연결된 OPEN DINE_IN 이용 회차만 신뢰하며, 첫 주문 승인 전 유효한 회차가 없는 경우 우회 허용하지 않고 차단하는 방향으로 검토한다.
+
+6-B-S2 부분 구현: 별도 설정 키 `ai_question_limits_v1`과 OWNER 인증·기존 재인증·동일 출처/HTTPS 정책을 사용하는 `GET/PUT /api/admin/ai/question-limits`를 추가했다. null은 미설정, 0은 차단값, 양의 정수는 제한값이며 revision 충돌과 설정·감사의 단일 트랜잭션 처리를 구현했다. 기본 추천값은 저장하지 않았고 API는 현재 `NOT_ENFORCED`를 반환한다. 입력 모델 및 모의 라우트 테스트 4개, TypeScript, ESLint 통과. 실제 DB 저장·revision 경쟁·감사 롤백은 아직 검증하지 않았고 설정 카운터의 실제 집행, 통계, 인증·모델·토큰 검증 연결, DB 스키마와 동시성 시험은 미구현이다. 기존 유료 테스트 차단을 유지하고 기존 데이터와 DB는 변경하지 않았다. 6-B-S2는 IN_PROGRESS이며 6-B-S3 진행 가능으로 판단하지 않는다.
+
+6-B-S2 보완 (2026-12-22) — 부분 구현: TEST DB에 날짜 PK `ai_question_daily_counts`와 이용 회차 PK `ai_question_session_counts`를 추가했다. 테스트 전용 `executeCountedUsageMock`은 독립 요청 삽입, 설정 행 잠금, 일일·이용 회차 카운터 검사 및 증가를 단일 트랜잭션으로 처리하고 커밋 후 모의 provider를 호출한다. 중복 식별자와 요청·이용 회차 불일치를 차단하며 실패·미확인은 횟수를 되돌리지 않는다. 서울 날짜는 DB UTC 기준 +9시간으로 계산하며 잠금 대기 후 날짜가 바뀌면 롤백·재시도한다. 기존 비용 예약·정산은 사용하지 않는다. 실제 자격과 전체 입력 토큰 검사는 아직 연결되지 않았고 검증 콜백은 모의다. 따라서 실제 호출 제한이나 S2 완료로 간주하지 않는다.
+
+ADM 설정 API의 오늘 사용 현황은 일일 PK 카운터를 조회하며 `NOT_ENFORCED`를 유지한다. 고객 이용 회차 현황 함수는 QR 인증 결과의 sessionId와 tableId를 사용하고 OPEN DINE_IN 확인 후 조회한다. 첫 주문 승인 전 유효 회차가 없는 고객은 이 조회에서 SESSION_UNCONFIRMED로 차단한다. 기존 QR 주문 및 세션 생성 정책은 바꾸지 않았다. 이 함수는 아직 실제 AI 호출 경로에 연결되지 않았고 모의 테스트만 수행했다.
+
+실제 TEST DB: 격리된 합성 설정 키와 요청·가상 날짜·회차로 일일·회차 마지막 1회 경쟁, 동시 중복, 설정 행 잠금 경쟁, 미설정·0, 회차 제한 시 일일 카운터 롤백, 미확인 provider 재실행 방지, 모의 인증 실패 및 날짜 변경 롤백·재시도를 확인했다. 일일 카운터 EXPLAIN에서 PRIMARY 사용을 확인했다. 합성 설정 저장·revision 경쟁·감사 실패 롤백도 확인했다. 날짜 변경은 주입된 모의 시계이며 실제 자정 잠금 대기 시험은 아니다. 설정·감사·기존 예약·모델·가격·사용량 등의 보호 해시가 테스트 후 일치했고 합성 행은 정리했다. 감사 실패 주입의 첫 시도는 DB가 긴 문자열을 잘라 저장하여 실패했고 합성 감사 5102가 남았다. 해당 행의 ID·내용을 확인해 삭제한 후 감사 해시가 원래 값과 일치했으며 NOT NULL 위반으로 주입을 바꾸어 재시험에 통과했다. 실제 유료 API 및 운영 DB 변경 없음.
+
+미완료: 실제 고객·직원 인증, 모델 자격·가격 버전·추론 수준·전체 입력/출력 토큰 검증과 원자적 호출 허용 경로의 결합, 실제 세션 검증과 카운터의 단일 트랜잭션 결합, DB 오류 주입, 실제 자정 대기 및 이용 회차 실DB 테스트, 전체 회귀·성능 측정. 관리자 유료 테스트 차단을 유지하고 6-B-S3 준비 완료로 표시하지 않는다. 변경 파일: `db-migrations/20261222_ai_question_counters.sql`, `src/lib/ai-question-counted-mock.ts`, `src/lib/ai-question-limits.ts`, `src/lib/ai-question-session-status.ts`, `src/app/api/admin/ai/question-limits/route.ts`, 관련 `tests/ai-question-*` 및 본 계획.
+
+추가 회귀: 독립 사용량 기록 TEST DB 시험 및 합성 행 정리·보호 해시 비교 통과, 모델 정책·가격 승인·목적별 권한·레거시 예약 관련 모의 테스트 15개 통과. 질문 제한·QR 조회·유료 호출 차단 모의 테스트 7개, 변경 파일 ESLint·TypeScript·git diff --check 통과. 질문 1회당 전체 DB 질의 수나 부하 개선치는 측정하지 않았다.
+
+6-B-S2 최종 보완 진행 (2026-12-22) — 부분 구현: 테스트 전용 `executeQuestionAdminMock`이 기존 OWNER 보안 접근·동일 출처/HTTPS 검사와 `getAdminCostContext`를 이용하고, 불변 provider 요청 전체를 기존 모의 토큰 계수기에 전달한다. 카운터 트랜잭션에서는 같은 DB 연결로 관리자 인증·모델 정책을 재검사하고 모델·가격 버전·revision·키 세대·출력 한도가 바뀌면 호출을 차단한다. 출력 제한은 기존 2048로 요청에 포함한다. 토큰 수는 모의 응답이며 실제 토큰 계수의 안전성을 증명하지 않는다. 기존 관리자 paid probe 및 production transport 차단과 `NOT_ENFORCED`를 유지한다.
+
+모의 관리자 정책 테스트에서 인증·출처 실패, 토큰 초과, 모델 버전 변경, 전체 입력 전달 및 출력 파라미터를 확인했다. 관리자·토큰·레거시 관련 모의 테스트 23개 통과(최초에는 NODE_ENV 미설정으로 1개 실패, test 환경 설정 후 통과). 실제 TEST DB에서는 자격 재검사 훅 실패, 카운터 증가 후 합성 SQL 오류 발생 시 요청 및 두 카운터 롤백, 이전 경쟁 회귀와 합성 행 정리·보호 해시를 확인했다. 자격 재검사는 위 DB 시험에서 모의이며 실제 관리자 인증/모델 자격 함수와 카운터를 결합한 실DB 시험은 하지 않았다. 기존 인증된 QR 회원 정보의 회차는 첫 주문 전 null일 수 있고 검증된 방문자 식별자는 기기별이므로 여러 기기·재스캔을 하나의 주문 전 방문으로 확정하는 기존 근거는 확인되지 않았다. 현재 안전한 차단을 유지하며 공유 기준은 별도 정책 결정이 필요하다.
+
+미완료: 고객·직원 인증과 회차의 단일 트랜잭션 재확인, 실제 모델·API 접근 자격 및 관리자 재인증을 포함한 통합 DB 시험, 신뢰 가능한 실사용 전체 입력 토큰 계수·모델별 출력 지원 검증, 실제 날짜 잠금 대기 시험 및 커밋 불명확·연결 오류 시험, 성능·SQL 횟수 측정. 6-B-S2 완료 및 6-B-S3 준비 완료로 표시하지 않는다. 이번 변경은 `src/lib/ai-question-admin-mock.ts`, `src/lib/ai-question-counted-mock.ts`, `tests/ai-question-admin-mock.test.mjs`, `tests/ai-question-counted-db.integration.mjs`, 본 계획이며 DB 스키마 추가 변경과 운영 반영은 없다.
+
+검사: 변경 파일 ESLint, TypeScript 및 git diff --check 통과. TEST DB 오류 주입 시험의 보호 대상 해시가 전후 일치했고 합성 행을 정리했다. 별도의 실제 유료 provider 호출은 없었다.
+
+추가 정책 변경: 호출 시 비용 계산·저장·가격 추가 조회를 하지 않는다. 자격 확인에서 확보한 승인 가격 버전과 실제 토큰·요청 상태만 기록한다. 6-B-S3는 ADM 조회 시 기간·모델·호출 당시 가격 버전별 DB 토큰 합계를 계산하고, 미확인 가격·사용량을 별도로 표시하는 방식으로 변경한다. 기존 비용 이력과 신규 기록은 중복 합산하지 않는다. 6-B-S4 기본 화면은 오늘 질문·한도·잔여·비용과 이번 달 질문·비용만 표시하며, 최초 진입 및 수동 새로고침 때만 비용을 조회한다. 예상 계산기는 참고용으로 유지한다. 호출 시 비용 계산이나 polling·백그라운드 집계는 도입하지 않는다. 기존 계획의 호출 후 실제 비용 저장 및 기본 화면 토큰 상세 표시 요구보다 이 정책이 우선한다.
+
+조회용 그룹 비용 계산 함수와 단위 테스트를 추가했다. 캐시 입력 중복 차감, 출력 토큰 단일 계산, 큰 정수 및 미확인 가격·과금 조건을 확인했다. 세 테스트와 해당 파일 ESLint 통과. 아직 DB 그룹 쿼리·레거시 통계 통합·화면이나 신규 호출 경로에 연결하지 않았으며 별도 캐시 쓰기 등 추가 과금 조건은 미확인으로 처리해야 한다. 6-B-S1~S4는 미완료다.
+
+6-B-S1 조사 중: `ai-execution.ts`의 공통 예약·정산 흐름은 현재 모의 전용이며 실제 운영 라우트가 없다. 관리자 유료 테스트는 별도 경로로 서버에서 차단되어 있다. `ai_dispatch_requests`는 기존 예약에 외래 키로 연결되므로 비용 예약을 단순 제거하면 기존 중복 방지·사용량 증거를 함께 훼손할 수 있다. 신규 카운터와 사용량 기록은 레거시 호환과 독립적으로 설계해야 한다. 2026-12-21 TEST DB 읽기 전용 집계 결과 비용 예약 행 0건이며 미정산도 0건이다. 이는 당시 TEST DB만의 결과이며 운영 DB 상태를 의미하지 않는다. 조회 외 DB 변경 및 외부 유료 호출은 없었다.
+
+6-B-S1 진행 — 구현 완료·통합 검증 일부 대기: `ai_usage_requests` 추가 마이그레이션을 TEST DB에 적용했다. 요청·범위별 멱등 키를 고유 인덱스로 보호하고 모델·목적·가격 버전·UTC 요청 시각·상태와 토큰 사용량을 한 행에 기록한다. 불명확한 전송은 UNKNOWN으로 유지하며 미확인 토큰은 NULL이다. `executeUsageMock`은 테스트 환경에서만 동작하고 외부 호출 동안 트랜잭션을 유지하지 않는다. 비용 계산·가격 조회·레거시 예약을 사용하지 않는다. 기존 예약·정산은 과거 요청 호환용으로 유지하고 실제 호출 경로는 전환하지 않았다.
+
+독립 연결 TEST DB 경쟁에서 동일 요청 provider 1회, 중복과 식별자 충돌, 확인된 토큰·가격 버전, 미확인·실패·네트워크 미확인 및 재실행 방지를 확인했다. 테스트 합성 행 정리 후 모델·가격·설정·감사·예산·기존 예약·dispatch 해시 일치. 레거시 예약 및 관리자 유료 차단 포함 모의 회귀 12개, 가격 승인·목적 권한·유료 차단 회귀 5개, TypeScript 및 변경 파일 ESLint 통과. 테스트 당시 신규 테이블 추가 이외 기존 데이터 변경 없음. 실제 provider 호출 및 운영 환경 적용 없음. 서버 재시작 실험, 전체 모델 관리/API 접근 실DB 회귀 및 모든 기존 보호 대상 전수 비교는 아직 수행하지 않았다. 신규 함수는 실사용 인증·토큰 검증·질문 횟수 제한과 연결되지 않았으므로 실제 호출 활성화는 금지하며 6-B-S2에서 연결·통합 검증이 필요하다. 변경 파일: `db-migrations/20261221_ai_usage_requests.sql`, `src/lib/ai-usage-mock.ts`, `tests/ai-usage-mock-db.integration.mjs`, `PLANS.md`.

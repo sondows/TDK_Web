@@ -22,7 +22,7 @@ const originalFetch = globalThis.fetch;
 const fixture = [];
 const probeGenerations = new Set();
 let server, pool, actorId;
-const fields = ["loginMethod", "loginId", "organization", "project", "cardIssuer", "cardAlias", "cardLast4", "billingMemo", "keyName"];
+const fields = ["loginMethod", "loginId", "organization", "project", "keyName"];
 const emptyInfo = Object.fromEntries(fields.map(field => [field, ""]));
 const keys = ["api_openai_v1_meta", "api_openai_v1_connection", "api_openai_v1_probe_attempt", "api_openai_v1_models", ...Array.from({ length: 4 }, (_, i) => `api_openai_v1_secret_${i}`), ...fields.map(field => `api_openai_v1_info_${field}`)];
 try {
@@ -141,30 +141,30 @@ try {
   assert.equal(read(result).enabled, false); assert.equal(read(result).configured, true);
   assert.ok(!result.text.includes(first) && !result.text.includes(correctMaster));
   const originalEncrypted = await query("SELECT setting_key,setting_value,updated_at FROM system_settings WHERE setting_key LIKE 'api_openai_v1_secret_%' ORDER BY setting_key");
-  const reference = { loginMethod: "Google", loginId: "synthetic@example.invalid", organization: "Synthetic org", project: "Synthetic project",
-    cardIssuer: "Test bank", cardAlias: "Test card", cardLast4: "1234", billingMemo: "reference", keyName: "Test key" };
+  const reference = { loginMethod: "Google", loginId: "synthetic@example.invalid", organization: "Synthetic org", project: "Synthetic project", keyName: "Test key" };
   const outdated = revision;
   result = await request("PUT", owner.cookie, { apiKey: "", enabled: false, info: reference });
   assert.equal(result.status, 200); assert.deepEqual(read(result).info, reference);
   assert.deepEqual(await query("SELECT setting_key,setting_value,updated_at FROM system_settings WHERE setting_key LIKE 'api_openai_v1_secret_%' ORDER BY setting_key"), originalEncrypted);
-  assert.equal((await request("PUT", owner.cookie, { apiKey: "", enabled: false, info: { ...reference, cardLast4: "12345" } })).status, 400);
-  assert.equal((await request("PUT", owner.cookie, { apiKey: "", enabled: false, info: { ...reference, cardLast4: "12ab" } })).status, 400);
-  assert.equal((await request("PUT", owner.cookie, { apiKey: "", enabled: false, info: { ...reference, billingMemo: "4111 1111 1111 1111" } })).status, 400);
+  for (const field of ["cardIssuer", "cardAlias", "cardLast4", "billingMemo"]) {
+    assert.equal((await request("PUT", owner.cookie, { apiKey: "", enabled: false, info: { ...reference, [field]: "" } })).status, 400);
+  }
+  assert.equal((await request("PUT", owner.cookie, { apiKey: "", enabled: false, info: { ...reference, project: "4111 1111 1111 1111" } })).status, 400);
   assert.equal((await request("PUT", owner.cookie, { apiKey: first, enabled: false, info: { ...reference, cardLast4: "12345" } })).status, 400);
   assert.deepEqual(await query("SELECT setting_key,setting_value,updated_at FROM system_settings WHERE setting_key LIKE 'api_openai_v1_secret_%' ORDER BY setting_key"), originalEncrypted);
   assert.equal((await request("PUT", owner.cookie, { apiKey: "", enabled: false, revision: outdated, info: { ...reference, project: "stale" } })).status, 409);
   assert.equal((await request("DELETE", owner.cookie, { revision: outdated })).status, 409);
   result = await request("GET", owner.cookie); assert.deepEqual(read(result).info, reference);
-  const revised = { ...reference, loginId: "second@example.invalid", organization: "Other synthetic org", cardIssuer: "Other bank" };
+  const revised = { ...reference, loginId: "second@example.invalid", organization: "Other synthetic org", project: "Other project" };
   result = await request("PUT", owner.cookie, { apiKey: "", enabled: false, info: revised });
   assert.equal(result.status, 200); assert.deepEqual(read(result).info, revised);
   assert.equal((await request("PUT", owner.cookie, { apiKey: "", enabled: false, info: reference })).status, 200);
   const sameRevision = revision;
-  const concurrent = await Promise.all([["first", owner.cookie], ["second", otherOwner.cookie]].map(([cardAlias, cookie]) => request("PUT", cookie,
-    { apiKey: "", enabled: false, revision: sameRevision, info: { ...reference, cardAlias } })));
+  const concurrent = await Promise.all([["first", owner.cookie], ["second", otherOwner.cookie]].map(([project, cookie]) => request("PUT", cookie,
+    { apiKey: "", enabled: false, revision: sameRevision, info: { ...reference, project } })));
   assert.deepEqual(concurrent.map(item => item.status).sort(), [200, 409]);
   result = await request("GET", owner.cookie);
-  assert.ok(["first", "second"].includes(read(result).info.cardAlias));
+  assert.ok(["first", "second"].includes(read(result).info.project));
   assert.equal((await request("PUT", owner.cookie, { apiKey: "", enabled: false, info: reference })).status, 200);
   const stored = await query(`SELECT setting_key,setting_value FROM system_settings WHERE setting_key IN (${keys.map(() => "?").join(",")})`, keys);
   assert.ok(stored.length >= 3 && !JSON.stringify(stored).includes(first));

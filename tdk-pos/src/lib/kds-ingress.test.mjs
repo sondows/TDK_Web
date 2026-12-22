@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { isIP } from "node:net";
+import { timingSafeEqual } from "node:crypto";
 import { resolve } from "node:path";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
@@ -89,6 +90,59 @@ test("only the localhost socket can receive a development trust marker", () => {
   const forged = request("localhost:3000", "192.168.0.54", { "x-tdk-local-dev": "1" });
   assert.equal(ingress.prepareKdsIngressHeaders(forged, config), "untrusted");
   assert.equal(forged.headers["x-tdk-local-dev"], undefined);
+});
+
+test("TEST TLS attestation requires encrypted proxy, exact local origin, loopback, TEST DB and dedicated secret", () => {
+  const origin = ingress.testHttpsOrigin("https://192.168.0.54:3000");
+  const testSecret = "c".repeat(64);
+  assert.ok(origin);
+  assert.equal(ingress.testHttpsOrigin("https://tdkon.myasustor.com"), null);
+  assert.equal(ingress.testHttpsOrigin("http://192.168.0.54:3000"), null);
+  const browser = {
+    headers: { host: origin.host, origin: origin.origin, "x-tdk-verified-https": "forged", "x-tdk-test-https-proxy-secret": "forged" },
+    socket: { encrypted: true, remoteAddress: "192.168.0.55" },
+  };
+  const forwarded = ingress.prepareTestHttpsProxyHeaders(browser, origin, testSecret);
+  assert.equal(forwarded.host, origin.host);
+  assert.equal(forwarded.origin, origin.origin);
+  assert.equal(forwarded["x-tdk-verified-https"], undefined);
+  assert.equal(forwarded["x-tdk-test-https-proxy-secret"], testSecret);
+  const foreignOrigin = ingress.prepareTestHttpsProxyHeaders({ ...browser, headers: { ...browser.headers, origin: "https://other.example" } }, origin, testSecret);
+  assert.equal(foreignOrigin.origin, "https://other.example");
+  assert.equal(ingress.prepareTestHttpsProxyHeaders({ ...browser, socket: { encrypted: false } }, origin, testSecret), null);
+  assert.equal(ingress.prepareTestHttpsProxyHeaders({ ...browser, headers: { host: "other.example" } }, origin, testSecret), null);
+  const code = readFileSync(resolve(import.meta.dirname, "../../kds-ingress.cjs"), "utf8");
+  const makeIngress = overrides => {
+    const sandboxModule = { exports: {} };
+    runInNewContext(code, {
+      module: sandboxModule, Buffer, URL, process: { env: { NODE_ENV: "development", DB_NAME: "TDK_POS_TEST",
+        TDK_TEST_HTTPS_ORIGIN: origin.origin, TDK_TEST_HTTPS_PROXY_SECRET: testSecret, ...overrides } },
+      require: name => name === "node:net" ? { isIP } : name === "node:crypto" ? { timingSafeEqual } :
+        { isWindowsDevOwnerSetupEnabled: () => false },
+    });
+    return sandboxModule.exports;
+  };
+  const localConfig = { ...config, appBindHost: "127.0.0.1" };
+  const valid = { headers: { ...forwarded }, socket: { remoteAddress: "127.0.0.1" } };
+  assert.equal(makeIngress({}).prepareKdsIngressHeaders(valid, localConfig), "test-https");
+  assert.equal(valid.headers["x-tdk-verified-https"], "1");
+  assert.equal(valid.headers["x-tdk-verified-client-ip"], "192.168.0.55");
+  assert.equal(valid.headers["x-tdk-test-https-proxy-secret"], undefined);
+  for (const [env, bind, peer, extra] of [
+    [{ DB_NAME: "TDK_POS" }, "127.0.0.1", "127.0.0.1", {}],
+    [{ NODE_ENV: "production" }, "127.0.0.1", "127.0.0.1", {}],
+    [{ NODE_ENV: "test" }, "127.0.0.1", "127.0.0.1", {}],
+    [{}, "0.0.0.0", "127.0.0.1", {}],
+    [{}, "127.0.0.1", "192.168.0.54", {}],
+    [{}, "127.0.0.1", "127.0.0.1", { host: "wrong.example" }],
+    [{}, "127.0.0.1", "127.0.0.1", { "x-tdk-test-https-proxy-secret": "bad" }],
+    [{ TDK_TEST_HTTPS_PROXY_SECRET: "" }, "127.0.0.1", "127.0.0.1", {}],
+  ]) {
+    const req = { headers: { ...forwarded, ...extra, "x-tdk-verified-https": "1" }, socket: { remoteAddress: peer } };
+    assert.notEqual(makeIngress(env).prepareKdsIngressHeaders(req, { ...localConfig, appBindHost: bind }), "test-https");
+    assert.equal(req.headers["x-tdk-verified-https"], undefined);
+    assert.equal(req.headers["x-tdk-test-https-proxy-secret"], undefined);
+  }
 });
 
 test("development rate-limit identity comes from the socket, never a supplied header", () => {

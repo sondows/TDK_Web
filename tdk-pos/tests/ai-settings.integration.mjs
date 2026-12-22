@@ -66,16 +66,18 @@ try {
   assert.equal(initial.data.budgetEnforcementReady, false);
   assert.deepEqual(initial.data.modelOptions.map(model => model.id).sort(), ["gpt-5.6-luna", "gpt-6-luna"]);
   assert.ok(initial.data.modelOptions.every(model => !model.orderSelectable && !model.translationSelectable &&
-    model.orderReasons.includes("SAFETY_CAPS_UNSET") && model.translationReasons.includes("API_ACCESS_UNCONFIRMED")));
+    model.orderReasons.includes("API_ACCESS_UNCONFIRMED") && model.translationReasons.includes("API_ACCESS_UNCONFIRMED") &&
+    !model.orderReasons.includes("SAFETY_CAPS_UNSET") && !model.orderReasons.includes("PRICE_CAP_EXCEEDED")));
   const defaultSettings = initial.data.settings;
   assert.equal((await call("PUT", owner.cookie, { revision: 0, settings: { ...defaultSettings, orderModel: "mock-text" } })).status, 400);
   for (const invalid of [{ entranceLimit: -1 }, { customerChars: 1.5 }, { orderDailyWon: -1 }, { totalMonthlyWon: 0.5 }, { orderTimeout: 9999 }]) {
     assert.equal((await call("PUT", owner.cookie, { revision: 0, settings: { ...defaultSettings, ...invalid } })).status, 400);
   }
   assert.equal((await call("PUT", owner.cookie, { revision: 0, settings: defaultSettings }, "http://example.invalid")).status, 403);
-  const changed = { ...defaultSettings, orderEnabled: true, translationEnabled: true, entranceLimit: 8, orderDailyWon: 0, totalMonthlyWon: 50000 };
+  const changed = { ...defaultSettings, orderEnabled: true, translationEnabled: true, entranceLimit: 8, orderDailyWon: 0, totalMonthlyWon: 50000, orderReasoningEffort:"none" };
   const saved = await call("PUT", owner.cookie, { revision: 0, settings: changed });
   assert.equal(saved.status, 200); assert.equal(saved.data.settings.orderDailyWon, 0); assert.equal(saved.data.settings.orderMonthlyWon, null);
+  assert.equal(saved.data.settings.orderReasoningEffort,"none");
   assert.equal((await call("PUT", employee.cookie, { revision: saved.data.revision, settings: changed })).status, 403);
   const runtime = await service.getAiRuntimeSettings();
   if (openAiBefore.length === 0) assert.equal(runtime.apiReady, false);

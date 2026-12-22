@@ -12,7 +12,6 @@ const endpoint = "/api/admin/security/openai";
 const connectionLabels: Record<string, string> = { OK: "연결 정상", AUTH_FAILED: "인증 실패", FORBIDDEN: "접근 권한 부족", RATE_LIMIT: "요청 한도 초과", QUOTA_EXCEEDED: "사용량·지출 한도 초과", NETWORK_ERROR: "연결 실패", TIMEOUT: "응답 시간 초과", SERVER_ERROR: "OpenAI 서버 오류", INVALID_RESPONSE: "응답 형식 오류", MODEL_UNAVAILABLE: "모델 접근 불가", CANCELLED: "요청 취소", UNKNOWN: "기타 오류" };
 const groups: Array<{ title: string; fields: Array<[OpenAiInfoField, string]> }> = [
   { title: "계정 정보", fields: [["loginMethod", "로그인 방식"], ["loginId", "로그인 ID"], ["organization", "조직 이름"], ["project", "프로젝트 이름"]] },
-  { title: "결제 정보", fields: [["cardIssuer", "카드사"], ["cardAlias", "카드 별칭"], ["cardLast4", "카드번호 마지막 4자리"], ["billingMemo", "결제 메모"]] },
   { title: "API 정보", fields: [["keyName", "API 키 이름"]] },
 ];
 const links = [["OpenAI 관리", "https://platform.openai.com/"], ["결제 관리", "https://platform.openai.com/settings/organization/billing/overview"],
@@ -110,7 +109,7 @@ export default function OpenAiApiManagement() {
         <div className="min-h-0 overflow-y-auto px-5 py-4">{groups.map(group => <fieldset className="mb-4 space-y-3" key={group.title}><legend className="mb-2 text-sm font-bold text-slate-800">{group.title}</legend>
           {group.fields.map(([field, label]) => <label className="block text-sm font-semibold text-slate-700" key={field}>{label}
             {field === "loginMethod" ? <select className="mt-1 min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 font-normal" onChange={event => setInfo(value => ({ ...value, [field]: event.target.value }))} value={info[field]}><option value="">선택 안 함</option>{["Google", "이메일", "Microsoft", "Apple", "기타"].map(item => <option key={item}>{item}</option>)}</select>
-              : <input autoComplete="off" className="mt-1 min-h-11 w-full rounded-lg border border-slate-300 px-3 font-normal" inputMode={field === "cardLast4" ? "numeric" : undefined} maxLength={field === "cardLast4" ? 4 : field === "billingMemo" ? 200 : 100} onChange={event => setInfo(value => ({ ...value, [field]: field === "cardLast4" ? event.target.value.replace(/\D/g, "").slice(0, 4) : event.target.value }))} value={info[field]} />}</label>)}
+              : <input autoComplete="off" className="mt-1 min-h-11 w-full rounded-lg border border-slate-300 px-3 font-normal" maxLength={100} onChange={event => setInfo(value => ({ ...value, [field]: event.target.value }))} value={info[field]} />}</label>)}
         </fieldset>)}
           <label className="block text-sm font-semibold text-slate-700">새로운 API 키<input autoComplete="new-password" className="mt-1 min-h-11 w-full rounded-lg border border-slate-300 px-3 font-normal" maxLength={512} onChange={event => setKey(event.target.value)} type="password" value={key} /></label>
           <p className="mt-1 text-xs text-slate-500">새로운 API 키를 입력하지 않으면 기존 API 키가 유지됩니다.</p>

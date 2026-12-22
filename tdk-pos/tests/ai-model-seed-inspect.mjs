@@ -39,11 +39,13 @@ try {
       const result = await listManagedModels();
       const managed = result.models.filter(model => ids.includes(model.modelId)).map(model => ({
         modelId: model.modelId, accessStatus: model.accessStatus, orderPolicyEligible: model.orderPolicyEligible,
-        translationPolicyEligible: model.translationPolicyEligible, callable: model.callable,
+        translationPolicyEligible: model.translationPolicyEligible, callable: model.callable, priceApprovalStatus:model.priceApprovalStatus, orderPolicyReasons:model.orderPolicyReasons,
       }));
       assert.equal(managed.length, 2);
       assert.ok(managed.every(model => !model.orderPolicyEligible && !model.translationPolicyEligible && !model.callable));
-      console.log(JSON.stringify({ safetyPolicyConfigured: result.safetyPolicyConfigured, managed }, null, 2));
+      assert.ok(managed.every(model => !model.orderPolicyReasons.includes("SAFETY_CAPS_UNSET") && !model.orderPolicyReasons.includes("PRICE_CAP_EXCEEDED")));
+      assert.ok(managed.every(model => model.priceApprovalStatus === "REAPPROVAL_REQUIRED"));
+      console.log(JSON.stringify({ managed }, null, 2));
     } finally {
       await pool.end();
     }

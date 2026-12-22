@@ -39,6 +39,40 @@ export function seoulBudgetPeriod(now: Date): { periodKey: string; startsAtUtc: 
   return { periodKey, startsAtUtc: boundary(year, month), endsAtUtc: boundary(nextYear, nextMonth) };
 }
 
+/** Calendar-day boundaries are calculated on the server, independent of host timezone. */
+export function seoulBudgetDay(now: Date): { periodKey: string; startsAtUtc: string; endsAtUtc: string } {
+  if (!(now instanceof Date) || !Number.isFinite(now.getTime())) throw new Error("INVALID_DATE");
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone:"Asia/Seoul", year:"numeric", month:"2-digit", day:"2-digit" }).formatToParts(now);
+  const year = Number(parts.find(p=>p.type==="year")?.value), month = Number(parts.find(p=>p.type==="month")?.value), day = Number(parts.find(p=>p.type==="day")?.value);
+  if (!Number.isInteger(year) || year < 1970 || year > 9998 || month < 1 || month > 12 || day < 1 || day > 31) throw new Error("INVALID_PERIOD");
+  const boundary = (target: Date) => {
+    const utc = target.getTime();
+    let candidate = utc;
+    const formatter = new Intl.DateTimeFormat("en-US", { timeZone:"Asia/Seoul", timeZoneName:"shortOffset" });
+    for (let i=0;i<3;i++) {
+      const name=formatter.formatToParts(new Date(candidate)).find(p=>p.type==="timeZoneName")?.value;
+      const match=name?.match(/^GMT([+-])(\d{1,2})(?::(\d{2}))?$/);
+      if (!match && name!=="GMT") throw new Error("TIMEZONE_OFFSET_UNAVAILABLE");
+      const offset=match ? (match[1]==="+"?1:-1)*(Number(match[2])*60+Number(match[3]??0)) : 0;
+      const next=utc-offset*60000;
+      if (candidate===next) return new Date(next).toISOString();
+      candidate=next;
+    }
+    throw new Error("TIMEZONE_BOUNDARY_AMBIGUOUS");
+  };
+  const start = new Date(Date.UTC(year,month-1,day)), end = new Date(Date.UTC(year,month-1,day+1));
+  return { periodKey:`${year}-${String(month).padStart(2,"0")}-${String(day).padStart(2,"0")}`, startsAtUtc:boundary(start), endsAtUtc:boundary(end) };
+}
+
+/** Null means the newly introduced daily budget has not been configured. */
+export function checkDailyBudgetReservation(budget: string | null, spent: string, reserved: string, requested: string): "OK" | "LIMIT" | "UNCONFIRMED" {
+  const parse = (value: string) => /^(?:0|[1-9]\d{0,29})$/.test(value) ? BigInt(value) : null;
+  const s=parse(spent), r=parse(reserved), c=parse(requested), b=budget===null ? null : parse(budget);
+  if (s===null || r===null || c===null || (budget!==null && b===null)) return "UNCONFIRMED";
+  if (budget===null) return "OK";
+  return b===BigInt(0) || s+r+c>b! ? "LIMIT" : "OK";
+}
+
 export type BudgetTotals = { budgetNanoUsd: string | null; requestCapNanoUsd: string | null; spentNanoUsd: string; reservedNanoUsd: string };
 export function checkBudgetReservation(total: BudgetTotals, area: BudgetTotals, requested: string): "OK" | "UNCONFIGURED" | "LIMIT" {
   const parse = (value: string | null) => typeof value === "string" && /^(?:0|[1-9]\d{0,29})$/.test(value) ? BigInt(value) : null;

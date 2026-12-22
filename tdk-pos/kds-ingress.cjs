@@ -36,6 +36,35 @@ function peerIpv4(remoteAddress) {
   return typeof value === "string" && isIP(value) === 4 ? value : null;
 }
 
+/** A dedicated local TLS origin for the isolated Windows TEST server. */
+function testHttpsOrigin(value) {
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== "https:" || parsed.origin !== value ||
+        !(parsed.hostname === "localhost" || isInExplicitKdsNetwork(parsed.hostname, "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.0/8"))) return null;
+    return parsed;
+  } catch { return null; }
+}
+
+/** The TLS front must preserve the browser Origin so route same-origin checks still apply. */
+function prepareTestHttpsProxyHeaders(request, origin, secret) {
+  if (!origin || request.socket?.encrypted !== true || !validSecret(secret, secret) ||
+      typeof request.headers.host !== "string" || request.headers.host.toLowerCase() !== origin.host) return null;
+  const headers = { ...request.headers, host: origin.host };
+  for (const name of Object.keys(headers)) if (name.startsWith("x-tdk-")) delete headers[name];
+  headers["x-forwarded-host"] = origin.host;
+  headers["x-forwarded-proto"] = "https";
+  headers["x-forwarded-port"] = origin.port || "443";
+  delete headers["x-forwarded-for"];
+  const peer = request.socket.remoteAddress;
+  if (typeof peer === "string" && isIP(peer) !== 0) {
+    headers["x-forwarded-for"] = peer;
+    headers["x-tdk-proxy-client-ip"] = peer;
+  }
+  headers["x-tdk-test-https-proxy-secret"] = secret;
+  return headers;
+}
+
 /** Mutate Node's incoming headers before Next.js sees any client-supplied attestation. */
 function prepareKdsIngressHeaders(request, config) {
   const headers = request.headers;
@@ -43,6 +72,12 @@ function prepareKdsIngressHeaders(request, config) {
   const caddyOrigin = host === config.publicHost &&
     validSecret(config.proxySecret, headers["x-tdk-proxy-origin-secret"]);
   const proxyClientIp = headers["x-tdk-proxy-client-ip"];
+  const localTestOrigin = testHttpsOrigin(process.env.TDK_TEST_HTTPS_ORIGIN);
+  const testHttpsAttested = process.env.NODE_ENV === "development" &&
+    process.env.DB_NAME === "TDK_POS_TEST" && config.appBindHost === "127.0.0.1" &&
+    peerIpv4(request.socket?.remoteAddress) === "127.0.0.1" &&
+    localTestOrigin?.host === host &&
+    validSecret(process.env.TDK_TEST_HTTPS_PROXY_SECRET, headers["x-tdk-test-https-proxy-secret"]);
   const receivedIp = headers["x-tdk-kds-client-ip"];
   const receivedSecret = headers["x-tdk-kds-proxy-secret"];
   const caddyAttested = caddyOrigin && typeof receivedIp === "string" &&
@@ -50,6 +85,7 @@ function prepareKdsIngressHeaders(request, config) {
 
   delete headers["x-tdk-proxy-origin-secret"];
   delete headers["x-tdk-proxy-client-ip"];
+  delete headers["x-tdk-test-https-proxy-secret"];
   delete headers["x-tdk-verified-client-ip"];
   delete headers["x-tdk-verified-https"];
   delete headers["x-tdk-local-dev"];
@@ -66,6 +102,11 @@ function prepareKdsIngressHeaders(request, config) {
       headers["x-tdk-kds-proxy-secret"] = config.proxySecret;
     }
     return "caddy";
+  }
+  if (testHttpsAttested) {
+    headers["x-tdk-verified-https"] = "1";
+    if (typeof proxyClientIp === "string" && isIP(proxyClientIp) !== 0) headers["x-tdk-verified-client-ip"] = proxyClientIp;
+    return "test-https";
   }
 
   // In development, use the kernel-reported peer for rate limits. Forwarded
@@ -114,4 +155,4 @@ function prepareKdsIngressHeaders(request, config) {
   return "untrusted";
 }
 
-module.exports = { isInExplicitKdsNetwork, prepareKdsIngressHeaders, validSecret };
+module.exports = { isInExplicitKdsNetwork, prepareKdsIngressHeaders, validSecret, testHttpsOrigin, prepareTestHttpsProxyHeaders };

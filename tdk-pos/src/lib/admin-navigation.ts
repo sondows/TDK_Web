@@ -100,8 +100,8 @@ export const adminNavigation: NavigationItem[] = [
     children: [
       { label: "직원관리", href: "/tdkadm/security/staff" },
       { label: "API 관리", href: "/tdkadm/security/api" },
-      { label: "AI 기본 설정", href: "/tdkadm/ai/settings" },
       { label: "AI 모델 관리", href: "/tdkadm/ai/models" },
+      { label: "AI 기본 설정", href: "/tdkadm/ai/settings" },
       { label: "신뢰 토큰 관리", href: "/tdkadm/security/devices" },
       { label: "최고관리자 관리", href: "/tdkadm/security/owners" },
     ],

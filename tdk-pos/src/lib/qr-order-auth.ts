@@ -88,12 +88,14 @@ export async function getQrAccessTokenFromCookies() {
   return (await cookies()).get(QR_ORDER_ACCESS_COOKIE)?.value ?? null;
 }
 
-export async function resolveQrOrderSession(token: unknown, touch = true) {
+type AuthReader = Pick<typeof db, "select">;
+
+export async function resolveQrOrderSession(token: unknown, touch = true, tx?: AuthReader) {
   if (!validQrAccessToken(token) || token.startsWith(QR_DEV_TEST_TOKEN_PREFIX)) return null;
-  return resolveQrOrderToken(token, false, touch);
+  return resolveQrOrderToken(token, false, touch, tx);
 }
 
-async function resolveQrOrderToken(token: string, testSession = false, touch = true) {
+async function resolveQrOrderToken(token: string, testSession = false, touch = true, tx?: AuthReader) {
   if (testSession && !(await isDevelopmentQrTestDatabase())) return null;
   const tokenHash = hashQrToken(token);
   const whereConditions = [
@@ -114,7 +116,7 @@ async function resolveQrOrderToken(token: string, testSession = false, touch = t
       sql`${qrSessions.sessionId} IS NOT NULL AND ${qrTableSessionExpiresAtSql(qrSessions.sessionId)} > CURRENT_TIMESTAMP`
     )!);
   }
-  const [row] = await db.select({
+  const query = (tx ?? db).select({
     qrSessionId: qrSessions.qrSessionId,
     sessionId: qrSessions.sessionId,
     languageCode: qrSessions.languageCode,
@@ -149,8 +151,9 @@ async function resolveQrOrderToken(token: string, testSession = false, touch = t
       and(isNull(qrSessions.sessionId), eq(qrCodes.targetType, "TABLE_ORDER"), eq(qrCodes.status, "IN_USE")),
       and(sql`${qrSessions.sessionId} IS NOT NULL`, eq(tableSessions.status, "OPEN"), eq(tableSessions.sessionKind, "DINE_IN"))
     )!)).limit(1);
+  const [row] = tx ? await query.for("update") : await query;
   if (!row?.qrSessionId) return null;
-  if (touch) await db.update(qrSessions).set({ lastActiveAt: new Date() }).where(eq(qrSessions.qrSessionId, row.qrSessionId));
+  if (touch && !tx) await db.update(qrSessions).set({ lastActiveAt: new Date() }).where(eq(qrSessions.qrSessionId, row.qrSessionId));
   return { ...row, isTest: testSession, canViewOrders: Boolean(row.canViewOrders), sessionId: row.sessionId === null ? null : Number(row.sessionId), qrSessionId: Number(row.qrSessionId), tableId: Number(row.tableId), capacity: Number(row.capacity) };
 }
 
@@ -159,10 +162,10 @@ export async function resolveQrDevTestSession(token: unknown, touch = true) {
   return resolveQrOrderToken(token, true, touch);
 }
 
-export async function resolveQrOrderRequest(request: Request, touch = true) {
+export async function resolveQrOrderRequest(request: Request, touch = true, tx?: AuthReader) {
   const testPrefix = `${QR_DEV_TEST_COOKIE}=`;
   const rawTest = request.headers.get("cookie")?.split(";").map(part => part.trim()).find(part => part.startsWith(testPrefix));
-  if (rawTest) {
+  if (rawTest && !tx) {
     let testToken: string | null = null;
     try { testToken = decodeURIComponent(rawTest.slice(testPrefix.length)); } catch { /* Ignore malformed or stale test cookies and check the customer token below. */ }
     const testSession = await resolveQrDevTestSession(testToken, touch);
@@ -172,7 +175,7 @@ export async function resolveQrOrderRequest(request: Request, touch = true) {
   const raw = request.headers.get("cookie")?.split(";").map(part => part.trim()).find(part => part.startsWith(prefix));
   let token: string | null = null;
   try { token = raw ? decodeURIComponent(raw.slice(prefix.length)) : null; } catch { return null; }
-  return resolveQrOrderSession(token, touch);
+  return resolveQrOrderSession(token, touch, tx);
 }
 
 /** Classifies a failed customer request without returning any prior order data. */

@@ -41,7 +41,7 @@ export function isSecureTrustRequest(request: Request) {
 }
 
 /** A browser may hold separate tokens for several employees using the same program. */
-export async function getCurrentProgramTrust(program: Program, selector?: { loginId?: string; tokenId?: number }) {
+export async function getCurrentProgramTrust(program: Program, selector?: { loginId?: string; tokenId?: number }, tx?: Pick<typeof db, "select">) {
   const cookieStore = await cookies();
   const prefix = `${programCookieName[program]}_`;
   const candidates = cookieStore.getAll().filter(item =>
@@ -52,7 +52,7 @@ export async function getCurrentProgramTrust(program: Program, selector?: { logi
       item.name === programCookieName[program])).slice(0, 40);
   if (!candidates.length) return null;
   const hashes = candidates.map(item => hashProgramTrustToken(item.value));
-  const records = await db.select({
+  const query = (tx ?? db).select({
     tokenId: programTrustTokens.tokenId,
     enrolledByStaffId: programTrustTokens.enrolledByStaffId,
     tokenHash: programTrustTokens.tokenHash,
@@ -65,6 +65,7 @@ export async function getCurrentProgramTrust(program: Program, selector?: { logi
       ...(selector?.loginId ? [sql`LOWER(${staff.adminLoginId}) = ${selector.loginId.trim().toLowerCase()}`] : []),
       ...(selector?.tokenId ? [eq(programTrustTokens.tokenId, selector.tokenId)] : [])))
     .orderBy(desc(programTrustTokens.tokenId)).limit(40);
+  const records = tx ? await query.for("update") : await query;
   for (const record of records) {
     const matchingCookie = candidates.find(item => hashProgramTrustToken(item.value) === record.tokenHash &&
       (item.name === programCookieName[program] || item.name === tokenCookieName(program, record.tokenId)));

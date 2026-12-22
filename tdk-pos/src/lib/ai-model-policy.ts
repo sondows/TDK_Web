@@ -54,13 +54,10 @@ export function compareModelPrices(oldPrice: ModelPrice, next: ModelPrice): "INV
 
 export function canUseManagedModel(input: { accessible: boolean; enabled: boolean; purposeEnabled: boolean; textVerified: boolean;
   textSource: string; price: ModelPrice | null; priceReviewRequired: boolean; shutdownAt: string | null;
-  boundedRatesVerified: boolean; maxInputUsd: string | null; maxCachedInputUsd: string | null; maxOutputUsd: string | null; now: number }): boolean {
+  boundedRatesVerified: boolean; now: number }): boolean {
   const { price } = input;
   if (!input.accessible || !input.enabled || !input.purposeEnabled || !input.textVerified || !officialOpenAiSource(input.textSource) ||
       input.priceReviewRequired || !input.boundedRatesVerified || !price || !validModelPrice(price) || price.cacheStatus === "UNKNOWN") return false;
   if (input.shutdownAt !== null && (!Number.isFinite(Date.parse(input.shutdownAt)) || Date.parse(input.shutdownAt) <= input.now)) return false;
-  const maxInput = parseModelUsd(input.maxInputUsd), maxCachedInput = parseModelUsd(input.maxCachedInputUsd), maxOutput = parseModelUsd(input.maxOutputUsd);
-  if (maxInput === null || maxCachedInput === null || maxOutput === null) return false;
-  return parseModelUsd(price.inputUsd)! <= maxInput && parseModelUsd(price.outputUsd)! <= maxOutput &&
-    (price.cacheStatus === "UNSUPPORTED" || price.cachedInputUsd !== null && parseModelUsd(price.cachedInputUsd)! <= maxCachedInput!);
+  return true;
 }

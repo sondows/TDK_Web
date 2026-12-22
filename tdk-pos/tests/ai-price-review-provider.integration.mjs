@@ -43,9 +43,9 @@ try {
     await tx.insert(schema.aiModelDiscoveries).values({keyGeneration:generation,modelId:id,checkedAt:now});
     await management.updateManagedModel(update,actorId);
     const policy = purpose => management.getManagedCallPolicyInTransaction(tx,{modelId:id,purpose,keyGeneration:generation});
-    assert.ok((await policy("ORDER")).reasons.includes("SAFETY_CAPS_UNSET"));
+    assert.equal((await policy("ORDER")).allowed,true);
     await caps.saveManagedPriceCaps({revision:0,maxInputUsd:"0.05",maxCachedInputUsd:"0.01",maxOutputUsd:"0.50"},actorId);
-    assert.ok((await policy("ORDER")).reasons.includes("PRICE_CAP_EXCEEDED"));
+    assert.equal((await policy("ORDER")).allowed,true);
     await caps.saveManagedPriceCaps({revision:1,maxInputUsd:"0.10",maxCachedInputUsd:"0.01",maxOutputUsd:"0.50"},actorId);
     assert.equal((await policy("ORDER")).allowed,true);
     const state=await settings.getAiSettings();
@@ -70,7 +70,7 @@ try {
     assert.equal(afterManual.record.success,true);assert.equal(calls,2);assert.equal(afterManual.record.priceSnapshot.priceVersion,version);
     assert.equal(afterManual.record.priceSnapshot.inputUsd,"0.100000000");
     await caps.saveManagedPriceCaps({revision:2,maxInputUsd:"0.09",maxCachedInputUsd:"0.01",maxOutputUsd:"0.50"},actorId);
-    assert.ok((await policy("ORDER")).reasons.includes("PRICE_CAP_EXCEEDED"));
+    assert.equal((await policy("ORDER")).allowed,true);
     assert.equal((await provider.generateOpenAiText({purpose:"ORDER",instructions:"test",message:"test"})).record.success,false);
     assert.equal(calls,2,"Price cap must still block the provider after manual approval");
     const runtime=await settings.getAiRuntimeSettings();

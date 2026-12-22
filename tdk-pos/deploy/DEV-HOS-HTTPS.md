@@ -77,3 +77,24 @@ For testing in a Windows browser, import the same public `root-ca.cer` into **Cu
 The server process logs `DB_NAME=TDK_POS_TEST` at startup. Stop both terminal processes with Ctrl+C when finished. Do not forward port 3000 on the router. If Windows Firewall blocks Node, allow this development listener only on the private network; do not create a WAN/router rule.
 
 The local root CA is generated anew each time the setup script runs. Reinstall the new `root-ca.cer` on clients after regeneration. The current HOS manifest serves distinct 192px, 512px, and maskable HOS icons; `node deploy\verify-dev-https.cjs` checks the HTTPS route, manifest, icons, and HOS auth route. The server-side smoke check does not prove that Android trusts the CA or that Chrome offers installation; those must be verified on the phone.
+
+## TEST ADM API key registration (7-B-1)
+
+The same `server.cjs` and `dev-https-proxy.cjs` support verified HTTPS for OWNER-only API settings. For the prepared TEST configuration, use the following commands from `tdk-pos` after the existing TEST server has been stopped with approval. The app binds `127.0.0.1:3001` and the TLS front binds `192.168.0.54:3000`. Inspect the existing listener if either port is occupied.
+
+```powershell
+node --env-file=.env.test-https.local --env-file=.env.test-ai.local deploy/verify-dev-test-db.cjs
+node --env-file=.env.test-https.local --env-file=.env.test-ai.local server.cjs
+```
+
+In a second terminal:
+
+```powershell
+node --env-file=.env.test-https.local deploy/dev-https-proxy.cjs
+```
+
+The ignored `.env.test-https.local` contains TEST DB selection, development mode, disabled paid-test flag, loopback app binding, Secure session cookies, LAN HTTPS origin, local proxy ports and a dedicated shared proxy secret. The separate ignored `.env.test-ai.local` contains the app-only `TDK_API_ENCRYPTION_KEY`. The proxy does not load the app-only file. Ensure inherited environment variables do not override the prepared values. Keep the existing master key after API credentials are stored, and back up the app-only file separately in an encrypted private vault. Restore the same file to recover the stored credentials. Both files should be readable only by the intended local account and system administrators.
+
+Open `https://192.168.0.54:3000/tdkadm` in a browser that trusts the existing development CA. Use the existing OWNER login and reauthentication flow. The new hostname may require a new local browser device enrollment or login. The API settings route still requires the verified TLS proxy and exact browser Origin. The paid model-test flag remains false.
+
+To return to the original HTTP-only development setup, stop these two TEST processes, then start `npm.cmd run dev` in a fresh terminal without the two explicit env-file arguments. Confirm the connected database is `TDK_POS_TEST` before proceeding. Keep the private files and encrypted credentials intact. API key writes require verified HTTPS, so continue to use the prepared HTTPS commands when managing API credentials.

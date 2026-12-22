@@ -8,10 +8,15 @@ const { isWindowsDevOwnerSetupEnabled } = require("./src/lib/owner-setup-mode.cj
 const port = Number(process.env.PORT ?? "3000");
 const bindHost = process.env.TDK_APP_BIND_HOST ?? "0.0.0.0";
 const production = process.env.NODE_ENV === "production";
-const app = next({ dev: !production, hostname: bindHost, port });
+const testHttps = process.env.NODE_ENV === "development" && process.env.DB_NAME === "TDK_POS_TEST" &&
+  bindHost === "127.0.0.1" && Boolean(process.env.TDK_TEST_HTTPS_ORIGIN);
+// NextURL normalizes 127.0.0.1 to localhost. Match the router's internal
+// origin so alias rewrites stay within the app behind the TEST TLS proxy.
+const app = next({ dev: !production, hostname: testHttps ? "localhost" : bindHost, port });
 const handle = app.getRequestHandler();
 const ingressConfig = {
   publicHost: "tdkon.myasustor.com",
+  appBindHost: bindHost,
   directHost: process.env.KDS_DIRECT_HOST?.toLowerCase(),
   directExcludedIps: process.env.KDS_DIRECT_EXCLUDED_IPS,
   proxySecret: process.env.KDS_PROXY_SHARED_SECRET,

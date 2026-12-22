@@ -1,8 +1,7 @@
 import { getCurrentAdminStaff, requireOwnerSecurityAccess } from "@/lib/admin-auth";
 import { hasVerifiedExternalHttpsIngress, hasVerifiedLocalDevelopmentIngress } from "@/lib/host-access";
 import { isSameOriginRequest } from "@/lib/kds-device";
-import { approveManualManagedPrice, listCurrentDiscoveredModelIds, listManagedModels, ModelConflict, ModelInputError, ModelNotFound, registerManagedModel, updateManagedModel } from "@/lib/ai-model-management";
-import { saveManagedPriceCaps, SafetyPolicyConflict, SafetyPolicyValidationError } from "@/lib/ai-model-safety-policy";
+import { approveManualManagedPrice, archiveManagedModel, listCurrentDiscoveredModelIds, listManagedModels, ModelConflict, ModelInputError, ModelNotFound, registerManagedModel, setManagedModelEnabled, updateManagedModel } from "@/lib/ai-model-management";
 import { approveBatchPrice, createBatchPriceDraft, getBatchPriceStatus } from "@/lib/ai-batch-price-management";
 
 export const dynamic = "force-dynamic";
@@ -22,8 +21,8 @@ function secureWrite(request: Request) {
   } catch { return false; }
 }
 function errorResponse(error: unknown) {
-  const status = error instanceof ModelConflict || error instanceof SafetyPolicyConflict ? 409
-    : error instanceof ModelInputError || error instanceof SafetyPolicyValidationError ? 400 : error instanceof ModelNotFound ? 404 : 503;
+  const status = error instanceof ModelConflict ? 409
+    : error instanceof ModelInputError ? 400 : error instanceof ModelNotFound ? 404 : 503;
   return Response.json({ success:false, message:status === 503 ? "모델 관리 요청을 처리하지 못했습니다." : (error as Error).message }, { status, headers });
 }
 export async function GET(request: Request) {
@@ -36,7 +35,7 @@ export async function GET(request: Request) {
       if (tariff === "BATCH") return Response.json({ success: true, ...await getBatchPriceStatus(id) }, { headers });
       return Response.json({ success: true, tariffType: "STANDARD", ...await listManagedModels(id) }, { headers });
     }
-    const [managed, discoveredModelIds] = await Promise.all([listManagedModels(id ?? undefined), listCurrentDiscoveredModelIds()]);
+    const [managed, discoveredModelIds] = await Promise.all([listManagedModels(id ?? undefined,url.searchParams.get("includeArchived") === "1"), listCurrentDiscoveredModelIds()]);
     return Response.json({ success:true, ...managed, discoveredModelIds }, { headers });
   } catch (error) { return errorResponse(error); }
 }
@@ -48,15 +47,15 @@ export async function POST(request: Request) {
     if (!body || typeof body !== "object" || Array.isArray(body)) throw new ModelInputError("요청을 확인해 주세요.");
     let responseData: Record<string,unknown> = {};
     switch (body.action) {
-      case "register": await registerManagedModel(body,auth.actor.staffId); break;
+      case "register": responseData = await registerManagedModel(body,auth.actor.staffId); break;
+      case "archive": await archiveManagedModel(body,auth.actor.staffId); break;
       case "update": await updateManagedModel(body,auth.actor.staffId); break;
+      case "setEnabled": await setManagedModelEnabled(body,auth.actor.staffId); break;
       case "approvePrice":
         if (body.tariffType !== undefined && body.tariffType !== "STANDARD") throw new ModelInputError("Standard 가격의 요금 유형을 확인해 주세요.");
         responseData = await approveManualManagedPrice(body,auth.actor.staffId); break;
       case "createBatchPriceDraft": responseData = await createBatchPriceDraft(body,auth.actor.staffId); break;
       case "approveBatchPrice": responseData = await approveBatchPrice(body,auth.actor.staffId); break;
-      case "safetyCaps": await saveManagedPriceCaps({ revision:body.revision, maxInputUsd:body.maxInputUsd,
-        maxCachedInputUsd:body.maxCachedInputUsd, maxOutputUsd:body.maxOutputUsd }, auth.actor.staffId); break;
       default: throw new ModelInputError("요청을 확인해 주세요.");
     }
     return Response.json({ success:true, ...responseData }, { headers });

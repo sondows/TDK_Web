@@ -24,13 +24,15 @@ test("price comparisons fail safely on increase, mixed changes and conditions", 
   assert.equal(compareModelPrices(price, { ...price, inputUsd: "0.11", outputUsd: "0.40" }), "INCREASE");
   assert.equal(compareModelPrices(price, { ...price, conditions: "different context" }), "CONDITIONS_CHANGED");
 });
-test("authorization fails closed without confirmed conditions, caps or access", () => {
+test("authorization ignores legacy caps but retains approval, access and purpose checks", () => {
   const state = { accessible: true, enabled: true, purposeEnabled: true, textVerified: true, textSource: price.sourceUrl,
     price, priceReviewRequired: false, boundedRatesVerified: true, shutdownAt: null, maxInputUsd: "0.10", maxCachedInputUsd: "0.01", maxOutputUsd: "0.50", now: Date.parse("2026-12-10T00:00:00Z") };
   assert.equal(canUseManagedModel(state), true);
-  for (const patch of [{ accessible: false }, { purposeEnabled: false }, { priceReviewRequired: true }, { boundedRatesVerified: false }, { maxInputUsd: null }, { maxCachedInputUsd: null }, { maxCachedInputUsd: "0.009" },
+  for (const patch of [{ accessible: false }, { enabled: false }, { purposeEnabled: false }, { price: null }, { priceReviewRequired: true }, { boundedRatesVerified: false },
     { shutdownAt: "2026-12-09T00:00:00Z" }, { price: { ...price, cacheStatus: "UNKNOWN", cachedInputUsd: null } }]) {
     assert.equal(canUseManagedModel({ ...state, ...patch }), false);
   }
-  assert.equal(canUseManagedModel({ ...state, price:{ ...price, cacheStatus:"UNSUPPORTED", cachedInputUsd:null }, maxCachedInputUsd:null }), false);
+  assert.equal(canUseManagedModel({ ...state, maxInputUsd:null, maxCachedInputUsd:null, maxOutputUsd:null }), true);
+  assert.equal(canUseManagedModel({ ...state, maxInputUsd:"0", maxCachedInputUsd:"0", maxOutputUsd:"0" }), true);
+  assert.equal(canUseManagedModel({ ...state, price:{ ...price, cacheStatus:"UNSUPPORTED", cachedInputUsd:null } }), true);
 });

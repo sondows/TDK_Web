@@ -1,12 +1,13 @@
 import "server-only";
+import { createHash } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { aiModels, aiModelPrices, aiModelPriceReviews, aiModelDiscoverySnapshots, aiModelDiscoveries, auditLogs, systemSettings } from "@/db/schema";
 import { canUseManagedModel, compareModelPrices, officialOpenAiSource, parseModelUsd, validModelPrice, type ModelPrice } from "@/lib/ai-model-policy";
-import { getOpenAiModelsForUpdate } from "@/lib/openai-api-settings";
-import { getManagedPriceCapsInTransaction, managedPriceCapsConfigured, type ManagedPriceCaps } from "@/lib/ai-model-safety-policy";
 import type { AiCallPurpose } from "@/lib/ai-call-purpose";
 import { parseCacheWriteUsd } from "@/lib/ai-admin-cache-cost";
+import { priceApprovalStatus, type PriceApprovalStatus } from "@/lib/ai-price-approval";
+import { OPENAI_STANDARD_PRICING_URL, type OpenAiStandardPrice } from "@/lib/openai-standard-pricing";
 
 export class ModelInputError extends Error {}
 export class ModelConflict extends Error {}
@@ -23,19 +24,25 @@ const instant = (v: unknown): Date | null => {
   return d.toISOString().slice(0,19) === v.slice(0,19) ? d : null;
 };
 const revOk = (v: unknown): v is number => Number.isSafeInteger(v) && Number(v) >= 0;
+const archiveKey = (id:string) => `ai_model_archive_v1_${createHash("sha256").update(id).digest("hex")}`;
+const OFFICIAL_PRICE_CHANGED = "공식 Standard 단기 문맥 토큰 단가가 기존 승인 가격과 다릅니다.";
 function fail(): never { throw new ModelInputError("입력값과 모델 승인 조건을 확인해 주세요."); }
 async function audit(tx: Transaction, actorId: number, action: string, modelId: string, details: object = {}) {
   await tx.insert(auditLogs).values({ staffId: actorId, actionType: action, entityType: "AI_MODEL", description: JSON.stringify({ modelId, ...details }) });
 }
-async function lockModel(tx: Transaction, id: string, revision: number) {
+async function isArchived(tx:Transaction, id:string) {
+  const [marker] = await tx.select().from(systemSettings).where(eq(systemSettings.settingKey,archiveKey(id))).for("update");
+  return Boolean(marker);
+}
+async function lockModel(tx: Transaction, id: string, revision: number, allowArchived = false) {
   const [row] = await tx.select().from(aiModels).where(eq(aiModels.modelId, id)).for("update");
   if (!row) throw new ModelNotFound("등록된 모델이 없습니다.");
   if (row.revision !== revision) throw new ModelConflict("다른 관리자가 모델을 변경했습니다. 다시 확인해 주세요.");
+  if (!allowArchived && await isArchived(tx,id)) throw new ModelConflict("등록 해제된 모델입니다. 먼저 복구해 주세요.");
   return row;
 }
 async function accessibleForUpdate(tx: Transaction, id: string, expectedGeneration?: number, requireEnabled = false) {
-  // Lock the credential generation before inspecting either catalog representation.
-  const legacy = await getOpenAiModelsForUpdate(tx);
+  // A preserved legacy catalog is display history, never current authorization.
   const [meta] = await tx.select().from(systemSettings).where(eq(systemSettings.settingKey, "api_openai_v1_meta")).for("update");
   let generation: number;
   try {
@@ -44,7 +51,6 @@ async function accessibleForUpdate(tx: Transaction, id: string, expectedGenerati
     generation = v.keyGeneration;
   }
   catch { return false; }
-  if (legacy.includes(id)) return true;
   const [snapshot] = await tx.select().from(aiModelDiscoverySnapshots).where(eq(aiModelDiscoverySnapshots.keyGeneration, generation)).for("update");
   // Discovery snapshot DATETIME is stored as UTC wall time, matching connection ISO time.
   if (!snapshot || snapshot.status !== "OK") return false;
@@ -82,72 +88,73 @@ async function manualPriceConfirmation(tx:Transaction, row:ModelRow, reviews:(ty
 }
 
 async function requireApprovable(tx: Transaction, row: ModelRow) {
-  const p = await currentPrice(tx, row), price = p && priceAsPolicy(p);
-  const manualVerified = await manualPriceConfirmation(tx,row,await reviewsForModel(tx,row.modelId));
+  const p = await currentPrice(tx, row), reviews = await reviewsForModel(tx,row.modelId);
+  const confirmation = await manualPriceConfirmation(tx,row,reviews);
+  const status = approvalStatus(row,p,reviews,confirmation,Date.now());
   if (!await accessibleForUpdate(tx, row.modelId) || !row.textVerified || !row.textVerifiedAt || !row.textSource || !officialOpenAiSource(row.textSource) ||
-      (row.shutdownAt && row.shutdownAt.getTime() <= Date.now()) || row.priceReviewRequired || !p || p.approvalStatus !== "APPROVED" ||
-      p.effectiveFrom.getTime() > Date.now() || p.effectiveUntil || !manualVerified || !price || !validModelPrice(price) || price.cacheStatus === "UNKNOWN") fail();
+      (row.shutdownAt && row.shutdownAt.getTime() <= Date.now()) || status !== "APPROVED") fail();
 }
 
-function safetyPolicyPublic(caps: ManagedPriceCaps) {
-  return { maxInputUsd:caps.maxInputUsd, maxCachedInputUsd:caps.maxCachedInputUsd, maxOutputUsd:caps.maxOutputUsd,
-    revision:caps.revision, updatedAt:caps.updatedAt?.toISOString() ?? null, updatedByStaffId:caps.updatedByStaffId, updatedByName:caps.updatedByName };
+function approvalStatus(row: ModelRow, price: PriceRow | null | undefined, reviews: (typeof aiModelPriceReviews.$inferSelect)[],
+  confirmation: Awaited<ReturnType<typeof manualPriceConfirmation>>, now: number): PriceApprovalStatus {
+  return priceApprovalStatus({ modelId:row.modelId, currentPriceVersion:row.currentPriceVersion, reviewRequired:Boolean(row.priceReviewRequired),
+    pendingReview:reviews.some(review => review.status === "PENDING"),
+    price:price ? { modelId:price.modelId, priceVersion:price.priceVersion, approvalStatus:price.approvalStatus,
+      effectiveFrom:price.effectiveFrom, effectiveUntil:price.effectiveUntil, approvedByStaffId:price.approvedByStaffId,
+      approvedAt:price.approvedAt, policy:priceAsPolicy(price) } : null,
+    confirmation:confirmation && row.currentPriceVersion !== null ? { ...confirmation, modelId:row.modelId, priceVersion:row.currentPriceVersion } : null, now });
 }
 
-function policyReasons(row: ModelRow, price: PriceRow | undefined, accessible: boolean, caps: ManagedPriceCaps, manualVerified:boolean,
+function policyReasons(row: ModelRow, approval:PriceApprovalStatus, accessible: boolean,
   purpose: AiCallPurpose, now: number) {
   const reasons: string[] = [];
   if (!row.enabled || (purpose === "ORDER" && !row.orderEnabled) || (purpose === "TRANSLATION" && !row.translationEnabled)) reasons.push("ADMIN_APPROVAL_REQUIRED");
   if (!accessible) reasons.push("API_ACCESS_UNCONFIRMED");
   if (!row.textVerified || !row.textSource || !officialOpenAiSource(row.textSource) || !row.textVerifiedAt) reasons.push("TEXT_SUPPORT_UNCONFIRMED");
-  const current = price && price.approvalStatus === "APPROVED" && !price.effectiveUntil && price.effectiveFrom.getTime() <= now ? price : null;
-  const policyPrice = current && priceAsPolicy(current);
-  if (row.priceReviewRequired || !policyPrice || !validModelPrice(policyPrice) || policyPrice.cacheStatus === "UNKNOWN") reasons.push("PRICE_UNCONFIRMED");
-  if (!manualVerified) reasons.push("PRICE_CONDITIONS_UNCONFIRMED");
-  if (!managedPriceCapsConfigured(caps)) reasons.push("SAFETY_CAPS_UNSET");
+  if (approval !== "APPROVED") reasons.push("PRICE_UNCONFIRMED");
   if (row.shutdownAt && row.shutdownAt.getTime() <= now) reasons.push("MODEL_SHUTDOWN");
-  if (policyPrice && managedPriceCapsConfigured(caps)) {
-    const input = parseModelUsd(policyPrice.inputUsd), cached = policyPrice.cachedInputUsd === null ? null : parseModelUsd(policyPrice.cachedInputUsd);
-    const output = parseModelUsd(policyPrice.outputUsd), maxInput = parseModelUsd(caps.maxInputUsd),
-      maxCached = parseModelUsd(caps.maxCachedInputUsd), maxOutput = parseModelUsd(caps.maxOutputUsd);
-    if (input === null || output === null || maxInput === null || maxCached === null || maxOutput === null || input > maxInput ||
-        policyPrice.cacheStatus === "PRICED" && (cached === null || cached > maxCached) || output > maxOutput) reasons.push("PRICE_CAP_EXCEEDED");
-  }
   return reasons;
 }
 
-export async function listManagedModels(id?: string) {
+export async function listManagedModels(id?: string, includeArchived = false) {
   if (id !== undefined && !idOk(id)) fail();
   return db.transaction(async tx => {
     const rows = id === undefined ? await tx.select().from(aiModels) : await tx.select().from(aiModels).where(eq(aiModels.modelId, id));
     if (id && !rows.length) throw new ModelNotFound("등록된 모델이 없습니다.");
     const prices = await tx.select().from(aiModelPrices);
     const allReviews = await tx.select().from(aiModelPriceReviews);
-    const safetyPolicy = await getManagedPriceCapsInTransaction(tx);
     const models = [];
     for (const row of rows) {
-      const available = await accessibleForUpdate(tx,row.modelId);
+      const archived = await isArchived(tx,row.modelId);
+      if (archived && id === undefined && !includeArchived) continue;
+      const available = await accessibleForUpdate(tx,row.modelId,undefined,true);
       const history = prices.filter(p => p.modelId === row.modelId);
       const reviews = allReviews.filter(review => review.modelId === row.modelId);
       const manualConfirmation = await manualPriceConfirmation(tx,row,reviews);
-      const verifiedReview = Boolean(manualConfirmation);
       const p = history.find(item => item.priceVersion === row.currentPriceVersion);
+      const approval = approvalStatus(row,p,reviews,manualConfirmation,Date.now());
+      const verifiedReview = approval === "APPROVED";
       const validCurrent = p && p.approvalStatus === "APPROVED" && !p.effectiveUntil && p.effectiveFrom.getTime() <= Date.now();
-      const policyInput = { accessible:available, enabled:Boolean(row.enabled), textVerified:Boolean(row.textVerified), textSource:row.textSource ?? "",
+      const policyInput = { accessible:available, enabled:Boolean(row.enabled && !archived), textVerified:Boolean(row.textVerified && row.textVerifiedAt), textSource:row.textSource ?? "",
         price:validCurrent ? priceAsPolicy(p) : null, priceReviewRequired:Boolean(row.priceReviewRequired) || !verifiedReview, shutdownAt:row.shutdownAt?.toISOString() ?? null,
-        boundedRatesVerified:verifiedReview, maxInputUsd:safetyPolicy.maxInputUsd,
-        maxCachedInputUsd:safetyPolicy.maxCachedInputUsd, maxOutputUsd:safetyPolicy.maxOutputUsd, now:Date.now() };
+        boundedRatesVerified:verifiedReview, now:Date.now() };
       const publicReviews=reviews.map(review=>({reviewId:review.reviewId,revision:review.revision,status:review.status,reasonCode:review.reasonCode,
         checkedAt:review.checkedAt,confirmedAt:review.confirmedAt,confirmedByStaffId:review.confirmedByStaffId}));
-      models.push({ ...row, prices:history, priceReviews:publicReviews, manualConfirmation, priceReviewVerified:verifiedReview, accessStatus:available ? "AVAILABLE" : "UNCONFIRMED_OR_UNAVAILABLE",
+      models.push({ ...row, archived, prices:history, priceReviews:publicReviews, manualConfirmation, priceApprovalStatus:approval, priceReviewVerified:verifiedReview, accessStatus:available ? "AVAILABLE" : "UNCONFIRMED_OR_UNAVAILABLE",
         orderPolicyEligible:canUseManagedModel({ ...policyInput, purposeEnabled:Boolean(row.orderEnabled) }),
+        orderSelectionEligible:canUseManagedModel({ ...policyInput, purposeEnabled:true }),
         translationPolicyEligible:canUseManagedModel({ ...policyInput, purposeEnabled:Boolean(row.translationEnabled) }),
-        orderPolicyReasons:policyReasons(row,p,available,safetyPolicy,verifiedReview,"ORDER",Date.now()),
-        translationPolicyReasons:policyReasons(row,p,available,safetyPolicy,verifiedReview,"TRANSLATION",Date.now()),
+        translationSelectionEligible:canUseManagedModel({ ...policyInput, purposeEnabled:true }),
+        orderPolicyReasons:policyReasons(row,approval,available,"ORDER",Date.now()),
+        orderSelectionReasons:policyReasons({ ...row, orderEnabled:1 },approval,available,"ORDER",Date.now()).map(reason =>
+          reason === "ADMIN_APPROVAL_REQUIRED" ? "MODEL_DISABLED" : reason === "PRICE_UNCONFIRMED" ? (approval === "APPROVAL_REQUIRED" ? "PRICE_APPROVAL_REQUIRED" : "PRICE_REAPPROVAL_REQUIRED") : reason),
+        translationPolicyReasons:policyReasons(row,approval,available,"TRANSLATION",Date.now()),
+        translationSelectionReasons:policyReasons({ ...row, translationEnabled:1 },approval,available,"TRANSLATION",Date.now()).map(reason =>
+          reason === "ADMIN_APPROVAL_REQUIRED" ? "MODEL_DISABLED" : reason === "PRICE_UNCONFIRMED" ? (approval === "APPROVAL_REQUIRED" ? "PRICE_APPROVAL_REQUIRED" : "PRICE_REAPPROVAL_REQUIRED") : reason),
         // Selection eligibility is exposed separately; the runtime remains disabled until budget enforcement is ready.
         callable:false });
     }
-    return { models, safetyPolicy:safetyPolicyPublic(safetyPolicy), safetyPolicyConfigured:managedPriceCapsConfigured(safetyPolicy) };
+    return { models };
   });
 }
 
@@ -172,20 +179,21 @@ export async function getManagedCallPolicyInTransaction(tx: Transaction, input: 
   modelId: string; purpose: AiCallPurpose; keyGeneration: number;
 }) : Promise<ManagedCallPolicy> {
   const [row] = await tx.select().from(aiModels).where(eq(aiModels.modelId, input.modelId)).for("update");
+  const archived = row ? await isArchived(tx,row.modelId) : false;
   const price = row ? await currentPrice(tx, row, true) : null;
-  const reviewVerified = row ? Boolean(await manualPriceConfirmation(tx,row,await reviewsForModel(tx,row.modelId))) : false;
-  const caps = await getManagedPriceCapsInTransaction(tx);
+  const reviews = row ? await reviewsForModel(tx,row.modelId) : [];
+  const confirmation = row ? await manualPriceConfirmation(tx,row,reviews) : null;
   const accessible = row ? await accessibleForUpdate(tx, row.modelId, input.keyGeneration, true) : false;
   const now = Date.now();
   const validCurrent = price && price.approvalStatus === "APPROVED" && !price.effectiveUntil && price.effectiveFrom.getTime() <= now;
   const policyPrice = validCurrent ? priceAsPolicy(price) : null;
-  const reasons = row ? policyReasons(row, price ?? undefined, accessible, caps, reviewVerified, input.purpose, now) : ["MODEL_NOT_REGISTERED"];
-  if (row && !reviewVerified && !reasons.includes("PRICE_CONDITIONS_UNCONFIRMED")) reasons.push("PRICE_CONDITIONS_UNCONFIRMED");
-  const eligible = Boolean(row && reviewVerified && canUseManagedModel({ accessible, enabled:Boolean(row.enabled),
-    purposeEnabled:Boolean(input.purpose === "ORDER" ? row.orderEnabled : input.purpose === "TRANSLATION" ? row.translationEnabled : true), textVerified:Boolean(row.textVerified),
+  const approval = row ? approvalStatus(row,price,reviews,confirmation,now) : "APPROVAL_REQUIRED";
+  const reviewVerified = approval === "APPROVED";
+  const reasons = archived ? ["MODEL_NOT_REGISTERED"] : row ? policyReasons(row,approval,accessible,input.purpose,now) : ["MODEL_NOT_REGISTERED"];
+  const eligible = Boolean(row && !archived && reviewVerified && canUseManagedModel({ accessible, enabled:Boolean(row.enabled),
+    purposeEnabled:Boolean(input.purpose === "ORDER" ? row.orderEnabled : input.purpose === "TRANSLATION" ? row.translationEnabled : true), textVerified:Boolean(row.textVerified && row.textVerifiedAt),
     textSource:row.textSource ?? "", price:policyPrice, priceReviewRequired:Boolean(row.priceReviewRequired),
-    shutdownAt:row.shutdownAt?.toISOString() ?? null, boundedRatesVerified:reviewVerified,
-    maxInputUsd:caps.maxInputUsd, maxCachedInputUsd:caps.maxCachedInputUsd, maxOutputUsd:caps.maxOutputUsd, now }));
+    shutdownAt:row.shutdownAt?.toISOString() ?? null, boundedRatesVerified:reviewVerified, now }));
   return { allowed:eligible, reasons:eligible ? [] : reasons, modelId:input.modelId, purpose:input.purpose, modelRevision:row?.revision ?? null,
     priceVersion:validCurrent ? price.priceVersion : null, inputUsd:validCurrent ? price.inputUsd : null,
     cachedInputUsd:validCurrent ? price.cachedInputUsd : null, cacheStatus:validCurrent ? price.cacheStatus : null,
@@ -230,12 +238,55 @@ export async function listCurrentDiscoveredModelIds() {
 export async function registerManagedModel(input: Record<string, unknown>, actorId: number) {
   if (!idOk(input.modelId) || !textOk(input.displayName,160) || !input.displayName.trim() || !textOk(input.notes ?? "",5000)) fail();
   const id = input.modelId, displayName = input.displayName, notes = String(input.notes ?? "");
-  await db.transaction(async tx => {
+  return db.transaction(async tx => {
     const [existing] = await tx.select().from(aiModels).where(eq(aiModels.modelId,id)).for("update");
-    if (existing) throw new ModelConflict("이미 등록된 모델입니다.");
+    if (existing) {
+      if (!await isArchived(tx,id)) throw new ModelConflict("이미 등록된 모델입니다.");
+      await tx.delete(systemSettings).where(eq(systemSettings.settingKey,archiveKey(id)));
+      await tx.update(aiModels).set({enabled:0,revision:existing.revision+1,updatedByStaffId:actorId,updatedAt:new Date()}).where(eq(aiModels.modelId,id));
+      await audit(tx,actorId,"AI_MODEL_RESTORE",id);
+      return { restored:true };
+    }
     await tx.insert(aiModels).values({ modelId:id, displayName, notes:notes || null, createdByStaffId:actorId, updatedByStaffId:actorId });
     await audit(tx, actorId, "AI_MODEL_REGISTER", id);
+    return { restored:false };
   }).catch(error => { if (error && typeof error === "object" && "code" in error && error.code === "ER_DUP_ENTRY") throw new ModelConflict("이미 등록된 모델입니다."); throw error; });
+}
+
+export async function archiveManagedModel(input:Record<string,unknown>, actorId:number) {
+  if (!idOk(input.modelId) || !revOk(input.revision)) fail();
+  const id=input.modelId, revision=input.revision;
+  await db.transaction(async tx => {
+    const row=await lockModel(tx,id,revision);
+    await tx.insert(systemSettings).values({settingKey:archiveKey(id),settingValue:id,updatedByStaffId:actorId});
+    await tx.update(aiModels).set({enabled:0,revision:revision+1,updatedByStaffId:actorId,updatedAt:new Date()}).where(eq(aiModels.modelId,id));
+    await audit(tx,actorId,"AI_MODEL_ARCHIVE",id,{previousEnabled:Boolean(row.enabled),priceVersion:row.currentPriceVersion});
+  });
+}
+
+/** Records a review without changing a previously approved price or its version. */
+export async function flagOfficialPriceChanges(prices:OpenAiStandardPrice[], actorId:number) {
+  return db.transaction(tx=>flagOfficialPriceChangesInTransaction(tx,prices,actorId));
+}
+export async function flagOfficialPriceChangesInTransaction(tx:Transaction,prices:OpenAiStandardPrice[],actorId:number) {
+    const rows=await tx.select().from(aiModels).for("update");
+    let flagged=0;
+    for(const row of rows){
+      const latest=prices.find(price=>price.modelId===row.modelId);
+      if(!latest || await isArchived(tx,row.modelId))continue;
+      const current=await currentPrice(tx,row), reviews=await reviewsForModel(tx,row.modelId);
+      const confirmation=await manualPriceConfirmation(tx,row,reviews);
+      if(approvalStatus(row,current,reviews,confirmation,Date.now())!=="APPROVED" || !current)continue;
+      const different=parseModelUsd(current.inputUsd)!==parseModelUsd(latest.inputUsd) || parseModelUsd(current.outputUsd)!==parseModelUsd(latest.outputUsd) ||
+        (latest.cachedInputUsd!==null && current.cachedInputUsd!==null && parseModelUsd(current.cachedInputUsd)!==parseModelUsd(latest.cachedInputUsd));
+      if(!different)continue;
+      await tx.insert(aiModelPriceReviews).values({modelId:row.modelId,basePriceVersion:current.priceVersion,status:"PENDING",reasonCode:"PRICE_CHANGED",
+        reasonDetail:OFFICIAL_PRICE_CHANGED,sourceUrl:OPENAI_STANDARD_PRICING_URL,checkedAt:new Date(),manualConditionsRequired:"공식 가격과 적용 조건을 직접 확인하고 다시 승인하세요."});
+      await tx.update(aiModels).set({priceReviewRequired:1,revision:row.revision+1,updatedByStaffId:actorId,updatedAt:new Date()}).where(eq(aiModels.modelId,row.modelId));
+      await audit(tx,actorId,"AI_MODEL_OFFICIAL_PRICE_CHANGED",row.modelId,{priceVersion:current.priceVersion});
+      flagged++;
+    }
+    return flagged;
 }
 
 export async function updateManagedModel(input: Record<string, unknown>, actorId: number) {
@@ -255,6 +306,18 @@ export async function updateManagedModel(input: Record<string, unknown>, actorId
     if ((!row.enabled && next.enabled) || (!row.orderEnabled && next.orderEnabled) || (!row.translationEnabled && next.translationEnabled)) await requireApprovable(tx,next);
     await tx.update(aiModels).set({ ...next, revision: revision+1, updatedByStaffId: actorId, updatedAt: new Date() }).where(eq(aiModels.modelId,id));
     await audit(tx,actorId,"AI_MODEL_UPDATE",id);
+  });
+}
+
+export async function setManagedModelEnabled(input: Record<string, unknown>, actorId: number) {
+  if (!idOk(input.modelId) || !revOk(input.revision) || typeof input.enabled !== "boolean") fail();
+  const id = input.modelId, revision = input.revision, enabled = input.enabled;
+  await db.transaction(async tx => {
+    const row = await lockModel(tx, id, revision);
+    if (Boolean(row.enabled) === enabled) return;
+    if (enabled) await requireApprovable(tx, row);
+    await tx.update(aiModels).set({ enabled: enabled ? 1 : 0, revision: revision + 1, updatedByStaffId: actorId, updatedAt: new Date() }).where(eq(aiModels.modelId, id));
+    await audit(tx, actorId, "AI_MODEL_USE_UPDATE", id, { enabled });
   });
 }
 
@@ -288,7 +351,7 @@ export async function approveManualManagedPrice(input:Record<string,unknown>, ac
     if (pending.length!==requested.length || pending.some(review=>!requested.some(v=>{
       const item=v as Record<string,unknown>;return item.reviewId===review.reviewId && item.revision===review.revision;
     }))) throw new ModelConflict("가격 검토 상태가 변경되었습니다.");
-    if (pending.some(review=>review.basePriceVersion!==row.currentPriceVersion || review.reasonDetail!=="공식 문서의 통화, 단위 또는 적용 조건을 안전하게 확정하지 못했습니다.")) {
+    if (pending.some(review=>review.basePriceVersion!==row.currentPriceVersion || (review.reasonDetail!=="공식 문서의 통화, 단위 또는 적용 조건을 안전하게 확정하지 못했습니다." && !(review.reasonCode==="PRICE_CHANGED" && review.reasonDetail===OFFICIAL_PRICE_CHANGED)))) {
       throw new ModelConflict("별도로 해결해야 하는 가격 검토가 남아 있습니다.");
     }
     const allPrices=await tx.select().from(aiModelPrices).where(eq(aiModelPrices.modelId,id)).for("update");

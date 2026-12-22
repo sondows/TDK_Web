@@ -9,6 +9,7 @@ const validModelId = (id: unknown): id is string => typeof id === "string" && /^
 
 const metaKey = "api_openai_v1_meta";
 const chunkKeys = Array.from({ length: 4 }, (_, i) => `api_openai_v1_secret_${i}`);
+// Only current management fields are read or written. Retired billing rows are preserved.
 const infoKeys = OPENAI_INFO_FIELDS.map(field => `api_openai_v1_info_${field}`);
 const connectionKey = "api_openai_v1_connection";
 const catalogKey = "api_openai_v1_models";
@@ -57,8 +58,15 @@ function decodeCatalog(value: string | undefined, generation: number) {
 }
 
 export async function getOpenAiModelCatalog() {
-  const { meta, encrypted, catalog } = decodeRows(await readRows());
-  return { configured: Boolean(encrypted), catalog: encrypted ? decodeCatalog(catalog, meta.keyGeneration) : null };
+  const { meta, encrypted, catalog, connection } = decodeRows(await readRows());
+  let lastLookup: { status:string; checkedAt:string } | null = null;
+  try {
+    const result=connection?JSON.parse(connection):null;
+    if(result&&result.generation===meta.keyGeneration&&typeof result.status==="string"&&typeof result.checkedAt==="string"&&Number.isFinite(Date.parse(result.checkedAt))) {
+      lastLookup={status:result.status,checkedAt:result.checkedAt};
+    }
+  } catch { /* Invalid lookup metadata is not trusted. */ }
+  return { configured: Boolean(encrypted), catalog: encrypted ? decodeCatalog(catalog, meta.keyGeneration) : null, lastLookup };
 }
 
 /** AI settings holds its own lock first; this locks the key generation until settings commit. */
@@ -139,6 +147,7 @@ export async function saveOpenAiProbeResult(input: { generation: number; status:
   if (await requireOwnerSecurityAccess()) throw new OpenAiSettingsError("OWNER 인증이 필요합니다.");
   const actor = await getCurrentAdminStaff();
   if (!actor || actor.staffId !== input.staffId) throw new OpenAiSettingsError("OWNER 인증이 필요합니다.");
+  if (input.status === "OK" && !Array.isArray(input.modelIds)) throw new OpenAiSettingsError("모델 목록을 안전하게 저장할 수 없습니다.");
   return db.transaction(async tx => {
     const [row] = await tx.select().from(systemSettings).where(eq(systemSettings.settingKey, metaKey)).for("update");
     const meta = parseMeta(row?.settingValue);
@@ -170,8 +179,8 @@ export async function saveOpenAiProbeResult(input: { generation: number; status:
       await tx.insert(systemSettings).values({ settingKey: catalogKey, settingValue: catalog, updatedByStaffId: actor.staffId })
         .onDuplicateKeyUpdate({ set: { settingValue: catalog, updatedByStaffId: actor.staffId, updatedAt: new Date() } });
     } else if (input.status !== "OK") {
-      await tx.delete(systemSettings).where(eq(systemSettings.settingKey, catalogKey));
-      await tx.delete(aiModelDiscoveries).where(eq(aiModelDiscoveries.keyGeneration,meta.keyGeneration));
+      // Keep the last successful snapshot for display. The current failed connection
+      // status still makes accessibleForUpdate fail closed for selection and execution.
       const checkedAt = new Date(input.checkedAt);
       await tx.insert(aiModelDiscoverySnapshots).values({ keyGeneration:meta.keyGeneration, checkedAt, status:"FAILED" })
         .onDuplicateKeyUpdate({ set: { checkedAt, status:"FAILED" } });

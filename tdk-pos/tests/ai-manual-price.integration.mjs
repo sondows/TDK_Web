@@ -22,6 +22,10 @@ try {
   await assert.rejects(management.approveManualManagedPrice({...base,surchargeProfile:"UNKNOWN"},owner.staff_id),management.ModelInputError);
   await assert.rejects(management.approveManualManagedPrice({...base,cacheStatus:"UNSUPPORTED",cachedInputUsd:null},owner.staff_id),management.ModelInputError);
   const initial=await management.approveManualManagedPrice(base,owner.staff_id);assert.equal(initial.changed,true);
+  let view=(await management.listManagedModels(id)).models[0];
+  assert.equal(view.priceApprovalStatus,"APPROVED");
+  assert.equal(view.currentPriceVersion,initial.priceVersion);
+  assert.equal(view.priceReviewVerified,true);
   await db.transaction(async tx=>{
     await tx.insert(schema.aiModelPriceReviews).values({modelId:id,basePriceVersion:initial.priceVersion,status:"PENDING",reasonCode:"CURRENCY_UNCONFIRMED",reasonDetail:"공식 문서의 통화, 단위 또는 적용 조건을 안전하게 확정하지 못했습니다.",sourceUrl:base.sourceUrl,checkedAt:new Date(),manualConditionsRequired:"synthetic historical review"});
     await tx.update(schema.aiModels).set({priceReviewRequired:1,revision:2}).where(orm.eq(schema.aiModels.modelId,id));
@@ -34,6 +38,7 @@ try {
   await assert.rejects(management.approveManualManagedPrice(approval,999999999999));
   assert.equal(await snapshot(),before,"audit failure must roll back all state");
   const same=await management.approveManualManagedPrice(approval,owner.staff_id);assert.equal(same.changed,false);assert.equal(same.priceVersion,initial.priceVersion);
+  view=(await management.listManagedModels(id)).models[0];assert.equal(view.priceApprovalStatus,"APPROVED");
   const [[manualAudit]]=await direct.query("SELECT description FROM audit_logs WHERE entity_type='AI_MODEL' AND action_type='AI_MODEL_MANUAL_PRICE_APPROVE' AND entity_id=? ORDER BY audit_log_id DESC LIMIT 1",[initial.priceVersion]);
   assert.equal(JSON.parse(manualAudit.description).conditions,"Updated administrator confirmation note");
   const [[review]]=await direct.query("SELECT status,approved_price_version FROM ai_model_price_reviews WHERE model_id=?",[id]);assert.equal(review.status,"SUPERSEDED");assert.equal(review.approved_price_version,initial.priceVersion);
@@ -48,6 +53,7 @@ try {
   const [[other]]=await direct.query("SELECT review_id,revision FROM ai_model_price_reviews WHERE model_id=? AND status='PENDING'",[id]);
   await assert.rejects(management.approveManualManagedPrice({...base,revision:5,currentPriceVersion:changed.priceVersion,inputUsd:"0.11",effectiveFrom:now(),pendingReviews:[{reviewId:other.review_id,revision:other.revision}]},owner.staff_id),management.ModelConflict);
   assert.equal((await direct.query("SELECT price_review_required FROM ai_models WHERE model_id=?",[id]))[0][0].price_review_required,1);
+  view=(await management.listManagedModels(id)).models[0];assert.equal(view.priceApprovalStatus,"REAPPROVAL_REQUIRED");
   console.log("PASS manual approval: supported profile, review closure, same-price no-op, conflict, audit failure rollback, changed-price history");
 } finally {
   if(inserted){await db.transaction(async tx=>{
