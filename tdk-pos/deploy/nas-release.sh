@@ -309,6 +309,9 @@ git pull --ff-only origin main || fail 'NAS source update failed; previous conta
 build_dir=$(mktemp -d /tmp/tdk-pos-release.XXXXXX) || fail 'temporary build directory unavailable'
 git archive "$release_sha" tdk-pos | tar -x -C "$build_dir" || fail 'committed source archive failed'
 [ -f "$build_dir/tdk-pos/Dockerfile" ] || fail 'Dockerfile missing from approved archive'
+if [ -f "$build_dir/tdk-pos/deploy/prepare-api-secret-store.sh" ]; then
+  sudo -n sh "$build_dir/tdk-pos/deploy/prepare-api-secret-store.sh" || fail 'production API secret store is not ready; previous container remains in place'
+fi
 candidate=tdk-pos:candidate-$release_sha
 sudo -n docker build --label "org.opencontainers.image.revision=$release_sha" \
   --label "com.tdkon.device-agent-url=$device_agent_url" \

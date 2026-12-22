@@ -13,11 +13,10 @@
 
 ## 운영 배포 준비
 
-운영 반영 승인을 받은 뒤, NAS의 공유 웹 폴더와 Git 작업 디렉터리 외부에 아래 디렉터리를 한 번 준비합니다. 기존 디렉터리가 있으면 그대로 두고 소유자·권한을 확인합니다. Compose는 호스트 경로가 빠지면 컨테이너 생성을 중단합니다. `node:22-bookworm-slim`의 앱은 UID/GID `1000:1000`으로 실행합니다.
+운영 반영 시 배포 스크립트가 NAS의 첫 빌드 또는 컨테이너 교체 전에 영구 디렉터리를 준비합니다. 디렉터리가 이미 있으면 소유자·권한만 검사합니다. Compose는 호스트 경로가 빠지면 컨테이너 생성을 중단합니다. `node:22-bookworm-slim`의 앱은 UID/GID `1000:1000`으로 실행합니다. 디렉터리 준비만 별도로 실행하려면 NAS의 `/volume1/TDK-POS/tdk-pos`에서 다음 명령을 사용합니다.
 
 ```sh
-sudo install -d -o root -g root -m 0700 /volume1/tdk-pos-api-secrets
-sudo install -d -o 1000 -g 1000 -m 0700 /volume1/tdk-pos-api-secrets/production
+sudo sh deploy/prepare-api-secret-store.sh
 ```
 
 기존 NAS `.env.production`에 운영 마스터 키가 있으면 처음 배포할 때 그대로 유지합니다. 기존 암호화 자료가 없는 신규 환경은 별도 키 입력 없이 시작합니다. 기존 운영 배포 스크립트는 커밋된 소스를 별도 디렉터리에 풀어 이미지를 빌드하고 Compose로 앱 컨테이너를 교체합니다. 비밀 볼륨은 두 경로 바깥에 있으므로 컨테이너나 이미지를 다시 만들어도 유지됩니다. 배포 후 승인된 HTTPS ADM에서 OWNER 재인증, 마스킹, 저장소 경고, 연결 상태를 확인합니다.

@@ -40,6 +40,7 @@ cd "$app_dir" || fail 'NAS application directory missing'
 [ -f .env.production ] || fail 'production environment file missing'
 tr -d '\r' < .env.production | grep -Eq '^DB_NAME=TDK_POS$' || fail 'production DB identity setting missing'
 sudo docker compose config --quiet || fail 'Docker Compose configuration is invalid'
+sudo sh "$app_dir/deploy/prepare-api-secret-store.sh" || fail 'production API secret store is not ready; existing container was not replaced'
 if [ "$agent_url" = - ]; then
   printf 'Building with the Dockerfile Device Agent default.\n'
   sudo docker compose --progress plain build tdk-pos || fail 'Docker image build failed; existing container was not replaced'
