@@ -32,6 +32,12 @@ export function officialOpenAiSource(value: string): boolean {
   } catch { return false; }
 }
 
+export const MODEL_READINESS_MESSAGES = {
+  API_ACCESS_UNCONFIRMED: "현재 활성 API 키의 모델 접근이 확인되지 않았습니다. API 관리에서 연결을 다시 확인해 주세요.",
+  TEXT_SUPPORT_UNCONFIRMED: "Responses API 텍스트 생성 지원이 확인되지 않았습니다. 모델 수정에서 공식 출처와 확인일을 저장해 주세요.",
+  MODEL_SHUTDOWN: "모델의 지원 종료일이 지났습니다.",
+} as const;
+
 export function validModelPrice(price: ModelPrice): boolean {
   if (!price || parseModelUsd(price.inputUsd) === null || parseModelUsd(price.outputUsd) === null ||
       price.serviceTier !== "default" || typeof price.conditions !== "string" || !price.conditions.trim() ||

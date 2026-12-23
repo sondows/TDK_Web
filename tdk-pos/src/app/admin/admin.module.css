@@ -1056,6 +1056,13 @@
 .customerHeaderStatus .staffToggleCustomer { width: auto; gap: 9px; color: #fff; }
 .customerHeaderStatus .staffToggleControl input:checked + .staffToggleTrack { background: #2563eb; }
 .staffToggleDisabled { opacity: 0.45; cursor: not-allowed; }
+.staffToggleModel .staffToggleControl { flex-shrink: 0; }
+.staffToggleModel .staffToggleValue { order: -1; text-align: right; }
+.staffToggleModel .staffToggleTrack { background: #64748b; }
+.staffToggleModel .staffToggleControl input:checked + .staffToggleTrack { background: #15803d; }
+@media (prefers-reduced-motion: reduce) {
+  .staffToggleModel .staffToggleTrack, .staffToggleModel .staffToggleTrack::after { transition: none; }
+}
 
 .staffModalFooter { justify-content: space-between; }
 .staffModalFooterActions { display: flex; gap: 8px; margin-left: auto; }

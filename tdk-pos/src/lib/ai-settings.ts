@@ -94,7 +94,7 @@ export async function saveAiSettings(settings: AiSettings, revision: number, act
         permissionChanged = true;
       }
       if (!await isManagedModelSelectableInTransaction(tx, modelId, purpose))
-        throw new AiSettingsValidationError("모델 사용 상태, 승인 가격과 API 접근을 확인해 주세요.");
+        throw new AiSettingsValidationError("모델 사용 ON, Responses 텍스트 지원 및 활성 API 키의 접근 상태를 확인해 주세요.");
       if (needsPermission) await tx.insert(auditLogs).values({ staffId:actorId, actionType:"AI_PURPOSE_MODEL_PERMISSION", entityType:"AI_MODEL", description:JSON.stringify({ modelId:model.modelId, purpose, enabled:true }) });
     }
     if (AI_MODEL_KEYS.some(key => settings[key] !== current.settings[key] && settings[key] !== null)) {
@@ -103,7 +103,7 @@ export async function saveAiSettings(settings: AiSettings, revision: number, act
         if (modelId === null || modelId === current.settings[key]) continue;
         const purpose = key === "orderModel" ? "ORDER" : "TRANSLATION";
         if (!await isManagedModelSelectableInTransaction(tx, modelId, purpose)) {
-          throw new AiSettingsValidationError("현재 정책을 모두 충족하는 모델만 선택할 수 있습니다. 모델 목록과 승인 상태를 다시 확인해 주세요.");
+          throw new AiSettingsValidationError("모델의 사용 상태, 용도별 사용 허용, 텍스트 지원 및 API 접근 상태를 확인해 주세요.");
         }
       }
     }

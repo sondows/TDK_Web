@@ -7,11 +7,11 @@ export default function StaffToggle({ label, checked, disabled = false, variant,
   label: ReactNode;
   checked: boolean;
   disabled?: boolean;
-  variant?: "customer" | "employeeFilter";
+  variant?: "customer" | "employeeFilter" | "model";
   onChange: (checked: boolean) => void;
 }) {
   const showsInternalValue = variant === "customer" || variant === "employeeFilter";
-  return <label className={`${styles.staffToggle}${showsInternalValue ? ` ${styles.staffToggleCustomer}` : ""}${variant === "employeeFilter" ? ` ${styles.staffToggleEmployeeFilter}` : ""}${disabled ? ` ${styles.staffToggleDisabled}` : ""}`}>
+  return <label className={`${styles.staffToggle}${showsInternalValue ? ` ${styles.staffToggleCustomer}` : ""}${variant === "employeeFilter" ? ` ${styles.staffToggleEmployeeFilter}` : ""}${variant === "model" ? ` ${styles.staffToggleModel}` : ""}${disabled ? ` ${styles.staffToggleDisabled}` : ""}`}>
     <span>{label}</span>
     <span className={styles.staffToggleControl}>
       <input aria-checked={checked} checked={checked} disabled={disabled} onChange={event => onChange(event.target.checked)} role="switch" type="checkbox" />

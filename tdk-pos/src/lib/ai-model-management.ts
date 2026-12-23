@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { aiModels, aiModelPrices, aiModelPriceReviews, aiModelDiscoverySnapshots, aiModelDiscoveries, auditLogs, systemSettings } from "@/db/schema";
-import { canUseManagedModel, compareModelPrices, officialOpenAiSource, parseModelUsd, validModelPrice, type ModelPrice } from "@/lib/ai-model-policy";
+import { canUseManagedModel, compareModelPrices, MODEL_READINESS_MESSAGES, officialOpenAiSource, parseModelUsd, validModelPrice, type ModelPrice } from "@/lib/ai-model-policy";
 import type { AiCallPurpose } from "@/lib/ai-call-purpose";
 import { parseCacheWriteUsd } from "@/lib/ai-admin-cache-cost";
 import { priceApprovalStatus, type PriceApprovalStatus } from "@/lib/ai-price-approval";
@@ -88,9 +88,28 @@ async function manualPriceConfirmation(tx:Transaction, row:ModelRow, reviews:(ty
   return null;
 }
 
-async function requireApprovable(tx: Transaction, row: ModelRow) {
-  if (!await accessibleForUpdate(tx, row.modelId) || !row.textVerified || !row.textVerifiedAt || !row.textSource || !officialOpenAiSource(row.textSource) ||
-      (row.shutdownAt && row.shutdownAt.getTime() <= Date.now())) fail();
+const lunaTextSupport = { textVerified: 1, textSource: LUNA_MODEL.source, textVerifiedAt: new Date(`${LUNA_MODEL.verifiedAt}T00:00:00Z`) };
+
+function hasStoredTextSupport(row: ModelRow, now: number) {
+  return Boolean(row.textVerified === 1 && row.textSource && officialOpenAiSource(row.textSource) &&
+    row.textVerifiedAt && row.textVerifiedAt.getTime() <= now);
+}
+
+function confirmedLunaSupport(row: ModelRow, now: number) {
+  return row.modelId === LUNA_MODEL.id && !hasStoredTextSupport(row, now) ? lunaTextSupport : null;
+}
+
+function modelReadinessReasons(row: ModelRow, accessible: boolean, now: number) {
+  const reasons: (keyof typeof MODEL_READINESS_MESSAGES)[] = [];
+  if (!accessible) reasons.push("API_ACCESS_UNCONFIRMED");
+  if (!hasStoredTextSupport(row, now) && !confirmedLunaSupport(row, now)) reasons.push("TEXT_SUPPORT_UNCONFIRMED");
+  if (row.shutdownAt && (!Number.isFinite(row.shutdownAt.getTime()) || row.shutdownAt.getTime() <= now)) reasons.push("MODEL_SHUTDOWN");
+  return reasons;
+}
+
+async function requireActivatable(tx: Transaction, row: ModelRow) {
+  const reasons = modelReadinessReasons(row, await accessibleForUpdate(tx, row.modelId, undefined, true), Date.now());
+  if (reasons.length) throw new ModelInputError(reasons.map(reason => MODEL_READINESS_MESSAGES[reason]).join(" "));
 }
 
 function approvalStatus(row: ModelRow, price: PriceRow | null | undefined, reviews: (typeof aiModelPriceReviews.$inferSelect)[],
@@ -103,12 +122,12 @@ function approvalStatus(row: ModelRow, price: PriceRow | null | undefined, revie
     confirmation:confirmation && row.currentPriceVersion !== null ? { ...confirmation, modelId:row.modelId, priceVersion:row.currentPriceVersion } : null, now });
 }
 
-function policyReasons(row: ModelRow, accessible: boolean, purpose: AiCallPurpose, now: number) {
-  const reasons: string[] = [];
-  if (!row.enabled || (purpose === "ORDER" && !row.orderEnabled) || (purpose === "TRANSLATION" && !row.translationEnabled)) reasons.push("ADMIN_APPROVAL_REQUIRED");
-  if (!accessible) reasons.push("API_ACCESS_UNCONFIRMED");
-  if (!row.textVerified || !row.textSource || !officialOpenAiSource(row.textSource) || !row.textVerifiedAt) reasons.push("TEXT_SUPPORT_UNCONFIRMED");
-  if (row.shutdownAt && row.shutdownAt.getTime() <= now) reasons.push("MODEL_SHUTDOWN");
+function policyReasons(row: ModelRow, accessible: boolean, purpose: AiCallPurpose, now: number, selecting = false) {
+  const reasons: string[] = modelReadinessReasons(row, accessible, now);
+  if (!row.enabled) reasons.push("MODEL_DISABLED");
+  else if (!selecting && ((purpose === "ORDER" && !row.orderEnabled) || (purpose === "TRANSLATION" && !row.translationEnabled))) {
+    reasons.push("ADMIN_APPROVAL_REQUIRED");
+  }
   return reasons;
 }
 
@@ -128,25 +147,24 @@ export async function listManagedModels(id?: string, includeArchived = false) {
       const reviews = allReviews.filter(review => review.modelId === row.modelId);
       const manualConfirmation = await manualPriceConfirmation(tx,row,reviews);
       const p = history.find(item => item.priceVersion === row.currentPriceVersion);
-      const approval = approvalStatus(row,p,reviews,manualConfirmation,Date.now());
+      const now = Date.now();
+      const approval = approvalStatus(row,p,reviews,manualConfirmation,now);
       const verifiedReview = approval === "APPROVED";
-      const validCurrent = p && !p.effectiveUntil && p.effectiveFrom.getTime() <= Date.now();
-      const policyInput = { accessible:available, enabled:Boolean(row.enabled && !archived), textVerified:Boolean(row.textVerified && row.textVerifiedAt), textSource:row.textSource ?? "",
-        price:validCurrent ? priceAsPolicy(p) : null, priceReviewRequired:false, shutdownAt:row.shutdownAt?.toISOString() ?? null,
-        boundedRatesVerified:true, now:Date.now() };
+      const supportToSave = confirmedLunaSupport(row, now);
+      const orderReasons = policyReasons(row, available, "ORDER", now);
+      const orderSelectionReasons = policyReasons(row, available, "ORDER", now, true);
+      const translationReasons = policyReasons(row, available, "TRANSLATION", now);
+      const translationSelectionReasons = policyReasons(row, available, "TRANSLATION", now, true);
       const publicReviews=reviews.map(review=>({reviewId:review.reviewId,revision:review.revision,status:review.status,reasonCode:review.reasonCode,
         checkedAt:review.checkedAt,confirmedAt:review.confirmedAt,confirmedByStaffId:review.confirmedByStaffId}));
-      models.push({ ...row, archived, prices:history, priceReviews:publicReviews, manualConfirmation, priceApprovalStatus:approval, priceReviewVerified:verifiedReview, accessStatus:available ? "AVAILABLE" : "UNCONFIRMED_OR_UNAVAILABLE",
-        orderPolicyEligible:canUseManagedModel({ ...policyInput, purposeEnabled:Boolean(row.orderEnabled) }),
-        orderSelectionEligible:canUseManagedModel({ ...policyInput, purposeEnabled:true }),
-        translationPolicyEligible:canUseManagedModel({ ...policyInput, purposeEnabled:Boolean(row.translationEnabled) }),
-        translationSelectionEligible:canUseManagedModel({ ...policyInput, purposeEnabled:true }),
-        orderPolicyReasons:policyReasons(row,available,"ORDER",Date.now()),
-        orderSelectionReasons:policyReasons({ ...row, orderEnabled:1 },available,"ORDER",Date.now()).map(reason =>
-          reason === "ADMIN_APPROVAL_REQUIRED" ? "MODEL_DISABLED" : reason),
-        translationPolicyReasons:policyReasons(row,available,"TRANSLATION",Date.now()),
-        translationSelectionReasons:policyReasons({ ...row, translationEnabled:1 },available,"TRANSLATION",Date.now()).map(reason =>
-          reason === "ADMIN_APPROVAL_REQUIRED" ? "MODEL_DISABLED" : reason),
+      models.push({ ...row, ...supportToSave, textSupportNeedsSave:Boolean(supportToSave), textSupportConfirmed:Boolean(supportToSave || hasStoredTextSupport(row, now)),
+        archived, prices:history, priceReviews:publicReviews, manualConfirmation, priceApprovalStatus:approval, priceReviewVerified:verifiedReview, accessStatus:available ? "AVAILABLE" : "UNCONFIRMED_OR_UNAVAILABLE",
+        orderPolicyEligible:!archived && orderReasons.length === 0,
+        orderSelectionEligible:!archived && orderSelectionReasons.length === 0,
+        translationPolicyEligible:!archived && translationReasons.length === 0,
+        translationSelectionEligible:!archived && translationSelectionReasons.length === 0,
+        orderPolicyReasons:orderReasons, orderSelectionReasons,
+        translationPolicyReasons:translationReasons, translationSelectionReasons,
         // Selection eligibility is exposed separately; the runtime remains disabled until budget enforcement is ready.
         callable:false });
     }
@@ -180,13 +198,8 @@ export async function getManagedCallPolicyInTransaction(tx: Transaction, input: 
   const accessible = row ? await accessibleForUpdate(tx, row.modelId, input.keyGeneration, true) : false;
   const now = Date.now();
   const validCurrent = price && !price.effectiveUntil && price.effectiveFrom.getTime() <= now;
-  const policyPrice = validCurrent ? priceAsPolicy(price) : null;
-  const reasons = archived ? ["MODEL_NOT_REGISTERED"] : row ? policyReasons(row,accessible,input.purpose,now) : ["MODEL_NOT_REGISTERED"];
-  const eligible = Boolean(row && !archived && canUseManagedModel({ accessible, enabled:Boolean(row.enabled),
-    purposeEnabled:Boolean(input.purpose === "ORDER" ? row.orderEnabled : input.purpose === "TRANSLATION" ? row.translationEnabled : true), textVerified:Boolean(row.textVerified && row.textVerifiedAt),
-    textSource:row.textSource ?? "", price:policyPrice, priceReviewRequired:false,
-    shutdownAt:row.shutdownAt?.toISOString() ?? null, boundedRatesVerified:true, now }));
-  return { allowed:eligible, reasons:eligible ? [] : reasons, modelId:input.modelId, purpose:input.purpose, modelRevision:row?.revision ?? null,
+  const reasons = row && !archived ? policyReasons(row,accessible,input.purpose,now) : ["MODEL_NOT_REGISTERED"];
+  return { allowed:reasons.length === 0, reasons, modelId:input.modelId, purpose:input.purpose, modelRevision:row?.revision ?? null,
     priceVersion:validCurrent ? price.priceVersion : null, inputUsd:validCurrent ? price.inputUsd : null,
     cachedInputUsd:validCurrent ? price.cachedInputUsd : null, cacheStatus:validCurrent ? price.cacheStatus : null,
     outputUsd:validCurrent ? price.outputUsd : null, serviceTier:validCurrent ? price.serviceTier : null,
@@ -240,7 +253,7 @@ export async function registerManagedModel(input: Record<string, unknown>, actor
       return { restored:true };
     }
     await tx.insert(aiModels).values({ modelId:id, displayName, notes:notes || null,
-      ...(id === LUNA_MODEL.id ? { textVerified:1, textSource:LUNA_MODEL.source, textVerifiedAt:new Date(`${LUNA_MODEL.verifiedAt}T00:00:00Z`) } : {}),
+      ...(id === LUNA_MODEL.id ? lunaTextSupport : {}),
       createdByStaffId:actorId, updatedByStaffId:actorId });
     await audit(tx, actorId, "AI_MODEL_REGISTER", id);
     return { restored:false };
@@ -314,16 +327,23 @@ export async function updateManagedModel(input: Record<string, unknown>, actorId
     !textOk(input.notes ?? "",5000) || typeof input.textVerified !== "boolean" || typeof input.enabled !== "boolean" ||
     typeof input.orderEnabled !== "boolean" || typeof input.translationEnabled !== "boolean" || !textOk(input.textSource ?? "",500) ||
     !(input.textVerifiedAt === null || dateOk(input.textVerifiedAt)) || !(input.shutdownAt === null || instant(input.shutdownAt))) fail();
-  if (input.textVerified && (!input.textSource || !officialOpenAiSource(String(input.textSource)) || !input.textVerifiedAt || String(input.textVerifiedAt) > new Date().toISOString().slice(0,10))) fail();
+  if (input.modelId !== LUNA_MODEL.id && input.textVerified &&
+      (!input.textSource || !officialOpenAiSource(String(input.textSource)) || !input.textVerifiedAt || String(input.textVerifiedAt) > new Date().toISOString().slice(0,10))) {
+    throw new ModelInputError("공식 OpenAI 모델 출처와 유효한 확인일을 입력해 주세요.");
+  }
   const id = input.modelId, revision = input.revision;
   await db.transaction(async tx => {
     const row = await lockModel(tx,id,revision);
-    const next = { ...row, displayName: String(input.displayName), notes: String(input.notes ?? "") || null,
+    const support = id === LUNA_MODEL.id
+      ? confirmedLunaSupport(row, Date.now()) ?? { textVerified:row.textVerified, textSource:row.textSource, textVerifiedAt:row.textVerifiedAt }
+      : {
       textVerified: input.textVerified ? 1 : 0, textSource: String(input.textSource ?? "") || null,
       textVerifiedAt: input.textVerifiedAt ? new Date(`${input.textVerifiedAt}T00:00:00Z`) : null,
+    };
+    const next = { ...row, ...support, displayName: String(input.displayName), notes: String(input.notes ?? "") || null,
       shutdownAt: input.shutdownAt ? instant(input.shutdownAt) : null, enabled: input.enabled ? 1 : 0,
       orderEnabled: input.orderEnabled ? 1 : 0, translationEnabled: input.translationEnabled ? 1 : 0 };
-    if ((!row.enabled && next.enabled) || (!row.orderEnabled && next.orderEnabled) || (!row.translationEnabled && next.translationEnabled)) await requireApprovable(tx,next);
+    if ((!row.enabled && next.enabled) || (!row.orderEnabled && next.orderEnabled) || (!row.translationEnabled && next.translationEnabled)) await requireActivatable(tx,next);
     await tx.update(aiModels).set({ ...next, revision: revision+1, updatedByStaffId: actorId, updatedAt: new Date() }).where(eq(aiModels.modelId,id));
     await audit(tx,actorId,"AI_MODEL_UPDATE",id);
   });
@@ -334,9 +354,10 @@ export async function setManagedModelEnabled(input: Record<string, unknown>, act
   const id = input.modelId, revision = input.revision, enabled = input.enabled;
   await db.transaction(async tx => {
     const row = await lockModel(tx, id, revision);
-    if (Boolean(row.enabled) === enabled) return;
-    if (enabled) await requireApprovable(tx, row);
-    await tx.update(aiModels).set({ enabled: enabled ? 1 : 0, revision: revision + 1, updatedByStaffId: actorId, updatedAt: new Date() }).where(eq(aiModels.modelId, id));
+    const support = enabled ? confirmedLunaSupport(row, Date.now()) : null;
+    if (Boolean(row.enabled) === enabled && !support) return;
+    if (enabled) await requireActivatable(tx, row);
+    await tx.update(aiModels).set({ ...support, enabled: enabled ? 1 : 0, revision: revision + 1, updatedByStaffId: actorId, updatedAt: new Date() }).where(eq(aiModels.modelId, id));
     await audit(tx, actorId, "AI_MODEL_USE_UPDATE", id, { enabled });
   });
 }

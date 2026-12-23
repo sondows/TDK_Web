@@ -2,6 +2,8 @@
 import { useEffect, useRef, useState } from "react";
 import { readJsonResponse } from "@/lib/api-response";
 import { validAssistantPolicy, type AssistantPolicy } from "@/lib/ai-assistant-policy-model";
+import StaffToggle from "@/app/admin/staff/StaffToggle";
+import AiSettingsDisclosure from "./AiSettingsDisclosure";
 
 const endpoint = "/api/admin/ai/assistant-policy";
 const limitFields = [
@@ -98,36 +100,40 @@ export default function AiAssistantPolicySettings() {
   function status(section: Section) {
     return message?.section === section && <p role={message.error ? "alert" : "status"} className={`mt-2 text-sm ${message.error ? "text-red-700" : "text-green-700"}`}>{message.text}</p>;
   }
-  if (!saved || !draft) return <section className={`${card} xl:col-span-2`}>
+  if (!saved || !draft) return <section className={card}>
     <h2 className="font-bold">질문 제한 · 응답 제한</h2>
     <p className="mt-2 text-sm" role={message?.error ? "alert" : "status"}>{message?.text ?? "불러오는 중…"}</p>
     {message?.error && <button type="button" className={button} disabled={busy} onClick={() => void reload()}>다시 불러오기</button>}
   </section>;
+  const limitSummary = limitFields.map(({ label, count, unlimited }) => {
+    const name = label.split(" (")[0];
+    return `${name} ${saved.policy[unlimited] ? "무제한" : `${saved.policy[count].toLocaleString("ko-KR")}회`}`;
+  }).join(" · ");
+  const responseSummary = `질문 ${saved.policy.maxQuestionChars.toLocaleString("ko-KR")}자 · 이전 대화 ${saved.policy.historyPairs}쌍 · 출력 ${saved.policy.maxOutputTokens.toLocaleString("ko-KR")}토큰`;
   return <>
-    <section className={card}>
-      <h2 className="font-bold">질문 횟수 제한</h2>
-      <p className="mt-1 text-xs text-slate-600">무제한에서도 횟수를 기록하며, 제한 해제 시 저장된 값을 적용합니다. 0회는 질문 불가입니다.</p>
-      <div className="mt-3 space-y-3">{limitFields.map(field => <div key={field.count} className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-3">
+    <AiSettingsDisclosure title="질문 횟수 제한" summary={limitSummary} status={status("limits") ||
+      (message?.section === "load" ? <p role="alert" className="text-red-700">{message.text}</p> : null)}>
+      <p className="text-xs text-slate-600">무제한에서도 횟수를 기록합니다. 무제한을 끄면 저장된 횟수를 적용하며, 0회는 질문을 차단합니다.</p>
+      <div className="space-y-3">{limitFields.map(field => <div key={field.count} className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-3">
         <label className="min-w-0 text-sm">{field.label}<input type="number" className={`${inputClass} text-right`} min={0} max={2147483647} step={1}
           value={Number.isFinite(draft[field.count]) ? draft[field.count] : ""} disabled={busy}
           onChange={event => edit(field.count, event.target.value === "" ? NaN : Number(event.target.value))} /></label>
-        <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={draft[field.unlimited]} disabled={busy}
-          onChange={event => edit(field.unlimited, event.target.checked)} />무제한</label>
+        <div className="pb-1">
+          <StaffToggle label={<><span className="sr-only">{field.label} </span>무제한</>} variant="model"
+            checked={draft[field.unlimited]} disabled={busy} onChange={value => edit(field.unlimited, value)} />
+        </div>
       </div>)}</div>
-      <p className="mt-2 text-xs text-slate-500">현재 적용 상태 {saved.enforcement === "NOT_ENFORCED" ? "서비스 미시행" : saved.enforcement}</p>
-      <button type="button" className={`mt-3 ${saveButton}`} disabled={busy} onClick={() => void save("limits")}>질문 제한 저장</button>
-      {status("limits")}
-    </section>
-    <section className={card}>
-      <h2 className="font-bold">AI 응답 제한</h2>
-      <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">{responseFields.map(field =>
+      <p className="text-xs text-slate-500">현재 적용 상태 {saved.enforcement === "NOT_ENFORCED" ? "서비스 미시행" : saved.enforcement}</p>
+      <div className="flex justify-end"><button type="button" className={saveButton} disabled={busy} onClick={() => void save("limits")}>질문 제한 저장</button></div>
+    </AiSettingsDisclosure>
+    <AiSettingsDisclosure title="AI 응답 제한" summary={responseSummary} status={status("response")}>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">{responseFields.map(field =>
         <label key={field.key} className="min-w-0 text-sm">{field.label}<input type="number" className={`${inputClass} text-right`}
           min={field.min} max={field.max} step={1} disabled={busy} value={Number.isFinite(draft[field.key]) ? draft[field.key] : ""}
           onChange={event => edit(field.key, event.target.value === "" ? NaN : Number(event.target.value))} /></label>)}</div>
       <p className="mt-2 text-xs text-slate-600">입력 크기는 UTF-8 바이트 기준입니다. 최대 출력 토큰에는 모델에 따라 추론과 답변 토큰이 함께 포함됩니다.</p>
       {!saved.sharedOutput && saved.translationMaxOutputTokens !== saved.policy.maxOutputTokens && <p className="mt-1 text-xs text-slate-600">현재 기존 통역 출력 한도 {saved.translationMaxOutputTokens.toLocaleString("ko-KR")}토큰. 응답 제한을 저장하면 공통 출력 한도를 적용합니다.</p>}
-      <button type="button" className={`mt-3 ${saveButton}`} disabled={busy} onClick={() => void save("response")}>응답 제한 저장</button>
-      {status("response")}
-    </section>
+      <div className="flex justify-end"><button type="button" className={saveButton} disabled={busy} onClick={() => void save("response")}>응답 제한 저장</button></div>
+    </AiSettingsDisclosure>
   </>;
 }
