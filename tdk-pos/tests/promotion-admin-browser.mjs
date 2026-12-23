@@ -13,10 +13,10 @@ async function waitFor(check, description) {
   throw new Error(`Chrome timed out: ${description}`);
 }
 
-export async function withPromotionChrome({ base, cookie, viewport, commandTimeoutMs = 15000 }, verify) {
+export async function withPromotionChrome({ base, cookie, viewport, commandTimeoutMs = 15000, persistentProfile }, verify) {
   const chrome = process.env.CHROME_PATH ?? "C:/Program Files/Google/Chrome/Application/chrome.exe";
   const profileRoot = resolve(".codex-backups");
-  const profile = await mkdtemp(join(profileRoot, "promotion-chrome-"));
+  const profile = persistentProfile ?? await mkdtemp(join(profileRoot, "promotion-chrome-"));
   assert.equal(dirname(resolve(profile)), profileRoot);
   const browser = spawn(chrome, ["--headless", "--remote-debugging-port=0", `--user-data-dir=${profile}`,
     "--no-first-run", "--window-size=1440,1000", "about:blank"], { stdio: "ignore", windowsHide: true });
@@ -108,7 +108,7 @@ export async function withPromotionChrome({ base, cookie, viewport, commandTimeo
     socket?.close();
     if (browser.exitCode === null) browser.kill();
     await Promise.race([exited, sleep(5000, undefined, { ref: false })]);
-    await rm(profile, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }).catch(error => {
+    if (!persistentProfile) await rm(profile, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }).catch(error => {
       if (error?.code !== "EBUSY") throw error;
       console.warn(`Chrome test profile remains locked: ${profile}`);
     });

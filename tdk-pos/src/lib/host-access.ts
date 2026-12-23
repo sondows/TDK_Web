@@ -84,7 +84,7 @@ function isCustomerQrApiPathAllowed(pathname: string, method: string): boolean {
     || pathname === "/api/qr/webtoons" || pathname === "/api/webtoons"
     || /^\/api\/webtoons\/[a-z0-9-]+$/.test(pathname)
     || /^\/api\/webtoons\/images\/[0-9a-f-]{36}$/i.test(pathname);
-  if (method === "POST") return pathname === "/api/qr/promotion-preview" || pathname === "/api/qr/table-orders" || pathname === "/api/qr/order-auth" || pathname === "/api/qr/order-auth/verify" || pathname === "/api/qr/order-invites" || pathname === "/api/qr/wait-orders" || pathname === "/api/qr/visit" || pathname === "/api/qr/cart-events" || pathname === "/api/qr/fan";
+  if (method === "POST") return pathname === "/api/qr/ai-assistant" || pathname === "/api/qr/promotion-preview" || pathname === "/api/qr/table-orders" || pathname === "/api/qr/order-auth" || pathname === "/api/qr/order-auth/verify" || pathname === "/api/qr/order-invites" || pathname === "/api/qr/wait-orders" || pathname === "/api/qr/visit" || pathname === "/api/qr/cart-events" || pathname === "/api/qr/fan";
   if (method === "DELETE" && pathname === "/api/qr/order-auth") return true;
   return method === "PATCH" || method === "DELETE" ? /^\/api\/qr\/wait-orders\/[1-9]\d*$/.test(pathname) : false;
 }
@@ -121,7 +121,7 @@ export function isExternalAdminPathAllowed(pathname: string, method: string): bo
   if (pathname === "/") return isReadOnly(method);
   if (isPublicAsset(pathname, method)) return true;
   if (/^\/tdktv(?:\/|$)/i.test(pathname)) return isReadOnly(method) &&
-    (/^\/tdktv\/(?:dp[1-5]|ad-01|menu-0[1-4])$/i.test(pathname));
+    (pathname === "/tdktv/offline-worker.js" || /^\/tdktv\/(?:dp[1-5]|ad-01|menu-0[1-4])$/i.test(pathname));
   if (/^\/api\/tdktv(?:\/|$)/i.test(pathname)) return isReadOnly(method) &&
     (/^\/api\/tdktv\/(?:DP[1-5]|qr-auth-code)$/i.test(pathname) || /^\/api\/tdktv\/images\/[1-9]\d*$/.test(pathname));
   if (isCustomerQrPageAllowed(pathname, method) || isCustomerQrApiPathAllowed(pathname, method.toUpperCase())) return true;

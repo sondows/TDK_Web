@@ -46,6 +46,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ scr
     timeline,
     images: images.map(image => ({ id: image.imageId, durationSeconds: image.durationSeconds || screen.defaultDurationSeconds,
       url: `/api/tdktv/images/${image.imageId}`, version: `${image.storedName}:${image.updatedAt?.toISOString?.() ?? ""}`,
+      assetVersion: image.storedName,
       events: (eventsByImage.get(image.imageId) ?? []).map(({ eventId, eventName, message, positionX, positionY, widthPercent, fontSize, fontWeight,
         textColor, textAlign, lineHeight, backgroundMode, backgroundColor, backgroundOpacity, borderEnabled, borderColor, borderWidth, borderRadius, animation }) =>
         ({ eventId, eventName, message, positionX, positionY, widthPercent, fontSize, fontWeight, textColor, textAlign, lineHeight,

@@ -53,7 +53,9 @@ export async function getAiRuntimeSettings() {
   const { settings } = await getAiSettings();
   let apiReady = false;
   try { apiReady = Boolean(await getEnabledOpenAiApiKey()); } catch { /* Fail closed. */ }
-  return { settings, apiReady, orderAvailable: false, translationAvailable: false, budgetEnforcementReady: false };
+  const customerPaidTestEnabled = process.env.DB_NAME === "TDK_POS_TEST" && process.env.NODE_ENV === "development" &&
+    process.env.AI_ASSISTANT_PAID_CUSTOMER_TEST_ENABLED === "true";
+  return { settings, apiReady, orderAvailable: false, translationAvailable: false, budgetEnforcementReady: false, customerPaidTestEnabled };
 }
 
 export async function saveAiSettings(settings: AiSettings, revision: number, actorId: number, adminOptions?: { descriptionEnabled: boolean; translationEnabled: boolean; descriptionModel?: string | null; translationModel?: string | null }, confirmOrderModel = false, confirmTranslationModel = false) {

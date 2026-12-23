@@ -5,6 +5,8 @@ import { getQrPublicTitleData } from "@/lib/qr-title-settings";
 import { listPublicQrNotices } from "@/lib/qr-notices";
 import type { QrPublicNotice } from "@/lib/qr-notice-model";
 import { qrPageIcons } from "@/lib/qr-manifest";
+import { getAiRuntimeSettings } from "@/lib/ai-settings";
+import { shouldShowQrCustomerAiAssistant } from "@/lib/qr-home-ai-visibility";
 
 export const dynamic = "force-dynamic";
 
@@ -22,5 +24,9 @@ export default async function QrMenuPage() {
   let notices: QrPublicNotice[] = [];
   try { initialTitleData = await getQrPublicTitleData(); } catch { /* QR menu remains available without title settings. */ }
   try { notices = await listPublicQrNotices(); } catch { /* QR ordering remains available if notice migration is not installed yet. */ }
-  return <QrMenuClient initialTitleData={initialTitleData} notices={notices} />;
+  const ai = await getAiRuntimeSettings().catch(() => null);
+  const showAiAssistant = ai?.apiReady && (ai.customerPaidTestEnabled && ai.settings.orderEnabled && Boolean(ai.settings.orderModel) || shouldShowQrCustomerAiAssistant(
+    true, ai.settings.orderEnabled, ai.settings.entranceEnabled, ai.orderAvailable, ai.budgetEnforcementReady,
+  ));
+  return <QrMenuClient initialTitleData={initialTitleData} notices={notices} showMenuOrderAiAssistant={showAiAssistant} />;
 }

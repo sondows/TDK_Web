@@ -13,7 +13,7 @@ function fixture({logged=true,secure=true}={}) {
     "@/lib/kds-device":{isSameOriginRequest:()=>secure},
     "@/lib/menu-localization-model":{MENU_TRANSLATION_LOCALES:["en","ja","zh-CN","zh-TW"]},
     "@/lib/ai-knowledge-localization-model":{},
-    "@/lib/menu-localization":{MenuLocalizationConflict:Conflict,saveLocalizedField:async x=>calls.push(x),saveMenuLocalizedFields:async(...x)=>calls.push(x),saveMenuLocalizationSource:async(...x)=>calls.push(x)},
+    "@/lib/menu-localization":{MenuLocalizationConflict:Conflict,saveLocalizedField:async x=>calls.push(x),saveLocalizedFields:async x=>calls.push(x),saveMenuLocalizedFields:async(...x)=>calls.push(x),saveMenuLocalizationSource:async(...x)=>calls.push(x)},
     "@/lib/ai-knowledge-localization":{KnowledgeLocalizationConflict:Conflict,saveKnowledgeTranslation:async x=>calls.push(x),saveKnowledgeForeignSource:async(...x)=>calls.push(x)},
   };
   runInNewContext(code,{exports,require:name=>modules[name],Response,URL,Error,Number,Object});return {...exports,calls};
@@ -39,4 +39,11 @@ test("bulk menu import uses the authorized target-scoped batch service and rejec
   const unsafe=fixture({secure:false});assert.equal((await unsafe.POST(request(batch))).status,403);assert.equal(unsafe.calls.length,0);
   const allowed=fixture();assert.equal((await allowed.POST(request(batch))).status,200);assert.equal(allowed.calls[0][2],7);assert.equal(allowed.calls.length,1);
   assert.equal((await allowed.POST(request({...batch,target:{kind:"CATEGORY",id:12,field:"name"}}))).status,400);assert.equal(allowed.calls.length,1);
+});
+test("option translation batch is authenticated, same-origin, and group or option scoped",async()=>{
+  const batch={action:"option-translation-batch",target:{kind:"GROUP",id:8,field:"name"},locale:"en",translations:[{target:{kind:"GROUP",id:8,field:"name"},text:"Add-ons",sourceHash:data.sourceHash,expectedText:"Add-ons"},{target:{kind:"OPTION",id:9,field:"description"},text:"Mild choice",sourceHash:data.sourceHash,expectedText:"Mild choice"}]};
+  const denied=fixture({logged:false});assert.equal((await denied.POST(request(batch))).status,401);assert.equal(denied.calls.length,0);
+  const unsafe=fixture({secure:false});assert.equal((await unsafe.POST(request(batch))).status,403);assert.equal(unsafe.calls.length,0);
+  const allowed=fixture();assert.equal((await allowed.POST(request(batch))).status,200);assert.equal(allowed.calls.length,1);assert.equal(allowed.calls[0].length,2);assert.equal(allowed.calls[0][1].staffId,7);
+  assert.equal((await allowed.POST(request({...batch,translations:[{...batch.translations[0],target:{kind:"MENU",id:12,field:"name"}}]}))).status,400);assert.equal(allowed.calls.length,1);
 });

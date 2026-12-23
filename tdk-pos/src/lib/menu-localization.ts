@@ -207,6 +207,25 @@ export async function saveLocalizedField(input: LocalizedFieldWrite) {
   });
 }
 
+/** Confirm several fields for one locale as a single all-or-nothing save. */
+export async function saveLocalizedFields(inputs: LocalizedFieldWrite[]) {
+  if (!Array.isArray(inputs) || inputs.length < 1 || inputs.length > 500) throw new Error("INVALID_LOCALIZATION_INPUT");
+  const seen = new Set<string>();
+  for (const input of inputs) {
+    validateLocalizedField(input);
+    const key = `${input.target.kind}:${input.target.id}:${input.target.field}:${input.locale}`;
+    if (seen.has(key)) throw new Error("INVALID_LOCALIZATION_INPUT");
+    seen.add(key);
+  }
+  const ordered = [...inputs].sort((a, b) => `${a.target.kind}:${String(a.target.id).padStart(12, "0")}:${a.target.field}`.localeCompare(`${b.target.kind}:${String(b.target.id).padStart(12, "0")}:${b.target.field}`));
+  await db.transaction(async tx => {
+    for (const input of ordered) {
+      const source = await lockTranslationSource(tx, input.target);
+      await writeLocalizedField(tx, input, source);
+    }
+  });
+}
+
 /** Import one menu field in the fixed locale order. Every write uses the same source lock and transaction. */
 export async function saveMenuLocalizedFields(target: Extract<TranslationTarget, { kind: "MENU" }>, translations: unknown, staffId: number) {
   if (target.kind !== "MENU" || !Array.isArray(translations) || translations.length !== MENU_TRANSLATION_LOCALES.length) throw new Error("INVALID_LOCALIZATION_INPUT");

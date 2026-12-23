@@ -19,6 +19,7 @@ const menus=Array.from({length:18},(_,i)=>({menuId:i+1,categoryId:i<9?1:2,name:'
 const query=new URLSearchParams(location.search);
 const nameTest=query.has('promotionNames');
 const noticeTest=query.has('notices');
+const aiTest=query.has('assistant');
 const businessTest=query.get('business');
 if(businessTest){
   const times={open:'12:00',before:'08:00',break:'15:30',closed:'23:00',holiday:'12:00'};
@@ -43,11 +44,20 @@ posItems:[{orderId:1,orderItemId:1,parentOrderItemId:null,menuId:1,itemType:'NOR
 confirmedPromotions:[{...discount,revision:1,orderId:1,orderItemIds:[1]},{...fallback,revision:1,orderId:1,orderItemIds:[]}],
 confirmedSummary:{items:[{menuId:'1',itemName:'Menu 0',qty:3,totalAmount:3000,optionLabel:'',itemType:'NORMAL',orderItemIds:[1],components:[]}],grossAmount:3000,discountAmount:1100,prepaidAmount:0,totalAmount:1900,receivableAmount:1900}};
 if(nameTest){localStorage.setItem('tdkon:qr-locale:v1','ko');localStorage.setItem('tdkon:qr-cart:v1',JSON.stringify([{menuId:1,qty:3,options:[]}]));}
+if(aiTest){localStorage.setItem('tdkon:qr-locale:v1',query.get('locale')??'ko');localStorage.setItem('tdkon:qr-cart:v1:table:1',JSON.stringify([{menuId:1,qty:3,options:[]}]));window.aiRequests=[];}
 function LanguageFixture(){const {openLanguageSettings}=useQrCustomerLanguage();return <button aria-label="fixture language" style={{position:'fixed',top:0,right:0,zIndex:99}} onClick={openLanguageSettings}>language</button>}
-window.fetch=async input=>{const p=String(input);let data={success:true};if(p.includes('/menu-catalog')) data={success:true,categories:[{categoryId:1,name:'One',tabColor:null},{categoryId:2,name:'Two',tabColor:null}],menus,modifierGroups:[]};
+window.fetch=async (input,options)=>{const p=String(input);let data={success:true};if(p==='/api/qr/ai-assistant'){
+  if(!aiTest)throw new Error('AI outside its fixture');
+  const request=JSON.parse(options.body);window.aiRequests.push(request);
+  await new Promise(resolve=>setTimeout(resolve,request.question==='slow'?900:250));
+  if(request.question==='limit')return Response.json({success:false,code:'ACCESS_QUESTION_LIMIT'},{status:429});
+  if(request.question==='error')throw new TypeError('synthetic network failure');
+  return Response.json({success:true,answer:request.question==='long'?'Long fixture answer '.repeat(120):'Fixture reply '+request.language+': '+request.question});
+}
+if(p.includes('/menu-catalog')) data={success:true,categories:[{categoryId:1,name:'One',tabColor:null},{categoryId:2,name:'Two',tabColor:null}],menus,modifierGroups:[]};
 else if(p.includes('/order-auth')) data={success:true,availability,authEnabled:false,authUnavailable:false,representativeState:'NONE',tableId:1,qrSessionId:1};
 else if(nameTest&&p.includes('/promotion-preview')) data={success:true,subtotal:3000,discount:1100,expectedTotal:1900,discounts:[discount,fallback]};
-else if((nameTest||noticeTest)&&p.includes('/table-orders')) {window.orderPolls=(window.orderPolls??0)+1;data=historyPayload;}
+else if((nameTest||noticeTest||aiTest)&&p.includes('/table-orders')) {window.orderPolls=(window.orderPolls??0)+1;data=historyPayload;}
 else if(noticeTest&&p.includes('/content')) {const u=new URL(p,location.origin);const items=noticeItems(u.searchParams.get('locale'));window.noticePolls++;data={success:true,items:u.searchParams.get('position')==='bottom'?[{id:'bottom-1',type:'notice',title:'Bottom',blocks:[{id:'bottom-text',type:'text',text:'Bottom notice body'},{id:'bottom-image',type:'image',imageUrl:'/fixture.svg'},{id:'bottom-image-2',type:'image',imageUrl:'/fixture.svg'}]}]:items.filter(item=>item.id!==window.noticeOff)};}
 else if(noticeTest&&p.includes('/webtoons?id=')) {window.comicFetches++;const locale=new URL(p,location.origin).searchParams.get('locale');data={webtoon:{id:'1',slug:'comic',title:noticeItems(locale)[4].title,thumbnailUrl:'/fixture.svg',sceneGapPx:12,panels:[{id:'panel-1',imageUrl:'/fixture.svg',overlays:[{id:'overlay-1',kind:'TEXT',text:'Comic scene',x:10,y:10,width:80,fontSize:12,align:'center',color:'#fff',bubbleEnabled:false,bubbleColor:'#fff'}]}]}};}
 else if(businessTest&&p.includes('/table-orders')) data={success:true,tableNo:'7'};
@@ -58,12 +68,110 @@ const bundle = await build({stdin:{contents:entry,loader:"tsx",resolveDir:proces
   b.onResolve({filter:/^next\/(image|navigation|link)$/},args=>({path:args.path,namespace:"fixture"}));
   b.onLoad({filter:/.*/,namespace:"fixture"},args=>({loader:"tsx",resolveDir:process.cwd(),contents:args.path==='next/navigation'?"export const useRouter=()=>({push(){},replace(){},refresh(){},back(){}}); export const usePathname=()=>location.search.includes('history')?'/qrorder':'/qrorder/order'; export const useSearchParams=()=>new URLSearchParams();":args.path==='next/link'?"import React from 'react'; export default function Link({href,children,...props}){return <a href={href} {...props}>{children}</a>}":"import React from 'react'; export default function Image({unoptimized,fill,priority,...props}){return <img {...props} style={{...props.style,...(fill?{position:'absolute',width:'100%',height:'100%',inset:0}:{})}}/>}"}));
 }}]});
-const cssFiles=(await readdir('.next/static/chunks')).filter(name=>name.endsWith('.css'));
-const css=(await Promise.all(cssFiles.map(name=>readFile(resolve('.next/static/chunks',name),'utf8')))).join('\n');
+const cssDir=process.argv.includes('--assistant') ? '.next/dev/static/chunks' : '.next/static/chunks';
+const cssFiles=(await readdir(cssDir)).filter(name=>name.endsWith('.css'));
+const css=(await Promise.all(cssFiles.map(name=>readFile(resolve(cssDir,name),'utf8')))).join('\n');
 const server=createServer((req,res)=>{if(req.url==='/fixture.js'){res.setHeader('content-type','text/javascript');res.end(bundle.outputFiles[0].text)}else if(req.url==='/fixture.css'){res.setHeader('content-type','text/css');res.end(css)}else if(req.url==='/fixture.svg'){res.setHeader('content-type','image/svg+xml');res.end('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="#a64"/></svg>')}else{res.setHeader('content-type','text/html');res.end('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/fixture.css"><body class="min-h-full flex flex-col"><div id="root"></div><script src="/fixture.js"></script>')}});
 await new Promise(done=>server.listen(0,'127.0.0.1',done));
 const base=new URL(`http://127.0.0.1:${server.address().port}`);
 try { await withPromotionChrome({base,cookie:'fixture=1',viewport:{width:390,height:844,deviceScaleFactor:1,mobile:true}},async({navigate,wait,evaluate,send,setViewport,screenshot})=>{
+  if (process.argv.includes("--assistant")) {
+    await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+    const trigger = 'document.querySelector(\'section:has(>button[aria-haspopup="dialog"]) + dialog:has([role="log"])\')?.previousElementSibling.querySelector("button")';
+    const modal = 'document.querySelector(\'dialog[open]:has([role="log"])\')';
+    const editor = `${modal}?.querySelector("textarea")`;
+    const submit = `${modal}?.querySelector("form")`;
+    const label = (text, target) => `${target}?.textContent.trim()===${JSON.stringify(text)}`;
+    const enter = text => evaluate(`(() => {
+      const input=${editor};
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set.call(input,${JSON.stringify(text)});
+      input.dispatchEvent(new Event("input",{bubbles:true}));
+    })()`);
+    const locales = [
+      ["ko", "AI 도우미", "닫기", "전송"],
+      ["en", "AI Assistant", "Close", "Send"],
+      ["ja", "AIアシスタント", "閉じる", "送信"],
+      ["zh-CN", "AI助手", "关闭", "发送"],
+      ["zh-TW", "AI 助理", "關閉", "傳送"],
+    ];
+    for (const width of [360,390,430]) {
+      await setViewport({width,height:844,deviceScaleFactor:1,mobile:true});
+      for (const [locale,title,close,sendLabel] of locales) {
+        await navigate(`/?assistant&locale=${locale}`);
+        await wait(`${label(title, trigger)} && !!document.querySelector('[data-qr-category-tab="2"]')`, `AI trigger ${locale} ${width}`);
+        await evaluate('document.querySelector(\'[data-qr-category-tab="2"]\').click()');
+        await wait(`document.querySelector('[data-qr-category-tab="2"]').getAttribute('aria-pressed')==='true'`, "category selected");
+        await sleep(400);
+        const initial = await evaluate(`({scroll:scrollY,cart:localStorage.getItem('tdkon:qr-cart:v1:table:1'),lang:document.documentElement.lang})`);
+        assert.ok(initial.scroll > 0 && JSON.parse(initial.cart)[0].qty === 3);
+        await evaluate(`${trigger}.click()`);
+        await wait(`!!${modal}`, "opened assistant");
+        assert.equal(await evaluate(`${modal}.querySelector('header button').ariaLabel`), close);
+        assert.ok(await evaluate(label(sendLabel, `${submit}.querySelector("button")`)));
+        assert.ok(await evaluate(`(() => {const r=${modal}.getBoundingClientRect();return getComputedStyle(${modal}).position==='fixed'&&r.left===0&&r.right===innerWidth&&r.top===0&&r.bottom===innerHeight&&r.height===innerHeight&&innerWidth===${width}})()`), "assistant must cover the full visible QR viewport");
+        assert.equal(await evaluate(`${modal}.querySelector('textarea')===document.activeElement`), false, "opening the assistant must not focus the question input");
+        await enter("first");
+        await evaluate(`${submit}.requestSubmit();${submit}.requestSubmit();`);
+        await wait(`window.aiRequests.length===1 && ${submit}.querySelector("button").disabled && !${modal}.innerText.includes('Fixture reply')`, "one request while waiting");
+        await wait(`${modal}.innerText.includes(${JSON.stringify(`Fixture reply ${locale}: first`)})`, "localized response");
+        if (width === 390 && locale === "ko") {
+          await evaluate(`${modal}.querySelector('textarea').focus()`);
+          await setViewport({width,height:470,deviceScaleFactor:1,mobile:true});
+          await wait(`Math.abs(${modal}.getBoundingClientRect().height-innerHeight)<2 && ${submit}.getBoundingClientRect().bottom<=innerHeight+1`, "keyboard viewport keeps input and send visible");
+          assert.ok(await evaluate(`(() => {const h=${modal}.querySelector('header').getBoundingClientRect(),f=${submit}.getBoundingClientRect(),p=${modal}.getBoundingClientRect();return h.top>=0&&h.bottom<p.height&&f.top>h.bottom&&f.bottom<=innerHeight+1})()`));
+          await setViewport({width,height:844,deviceScaleFactor:1,mobile:true});
+          await wait(`Math.abs(${modal}.getBoundingClientRect().height-innerHeight)<2 && ${submit}.getBoundingClientRect().bottom<=innerHeight+1`, "closing keyboard restores full viewport");
+        }
+        await evaluate(`${modal}.querySelector('header button').click()`);
+        await wait(`!${modal}`, "closed assistant");
+        assert.deepEqual(await evaluate(`({scroll:scrollY,cart:localStorage.getItem('tdkon:qr-cart:v1:table:1'),lang:document.documentElement.lang})`), initial);
+        assert.ok(await evaluate(`document.querySelector('[data-qr-category-tab="2"]').ariaPressed==='true'`));
+        if (width !== 390 || locale !== "ko") continue;
+        await evaluate(`${trigger}.click()`);
+        assert.ok(await evaluate(`${modal}.innerText.includes("Fixture reply ko: first")`));
+        await enter("second");
+        await evaluate(`${submit}.requestSubmit()`);
+        await wait(`${modal}.innerText.includes("Fixture reply ko: second")`, "follow-up response");
+        const requests = await evaluate("window.aiRequests");
+        assert.deepEqual(requests.map(request => request.language), ["ko", "ko"]);
+        assert.equal(requests[0].conversationId, requests[1].conversationId);
+        assert.notEqual(requests[0].idempotencyKey, requests[1].idempotencyKey);
+        await enter("long");
+        await evaluate(`${submit}.requestSubmit()`);
+        await wait(`${modal}.innerText.includes("Long fixture answer")`, "long answer for scroll behavior");
+        await evaluate(`${modal}.querySelector('[role="log"]').scrollTop=0`);
+        await wait(`${modal}.querySelector('[role="log"]').scrollTop===0`, "reader can scroll to previous conversation");
+        await enter("slow");
+        await evaluate(`${submit}.requestSubmit()`);
+        await wait(`window.aiRequests.length===4 && ${modal}.innerText.includes("slow") && !${modal}.innerText.includes("Fixture reply ko: slow")`, "slow answer is pending");
+        await evaluate(`${modal}.querySelector('[role="log"]').scrollTop=0`);
+        await wait(`${modal}.innerText.includes("Fixture reply ko: slow")`, "slow answer arrives while reading history");
+        assert.ok(await evaluate(`${modal}.querySelector('[role="log"]').scrollTop<56`), "new answer must not move a reader away from older messages");
+        await enter("limit");
+        await evaluate(`${submit}.requestSubmit()`);
+        await wait(`${modal}.innerText.includes("질문 횟수를 모두 사용했습니다.")`, "limit message");
+        await enter("error");
+        await evaluate(`${submit}.requestSubmit()`);
+        await wait(`${modal}.innerText.includes("답변이 도착했는지 확인할 수 없습니다.")`, "network error message");
+        assert.equal(await evaluate("window.aiRequests.length"), 6);
+      }
+    }
+    for (const path of ["/?assistant&off", "/?assistant&history", "/?assistant&history&available&off"]) {
+      await navigate(path);
+      await wait('!!document.querySelector("[data-qr-title-stack]")', "QR view loaded");
+      assert.equal(await evaluate(`!!${trigger}`), false);
+      assert.equal(await evaluate("window.aiRequests.length"), 0);
+    }
+    await navigate("/?assistant&history&available");
+    await wait(label("AI 도우미", trigger), "order history assistant");
+    await evaluate(`${trigger}.click()`);
+    await wait(`!!${modal}`, "order history dialog");
+    await evaluate(`${modal}.querySelector('header button').click()`);
+    await wait(`!${modal}`, "order history dialog closed");
+    assert.equal(await evaluate("window.aiRequests.length"), 0);
+    console.log("PASS QR assistant mobile 360/390/430, 5 languages, fullscreen, simulated keyboard resize, scroll following, gating, transcript, deduplication, limits/errors, menu and cart state");
+    return;
+  }
   if(process.argv.includes('--business-states')) {
     const card=`document.querySelector('[data-qr-menu-background-anchor="title"]')`, hero=`document.querySelector('[data-qr-fixed-hero]')`, backdrop=`document.querySelector('[data-qr-menu-backdrop]')`;
     const geometry=`(()=>{const h=${hero}.getBoundingClientRect(),t=${card}.getBoundingClientRect(),b=${backdrop}.getBoundingClientRect();return {hero:h.top+h.height/2,title:t.top+t.height/2,background:b.top,height:t.height,y:scrollY}})()`;

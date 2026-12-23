@@ -5,7 +5,7 @@ import { getCurrentAdminStaff } from "@/lib/admin-auth";
 import { hasVerifiedExternalHttpsIngress, hasVerifiedLocalDevelopmentIngress } from "@/lib/host-access";
 import { isSameOriginRequest } from "@/lib/kds-device";
 import { MENU_TRANSLATION_LOCALES, selectMenuDescriptionSource, type MenuTranslationLocale } from "@/lib/menu-localization-model";
-import { getMenuLocalizationSource, readForeignShortSources, readLocalizedField, readMenuLocalizedFields, saveLocalizedField, saveMenuLocalizedFields, saveMenuForeignShortSource, saveMenuLocalizationSource, MenuLocalizationConflict, type TranslationTarget } from "@/lib/menu-localization";
+import { getMenuLocalizationSource, readForeignShortSources, readLocalizedField, readMenuLocalizedFields, saveLocalizedField, saveLocalizedFields, saveMenuLocalizedFields, saveMenuForeignShortSource, saveMenuLocalizationSource, MenuLocalizationConflict, type TranslationTarget } from "@/lib/menu-localization";
 import { readKnowledgeTranslation, saveKnowledgeTranslation, saveKnowledgeForeignSource, KnowledgeLocalizationConflict } from "@/lib/ai-knowledge-localization";
 import type { KnowledgeLocalizationField } from "@/lib/ai-knowledge-localization-model";
 import { selectKnowledgeSource } from "@/lib/ai-knowledge-localization-model";
@@ -81,6 +81,16 @@ export async function POST(request:Request) {
     } else if (body.action==="translation" && MENU_TRANSLATION_LOCALES.includes(body.locale)) {
       if (t.kind==="KNOWLEDGE") await saveKnowledgeTranslation({entryId:t.id,field:t.field as KnowledgeLocalizationField,locale:body.locale as MenuTranslationLocale,text:body.text,expectedSourceHash:body.sourceHash,expectedRevision:body.revision,actorId:staff.staffId,manuallyEdited:true});
       else { if (!(body.expectedText===null || typeof body.expectedText==="string")) throw new Error("INVALID_INPUT"); await saveLocalizedField({target:t as TranslationTarget,locale:body.locale as MenuTranslationLocale,text:body.text,expectedSourceHash:body.sourceHash,expectedText:body.expectedText,staffId:staff.staffId,manuallyEdited:true}); }
+    } else if (body.action==="option-translation-batch" && MENU_TRANSLATION_LOCALES.includes(body.locale)) {
+      if (!Array.isArray(body.translations) || body.translations.length < 1 || body.translations.length > 500) throw new Error("INVALID_INPUT");
+      const inputs = body.translations.map((value: unknown) => {
+        if (!value || typeof value!=="object") throw new Error("INVALID_INPUT");
+        const edit = value as Record<string, unknown>;
+        const itemTarget = target(edit?.target);
+        if ((itemTarget.kind!=="GROUP" && itemTarget.kind!=="OPTION") || !(edit.expectedText===null || typeof edit.expectedText==="string")) throw new Error("INVALID_INPUT");
+        return {target:itemTarget as Extract<TranslationTarget,{kind:"GROUP"|"OPTION"}>,locale:body.locale as MenuTranslationLocale,text:edit.text as string,expectedSourceHash:edit.sourceHash as string,expectedText:edit.expectedText as string|null,staffId:staff.staffId,manuallyEdited:true};
+      });
+      await saveLocalizedFields(inputs);
     } else throw new Error("INVALID_ACTION");
     return Response.json({success:true},{headers});
   } catch (error) { return responseError(error); }

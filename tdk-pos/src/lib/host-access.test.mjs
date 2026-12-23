@@ -50,6 +50,15 @@ test("customer QR promotion preview permits only POST on public and development 
   }
 });
 
+test("customer QR AI assistant permits only its POST path on public and development hosts", () => {
+  for (const method of ["POST", "GET", "PUT", "DELETE"]) {
+    assert.equal(isExternalAdminPathAllowed("/api/qr/ai-assistant", method), method === "POST");
+    assert.equal(isQrDevelopmentPathAllowed("/api/qr/ai-assistant", method), method === "POST");
+  }
+  assert.equal(isExternalAdminPathAllowed("/api/qr/ai-assistant/debug", "POST"), false);
+  assert.equal(isQrDevelopmentPathAllowed("/api/qr/ai-assistant/debug", "POST"), false);
+});
+
 test("public aliases map to their actual application routes", () => {
   assert.deepEqual(externalAliasTarget("/tdkpos"), { surface: "pos", target: "/pos" });
   assert.deepEqual(externalAliasTarget("/tdkpos/login"), { surface: "pos", target: "/login" });
@@ -151,16 +160,16 @@ test("external Host keeps management and read-only assets while rejecting unknow
   }
 });
 
-test("public TV playback allows only DP1-DP5 read paths and keeps TV management private", () => {
+test("public TV playback allows DP1-DP5 and its scoped worker and keeps TV management private", () => {
   for (const path of ["/tdktv/dp1", "/tdktv/dp2", "/tdktv/dp3", "/tdktv/dp4", "/tdktv/dp5",
-    "/tdktv/DP1", "/tdktv/DP5", "/tdktv/AD-01", "/tdktv/MENU-04",
+    "/tdktv/DP1", "/tdktv/DP5", "/tdktv/AD-01", "/tdktv/MENU-04", "/tdktv/offline-worker.js",
     "/api/tdktv/DP1", "/api/tdktv/DP5", "/api/tdktv/qr-auth-code", "/api/tdktv/images/123"]) {
     assert.equal(isExternalAdminPathAllowed(path, "GET"), true, path);
     assert.equal(isExternalAdminPathAllowed(path, "HEAD"), true, path);
     assert.equal(isExternalAdminPathAllowed(path, "POST"), false, path);
     assert.equal(isExternalAdminPathAllowed(path, "DELETE"), false, path);
   }
-  for (const path of ["/tdktv/dp0", "/tdktv/dp6", "/api/tdktv/DP0", "/api/tdktv/images/0"]) {
+  for (const path of ["/tdktv/dp0", "/tdktv/dp6", "/tdktv/arbitrary.js", "/api/tdktv/DP0", "/api/tdktv/images/0"]) {
     assert.equal(isExternalAdminPathAllowed(path, "GET"), false, path);
     assert.equal(isExternalAdminPathAllowed(path, "POST"), false, path);
   }

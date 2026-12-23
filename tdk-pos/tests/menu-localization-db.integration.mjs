@@ -168,6 +168,28 @@ try {
   assert.equal(publicTexts[`G:${groupId}:name`].ja, "verified GROUP name");
   assert.equal(publicTexts[`O:${optionId}:description`].ja, "verified OPTION description");
   assert.doesNotMatch(JSON.stringify(publicTexts), /sourceHash|revision|staffId|foreign Korean/);
+  const optionTargets = [{ kind:"GROUP", id:groupId, field:"name" }, { kind:"OPTION", id:optionId, field:"name" }, { kind:"OPTION", id:optionId, field:"description" }];
+  const originalOptionTranslations = ["Add-ons", "Mild", "A gentle choice"];
+  for (let index=0; index<optionTargets.length; index++) {
+    const current = await service.readLocalizedField(optionTargets[index], "en");
+    await service.saveLocalizedField({target:optionTargets[index],locale:"en",text:originalOptionTranslations[index],expectedSourceHash:current.sourceHash,staffId,manuallyEdited:true});
+  }
+  await connection.execute("UPDATE modifier_groups SET pos_name=? WHERE modifier_group_id=?", [`${token} group updated`, groupId]);
+  await connection.execute("UPDATE modifier_options SET pos_name=?,qr_description=? WHERE modifier_option_id=?", [`${token} option updated`, "updated QR help", optionId]);
+  const staleOptionTranslations = await Promise.all(optionTargets.map(target=>service.readLocalizedField(target,"en")));
+  assert.ok(staleOptionTranslations.every(row=>row.state==="STALE"));
+  assert.deepEqual(staleOptionTranslations.map(row=>row.translatedText),originalOptionTranslations);
+  const batch = staleOptionTranslations.map((row,index)=>({target:optionTargets[index],locale:"en",text:row.translatedText,expectedSourceHash:row.sourceHash,expectedText:row.translatedText,staffId,manuallyEdited:true}));
+  await assert.rejects(service.saveLocalizedFields(batch.map((edit,index)=>index===2?{...edit,expectedText:"concurrent edit"}:edit)),/TRANSLATION_CHANGED/);
+  assert.ok((await Promise.all(optionTargets.map(target=>service.readLocalizedField(target,"en")))).every(row=>row.state==="STALE"),"failed batch must retain every stale marker");
+  await service.saveLocalizedFields(batch);
+  const currentOptionTranslations = await Promise.all(optionTargets.map(target=>service.readLocalizedField(target,"en")));
+  assert.ok(currentOptionTranslations.every(row=>row.state==="CURRENT"));
+  assert.deepEqual(currentOptionTranslations.map(row=>row.translatedText),originalOptionTranslations,"confirmation must preserve existing translations");
+  const refreshedPublicTexts = await loadQrMenuTranslations(catalog);
+  assert.equal(refreshedPublicTexts[`G:${groupId}:name`].en, originalOptionTranslations[0]);
+  assert.equal(refreshedPublicTexts[`O:${optionId}:name`].en, originalOptionTranslations[1]);
+  assert.equal(refreshedPublicTexts[`O:${optionId}:description`].en, originalOptionTranslations[2]);
   await connection.execute("UPDATE qr_menu_descriptions SET origin_description=NULL WHERE menu_id=? AND locale_code='ko'", [menuId]);
   for (const field of ["ingredient", "origin"]) {
     const target = { kind:"ORIGIN", id:originId, field };

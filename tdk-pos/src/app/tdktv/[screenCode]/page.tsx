@@ -10,5 +10,5 @@ export default async function TvPage({ params }: { params: Promise<{ screenCode:
   const canonical = legacy[requested] ?? requested;
   if (!/^DP[1-5]$/.test(canonical)) redirect("/tdkadm");
   if (canonical.toLowerCase() !== screenCode) redirect("/tdktv/" + canonical.toLowerCase());
-  return <TvPlayer screenCode={canonical} />;
+  return <TvPlayer key={canonical} screenCode={canonical} />;
 }

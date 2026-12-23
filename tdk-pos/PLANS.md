@@ -6976,6 +6976,47 @@ QR 접근 조사: 유효한 동일 테이블 QR 토큰을 재스캔하면 `qr_se
 
 NAS 배포 보완 PASS (로컬). 운영 비밀 bind mount 원본 누락으로 이미지 빌드 후 컨테이너 교체가 실패했다. 간단 배포와 승인 배포가 Docker 빌드 전에 운영 비밀 디렉터리를 준비하도록 연결했다. 기존 디렉터리와 파일은 유지하고 소유자·권한이 맞지 않으면 빌드·교체 전에 중단한다. 모의 배포에서 신규 생성, 기존 파일 보존, 잘못된 권한 차단 및 SSH 전송을 검증했다. NAS 비대화형 SSH 인증이 거부되어 실제 디렉터리 생성 및 운영 재배포는 미실행이다.
 
+### 7-B 실제 AI 답변 및 사용량 검증
+
+BLOCKED. `http://127.0.0.1:3000/api/db-test`에서 `TDK_POS_TEST` 연결을 확인했다. 유효한 TEST HTTPS ADM은 현재 열려 있지 않다. TEST DB를 읽기 전용으로 조회한 결과 OpenAI 키 메타데이터와 암호문 조각은 각각 0건이다. 사용자 지시에 따라 여기서 검증을 중단했다. `gpt-6-luna` 접근·가격 승인 및 AI 기본 설정 확인, 유료 답변, 모델·추론 수준, 응답 시간·토큰·비용 및 오늘·이번 달 집계 검증은 모두 미실행이다. 운영 API 키 복사, 설정 변경, 유료 호출은 하지 않았다.
+
+TEST 키 저장 경로 복구 PASS. 확인된 HTTP TEST 앱을 기존 HTTPS 구성으로 재시작했다. `https://192.168.0.54:3000/tdkadm/security/api`에서 TLS 인증서, 실제 `TDK_POS_TEST` 연결, Chrome OWNER 재인증, 마스터 키 준비, 저장 버튼 및 동일 출처 저장 요청의 입력 검증 도달을 확인했다. 보호 테이블 15개의 전후 해시가 일치했다. 실제 TEST 키 등록과 유료 응답은 미실행이다.
+
+### 실제 AI 답변 검증 및 QR 고객용 AI 도우미 연결
+
+| 단계 | 작업 | 상태 |
+|---|---|---|
+| 1-A | TEST HTTPS·키 등록·모델 접근·가격 및 저장 설정 읽기 전용 확인 | PASS |
+| 1-B | 사용자 승인 1회 범위에서 기존 TEST ADM의 실제 답변과 사용량·비용 확인 | PASS |
+| 2 | 기존 QR 표시 영역에 고객용 AI 도우미 연결 및 TEST 모의 검증 | PASS |
+| 3 | 명시 승인된 TEST 고객 실제 호출을 선불 API 잔액으로 허용 | PASS |
+
+사전 확인에서 TEST HTTPS 인증서와 `TDK_POS_TEST` 연결, API 키 등록과 사용 ON을 확인했다. 해당 키의 성공한 모델 조회에 `gpt-6-luna`가 포함됐고, 모델·주문용 사용 및 Standard 가격이 승인된 상태였다. 주문/고객용 모델은 미선택이었고 추론 값은 `low`였다. 고객 역할은 기본값이고 테이블·외부 질문 횟수는 무제한, 질문 최대 500자, 출력 최대 1,000토큰이었다.
+
+2026-12-22 TEST HTTPS ADM의 저장된 모델 테스트를 한 번 실행했다. `gpt-6-luna` / `none` 저장 후 기존 질문·출력 제한과 고객 역할이 동일함을 확인했다. Responses API는 2,869ms에 완료됐으며 입력 46, 캐시 입력 0, 출력 54, 추론 0토큰이다. 매장 공개 데이터를 전송하지 않는 ADM 테스트에서 모델은 매장 위치나 링크를 요청했다. 승인된 Standard 가격 버전 320으로 $0.0000316이 계산됐고 ADM의 오늘과 이번 달에 각각 1건과 동일 비용이 반영됐다. TEST 서버의 관리자 유료 테스트를 OFF로 복원했고 임시 검증 계정의 권한과 세션을 해제했다.
+
+기존 QR 메뉴·주문하기·주문내역의 AI 표시 영역에 대화창을 연결했다. QR 언어를 기존 고객 실행 경로로 전달하며 인증, 공개 메뉴와 활성 지식, 질문·응답 제한, 서버 대화 이력, 중복 요청 방지와 사용량 기록을 재사용한다. TEST의 읽기 전용 확인에서 공개 메뉴 33건, 활성 AI 지식 0건이 조회됐다. 격리된 TEST DB에서 고객 인증, 대화 소유권, 제한, 멱등 처리와 가상 사용량 기록을 확인했다.
+
+Chrome 모바일 360·390·430px에서 5개 언어의 가상 응답, 열기·닫기, 연속 질문, 중복 전송 차단, 제한과 오류 안내, 메뉴 분류·스크롤·장바구니 유지가 통과했다. 기존 QR 타이틀·웹툰·주문내역·장바구니 브라우저 회귀, 단위 테스트 27개, TypeScript 및 변경 파일 ESLint도 통과했다. 실제 TEST QR 세 화면에서 AI가 숨겨지고 서버가 고객 요청을 OpenAI 전송 전에 차단함을 확인했다. 추가 유료 호출, 실제 모바일 기기 검증, 운영 반영은 미실행이다. 고객용 실제 호출과 운영 공개는 기존 가용성·예산 차단 상태에서 보류한다.
+
+2026-12-23 TEST 고객 유료 호출 활성화 승인을 받았다. 기존 서버 설정은 고객 호출과 예산 집행을 비활성화하며 TEST DB에 현재 월별 GLOBAL/CUSTOMER 한도와 일일 한도 설정이 없다. 기존 예약 경로에 이 세 한도를 설정해야 호출을 안전하게 활성화할 수 있다. 사용자가 한도 금액을 정하기 전에는 고객 실제 호출을 켜지 않는다. 모델·고객 접근 제한, 주문 기능과 운영 환경은 변경하지 않았다.
+
+사용자는 TEST OpenAI API가 수동 선불 결제이며 잔액 소진 시 provider에서 호출이 중지된다고 확인하고, 앱의 별도 예산 한도 검사를 생략해 TEST 고객 호출을 허용하도록 추가 승인했다. 이 승인으로 TEST 서버 프로세스에만 `AI_ASSISTANT_PAID_CUSTOMER_TEST_ENABLED=true`를 설정해 재시작했다. 유료 관리자 테스트는 계속 차단된다. 실제 HTTPS에서 DB가 `TDK_POS_TEST`임을 확인하고 QR 홈과 주문하기에 도우미 표시, 대화창 열기·닫기 및 입력 가능 상태를 확인했다. 실제 질문은 전송하지 않았다. 사용자가 스마트폰으로 질문해 실제 응답과 비용을 확인한다. 테스트 종료 시 TEST 앱을 재시작해 위 플래그를 제거하면 고객 실제 호출이 다시 차단된다. TEST 전용이며 운영 미변경이다.
+
+### 디지털 사이니지 이미지 로컬 저장 및 재생 안정화
+
+| 단계 | 작업 | 상태 |
+|---|---|---|
+| 1 | 기존 TV 이미지 저장·재생·변경 감지 및 QR 갱신 조사 | PASS |
+| 2 | 다운로드 검증, 로컬 재생, 오프라인 재실행 연결 | PASS |
+| 3 | TEST 브라우저에서 다운로드·재생·복구·QR 회귀 검증 | PASS |
+
+기존 `/tdktv/dp1`~`dp5` 플레이어는 TV별 서버 재생 목록과 이미지 버전을 읽고 일반 HTTP 캐시로 이미지를 표시했다. 미리 불러오기의 `onerror`도 완료로 처리했고, 슬라이드 인덱스나 화면 전환 변경 때마다 재생 목록 요청을 다시 시작했다. TV 영구 저장과 오프라인 문서는 없었다. 영상이 깨진 매장 환경의 직접 원인은 미확인이다. ADM 이미지 저장은 원본 파일명과 별개인 고유 저장 파일명을 발급한다. 기존 QR 인증코드 훅은 실시간 조회와 브라우저 만료 타이머를 사용한다.
+
+TV별 재생 목록과 검증된 이미지 Blob을 IndexedDB에 한 트랜잭션으로 저장한다. 파일의 서버 저장 식별자를 사용하여 순서·표시 시간·이벤트 문구 변경 시 이미지 바이너리를 재사용한다. 새 파일은 다운로드·디코딩한 뒤 교체하고, 실패한 파일에 제한된 재시도와 대기 시간을 적용해 이전 재생 목록과 화면을 보존한다. 폴링은 슬라이드 전환과 독립적으로 10초마다 실행되고 `online` 이벤트에서 다시 연결한다. HTTPS에서는 `/tdktv/` 범위의 서비스 워커가 공개 TV 문서와 정적 자원만 저장한다. QR 인증코드 및 실시간 API 응답은 저장하지 않는다. DB 스키마·ADM 편집·운영 환경 변경 없음.
+
+검증 체크포인트. 실제 `TDK_POS_TEST`의 DP1~DP5 전체에서 Chrome으로 기존 이미지의 로컬 Blob 표시와 HTTPS 오프라인 문서 준비를 확인했다. 실제 TEST 이미지 API에서 현재 버전이 200, 오래된 버전이 캐시 금지 404임을 확인했다. `tests/tdktv-playback-browser.mjs`에서 영문·중문 반복 재생, 설정 변경 시 동일 이미지 무요청, 깨진 교체 이미지의 제한 재시도와 기존 화면 유지, 연결 복구 후 변경 이미지만 받는 동작, QR 코드 갱신 및 오프라인 만료를 확인했다. 브라우저를 종료한 뒤 같은 프로필에서 연결 없이 다시 열어 재생하는 시험은 플레이어 시험 페이지와 전체 TEST 빌드의 실제 Next.js TV 페이지 모두 통과했다. 개발 런타임의 오프라인 재탐색에서는 동일 결과를 확인하지 못했다. TypeScript, 변경 파일 ESLint, 회귀 22건, 전체 TEST 빌드와 `git diff --check` 통과. 실물 TV 브라우저의 HTTPS·저장소 지원, 전원 재시작 및 기기 저장소 정리 정책은 미검증이며 운영 배포는 하지 않았다.
+
 ### 7-B-1 TEST API 키 등록 환경 준비 (2026-12-22)
 
 | 단계 | 작업 | 상태 |
@@ -7032,5 +7073,11 @@ ADM 설정 API의 오늘 사용 현황은 일일 PK 카운터를 조회하며 `N
 6-B-S1 조사 중: `ai-execution.ts`의 공통 예약·정산 흐름은 현재 모의 전용이며 실제 운영 라우트가 없다. 관리자 유료 테스트는 별도 경로로 서버에서 차단되어 있다. `ai_dispatch_requests`는 기존 예약에 외래 키로 연결되므로 비용 예약을 단순 제거하면 기존 중복 방지·사용량 증거를 함께 훼손할 수 있다. 신규 카운터와 사용량 기록은 레거시 호환과 독립적으로 설계해야 한다. 2026-12-21 TEST DB 읽기 전용 집계 결과 비용 예약 행 0건이며 미정산도 0건이다. 이는 당시 TEST DB만의 결과이며 운영 DB 상태를 의미하지 않는다. 조회 외 DB 변경 및 외부 유료 호출은 없었다.
 
 6-B-S1 진행 — 구현 완료·통합 검증 일부 대기: `ai_usage_requests` 추가 마이그레이션을 TEST DB에 적용했다. 요청·범위별 멱등 키를 고유 인덱스로 보호하고 모델·목적·가격 버전·UTC 요청 시각·상태와 토큰 사용량을 한 행에 기록한다. 불명확한 전송은 UNKNOWN으로 유지하며 미확인 토큰은 NULL이다. `executeUsageMock`은 테스트 환경에서만 동작하고 외부 호출 동안 트랜잭션을 유지하지 않는다. 비용 계산·가격 조회·레거시 예약을 사용하지 않는다. 기존 예약·정산은 과거 요청 호환용으로 유지하고 실제 호출 경로는 전환하지 않았다.
+
+공통 옵션 번역 저장 오류 — IN_PROGRESS. 원인은 ADM 저장 버튼의 활성화 조건이 번역 문구의 편집 여부만 비교해 `STALE` 원문 상태를 누락한 것이었다. 옵션 번역 UI는 변경 문구 또는 원문 변경 상태가 있는 필드만 저장 대상으로 삼고, 기존 번역 문구는 유지한다. 같은 언어의 대상 필드들은 `saveLocalizedFields`와 `option-translation-batch`를 통해 단일 트랜잭션으로 저장하므로 충돌 시 전체 롤백되고 원문 변경 표시가 유지된다. TEST DB 합성 그룹/옵션의 영어 제목·선택명·설명에서 stale 표시, 무편집 재확인, 번역 문구 보존, 실패 롤백 및 QR 번역 로더 반영을 확인했다. 합성 자료 정리 뒤 보호 테이블 해시가 모두 기준과 같았다. localization route 테스트 5건, TypeScript, 변경 파일 ESLint 통과. 전체 production build는 `.env.test-ai.local` 접근 거부로 Turbopack이 중단됐고, TEST HTTP listener가 없어 실제 ADM/QR 브라우저 확인은 미실행이다. 이 단계는 실제 TEST 화면 및 빌드 확인 전까지 완료로 표시하지 않는다. 운영 DB·배포 변경 없음.
+
+QR AI 도우미 전체 화면·키보드 UI — IN_PROGRESS. 기존 네이티브 dialog를 QR 뷰포트 전체를 덮는 흰색 화면으로 바꾸고 VisualViewport resize/scroll 및 window resize에 맞춰 높이와 상단 위치를 동기화했다. 헤더·닫기와 입력 영역은 고정하고 대화만 스크롤되며 safe area를 유지한다. 열 때 질문란에 자동 포커스하지 않고, 답변 도착 시 최신 대화를 따라가되 사용자가 위쪽 기록을 읽는 동안에는 스크롤을 강제하지 않는다. 기존 동일 컴포넌트 상태를 재사용해 닫고 다시 열어도 대화가 유지된다. synthetic 응답을 사용하는 Chrome 모바일 에뮬레이션에서 360/390/430px, 다섯 언어, 전체 화면, 입력 포커스 뒤 뷰포트 축소·복원, 대화/메뉴 분류/장바구니 유지 및 스크롤 추종 동작을 확인했다. TypeScript 및 변경 파일 ESLint 통과. 실제 iPhone Safari 및 Android Chrome 키보드는 미검증이며 TEST 서버가 현재 실행되지 않아 실제 TEST QR 접속 검증과 배포 빌드는 하지 않았다. 운영 변경 및 유료 호출 없음.
+
+QR release preflight server reuse — the default preflight tried a free loopback port after port 3000 was unavailable, then Next.js refused to start because the active TEST dev server (PID 14548, port 3001) held the shared `.next/dev` lock. The ephemeral port's database probe consequently returned `ECONNREFUSED`. `scripts/verify-qr-release-development.cjs` now probes and reuses `127.0.0.1:3001` when the default 3000 endpoint is unavailable, and still verifies the response identifies `TDK_POS_TEST`. The standard preflight command passed QR entry, invite join, and cancellation scope against the existing server. `node --check` and ESLint passed. No server was stopped, no Git files were staged, and no production DB or deployment was touched.
 
 독립 연결 TEST DB 경쟁에서 동일 요청 provider 1회, 중복과 식별자 충돌, 확인된 토큰·가격 버전, 미확인·실패·네트워크 미확인 및 재실행 방지를 확인했다. 테스트 합성 행 정리 후 모델·가격·설정·감사·예산·기존 예약·dispatch 해시 일치. 레거시 예약 및 관리자 유료 차단 포함 모의 회귀 12개, 가격 승인·목적 권한·유료 차단 회귀 5개, TypeScript 및 변경 파일 ESLint 통과. 테스트 당시 신규 테이블 추가 이외 기존 데이터 변경 없음. 실제 provider 호출 및 운영 환경 적용 없음. 서버 재시작 실험, 전체 모델 관리/API 접근 실DB 회귀 및 모든 기존 보호 대상 전수 비교는 아직 수행하지 않았다. 신규 함수는 실사용 인증·토큰 검증·질문 횟수 제한과 연결되지 않았으므로 실제 호출 활성화는 금지하며 6-B-S2에서 연결·통합 검증이 필요하다. 변경 파일: `db-migrations/20261221_ai_usage_requests.sql`, `src/lib/ai-usage-mock.ts`, `tests/ai-usage-mock-db.integration.mjs`, `PLANS.md`.

@@ -13,7 +13,12 @@ export default async function QrOrderPage() {
   try { titleData = await getQrScreenTitleData("order_history"); } catch { titleData.storeName = "탑동김치찌개"; /* Keep a readable fallback if public title settings are unavailable. */ }
   try {
     const [displayEnabled, runtime] = await Promise.all([getQrHistoryAiDisplay(), getAiRuntimeSettings()]);
-    showAiAssistant = shouldShowQrHomeAiAssistant(displayEnabled, runtime.orderAvailable, runtime.budgetEnforcementReady);
+    showAiAssistant = runtime.customerPaidTestEnabled && runtime.apiReady && runtime.settings.orderEnabled && runtime.settings.tableEnabled ||
+      shouldShowQrHomeAiAssistant(
+      displayEnabled && runtime.apiReady && runtime.settings.orderEnabled && runtime.settings.tableEnabled,
+      runtime.orderAvailable,
+      runtime.budgetEnforcementReady,
+    );
   } catch { /* Fail closed; AI availability must not affect QR order history. */ }
   if (!titleData.storeName.trim()) titleData.storeName = "탑동김치찌개";
   return <><QrDevTestBadge /><QrOrderHistory titleData={titleData} showAiAssistant={showAiAssistant} /></>;

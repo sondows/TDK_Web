@@ -52,8 +52,16 @@ async function run() {
   let serverExit;
   let startupError = "";
   try {
-    const existingProblem = await probe(origin);
+    let existingProblem = await probe(origin);
     if (configuredOrigin && existingProblem) throw new Error(`Configured TEST server is unavailable (${existingProblem}): ${origin}`);
+    if (!configuredOrigin && existingProblem) {
+      const alternateOrigin = "http://127.0.0.1:3001";
+      const alternateProblem = await probe(alternateOrigin);
+      if (!alternateProblem) {
+        origin = alternateOrigin;
+        existingProblem = null;
+      }
+    }
     if (existingProblem) {
       const port = await findPort();
       origin = `http://127.0.0.1:${port}`;

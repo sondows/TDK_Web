@@ -42,6 +42,7 @@ export async function GET() {
     });
     return Response.json({ success: true, ...state, adminSettings, apiReady: runtime.apiReady, modelCatalog: catalog, modelOptions, discoveredModelIds,
       orderAvailable:runtime.orderAvailable, translationAvailable:runtime.translationAvailable, budgetEnforcementReady:runtime.budgetEnforcementReady,
+      customerPaidTestEnabled:runtime.customerPaidTestEnabled,
       paidModelTestEnabled:isOwnerModelTestEnabled() }, { headers });
   } catch { return Response.json({ success: false, message: "AI 설정을 불러오지 못했습니다." }, { status: 503, headers }); }
 }

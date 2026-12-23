@@ -84,7 +84,11 @@ async function execute(surface: Surface, request: Request, input: Question, mock
       if (!isOwnerModelTestEnabled()) throw new OpenAiSettingsError("관리자 유료 모델 테스트가 승인되지 않았습니다.");
     } else {
       const runtime = await getAiRuntimeSettings();
-      if (!(surface === "CUSTOMER" ? runtime.orderAvailable : runtime.translationAvailable)) throw new Error("AI_PURPOSE_DISABLED");
+      const paidCustomerTest = surface === "CUSTOMER" && runtime.customerPaidTestEnabled && runtime.apiReady &&
+        runtime.settings.orderEnabled && Boolean(runtime.settings.orderModel);
+      if (!(surface === "CUSTOMER" ? paidCustomerTest || runtime.apiReady && runtime.orderAvailable && runtime.budgetEnforcementReady : runtime.translationAvailable)) {
+        throw new Error("AI_PURPOSE_DISABLED");
+      }
     }
   }
   const { question, idempotencyKey, language, conversationId } = input;
