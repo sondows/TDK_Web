@@ -41,6 +41,7 @@ export async function POST(request: Request) {
   try {
     const result = await executeCustomerAssistant(request, { question, language, conversationId, idempotencyKey });
     if (result.state === "SUCCEEDED" && result.answer) return Response.json({ success: true, answer: result.answer }, { headers });
+    if(result.response?.error==="QUOTA_EXCEEDED")return failure("AI_BILLING_UNAVAILABLE",503);
     return result.state === "DISPATCHING" || result.state === "UNKNOWN"
       ? failure("AI_REPLY_UNCONFIRMED", 409)
       : failure("AI_REPLY_FAILED", 502);
@@ -50,6 +51,11 @@ export async function POST(request: Request) {
         return failure("AI_AUTH_REQUIRED", 401);
       case "ACCESS_QUESTION_LIMIT":
         return failure("ACCESS_QUESTION_LIMIT", 429);
+      case "DAILY_BUDGET_LIMIT":
+      case "MONTHLY_BUDGET_LIMIT":
+        return failure("AI_COST_LIMIT_REACHED",429);
+      case "COST_UNCONFIRMED":
+        return failure("AI_COST_LIMIT_UNAVAILABLE",503);
       case "QUESTION_TOO_LONG":
         return failure("QUESTION_TOO_LONG", 400);
       case "REQUEST_CONFLICT":

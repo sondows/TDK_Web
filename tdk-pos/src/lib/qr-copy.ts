@@ -105,6 +105,8 @@ export const QR_COPY = {
   aiSend:["전송","Send","送信","发送","傳送"],
   aiWaiting:["답변을 준비 중입니다.","Preparing a reply…","回答を準備しています。","正在准备回复…","正在準備回覆…"],
   aiUnavailable:["지금은 AI 도우미를 이용할 수 없습니다.","The AI assistant is currently unavailable.","現在、AIアシスタントをご利用いただけません。","目前无法使用AI助手。","目前無法使用 AI 助理。"],
+  aiBillingUnavailable:["OpenAI 선불 잔액 또는 결제 상태를 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.","The OpenAI prepaid balance or billing status is unavailable. Please try again later.","OpenAIの前払い残高またはお支払い状況を確認できません。しばらくしてからもう一度お試しください。","无法确认 OpenAI 预付余额或付款状态，请稍后重试。","無法確認 OpenAI 預付餘額或付款狀態，請稍後再試。"],
+  aiCostLimitReached:["설정된 AI 비용 한도에 도달했습니다.","The configured AI cost limit has been reached.","設定されたAI利用料金の上限に達しました。","已达到设定的 AI 费用上限。","已達設定的 AI 費用上限。"],
   aiQuestionTooLong:["질문이 너무 깁니다. 짧게 입력해 주세요.","Please enter a shorter question.","質問が長すぎます。短く入力してください。","问题太长，请缩短后再试。","問題太長，請縮短後再試。"],
   aiLimitReached:["사용할 수 있는 질문 횟수를 모두 사용했습니다.","You’ve reached the question limit.","質問回数の上限に達しました。","已达到提问次数上限。","已達提問次數上限。"],
   aiSessionExpired:["이용 세션을 확인할 수 없습니다. QR을 다시 스캔해 주세요.","Your session could not be verified. Scan the QR code again.","利用セッションを確認できません。QRコードを再度読み取ってください。","无法验证当前会话，请重新扫描二维码。","無法驗證目前的工作階段，請重新掃描 QR 碼。"],

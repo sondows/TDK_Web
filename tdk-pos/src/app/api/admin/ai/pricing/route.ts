@@ -7,6 +7,7 @@ import { OPENAI_TEXT_CATALOG_URL, parseOpenAiTextCatalog } from "@/lib/openai-te
 import { getOfficialLookupCache, saveOfficialLookupCache } from "@/lib/ai-official-lookup-cache";
 import { pool } from "@/db";
 import type { RowDataPacket } from "mysql2";
+import { syncOfficialStandardPrices } from "@/lib/ai-model-management";
 
 export const dynamic = "force-dynamic";
 const headers = { "Cache-Control": "no-store" };
@@ -47,8 +48,9 @@ export async function POST(request: Request) {
     const priceStatus=prices.status === "fulfilled" ? "OK" : "FAILED",modelStatus=models.status === "fulfilled" ? "OK" : "FAILED";
     const stored=await saveOfficialLookupCache({prices:prices.status === "fulfilled" ? prices.value : null,models:models.status === "fulfilled" ? models.value : null,
       attempt:{attemptedAt,priceStatus,modelStatus,reviewStatus:"NOT_CHECKED",flagged:0}},actor.staffId);
-    const reviews={status:stored.attempt?.reviewStatus??"NOT_CHECKED",flagged:stored.attempt?.flagged??0};
-    return Response.json({success:true,...stored,priceStatus,modelStatus,reviews,context:"SHORT",currency:"USD",unitTokens:1000000},{headers});
+    const syncedPrices=prices.status==="fulfilled"?await syncOfficialStandardPrices(prices.value.data,actor.staffId):0;
+    const reviews={status:"NOT_CHECKED",flagged:0};
+    return Response.json({success:true,...stored,priceStatus,modelStatus,reviews,syncedPrices,context:"SHORT",currency:"USD",unitTokens:1000000},{headers});
   } catch {
     return Response.json({success:false,message:"조회 결과를 저장하지 못했습니다. 저장된 기존 결과를 유지합니다."},{status:503,headers});
   } finally {

@@ -5,7 +5,6 @@ import {systemSettings} from "@/db/schema";
 import {OPENAI_STANDARD_PRICING_URL,type OpenAiStandardPrice} from "@/lib/openai-standard-pricing";
 import {OPENAI_TEXT_CATALOG_URL,type OpenAiTextModel} from "@/lib/openai-text-catalog";
 import {parseModelUsd} from "@/lib/ai-model-policy";
-import {flagOfficialPriceChangesInTransaction} from "@/lib/ai-model-management";
 
 type Transaction=Parameters<Parameters<typeof db.transaction>[0]>[0];
 export type OfficialResult<T>={data:T;checkedAt:string;source:string};
@@ -74,9 +73,7 @@ export async function saveOfficialLookupCache(input:OfficialCache,actorId:number
     await getRow(tx,stateKey);
     if(input.models)await writeResult(tx,"models",input.models,actorId);
     if(input.prices)await writeResult(tx,"prices",input.prices,actorId);
-    let reviewStatus:"OK"|"NOT_CHECKED"="NOT_CHECKED", flagged=0;
-    if(input.models&&input.prices){const ids=new Set(input.models.data.map(model=>model.modelId));
-      flagged=await flagOfficialPriceChangesInTransaction(tx,input.prices.data.filter(price=>ids.has(price.modelId)),actorId);reviewStatus="OK";}
+    const reviewStatus="NOT_CHECKED" as const, flagged=0;
     const state=JSON.stringify({...input.attempt,reviewStatus,flagged});
     await tx.insert(systemSettings).values({settingKey:stateKey,settingValue:state,updatedByStaffId:actorId})
       .onDuplicateKeyUpdate({set:{settingValue:state,updatedByStaffId:actorId,updatedAt:new Date()}});

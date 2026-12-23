@@ -71,9 +71,11 @@ async function authorize(tx: Tx, surface: Surface, request: Request) {
   if (meta?.enabled !== true || !Number.isInteger(meta.parts) || meta.parts < 1 || meta.parts > 4 ||
       !Number.isSafeInteger(generation) || generation < 0) throw new Error("API_ACCESS_UNCONFIRMED");
   const policy = await getManagedCallPolicyInTransaction(tx, { modelId: model, purpose, keyGeneration: generation });
-  if (!policy.allowed || !policy.priceVersion || policy.modelRevision === null) throw new Error("AI_MODEL_INELIGIBLE");
+  if (!policy.allowed || policy.modelRevision === null) throw new Error("AI_MODEL_INELIGIBLE");
   return {
     access, purpose, model, priceVersion: policy.priceVersion, modelRevision: policy.modelRevision, generation,
+    costControl:{prepaid:settings.prepaidBilling,dailyBudgetUsd:settings.dailyBudgetUsd,monthlyBudgetUsd:settings.monthlyBudgetUsd,
+      inputUsd:policy.inputUsd,cachedInputUsd:policy.cachedInputUsd,cacheStatus:policy.cacheStatus,outputUsd:policy.outputUsd},
     legacyOutput: configuredOutput[purpose] ? (purpose === "ORDER" ? settings.orderTokens : settings.translationTokens) : undefined,
     effort: purpose === "ORDER" ? settings.orderReasoningEffort : undefined,
     timeout: purpose === "ORDER" ? settings.orderTimeout : settings.translationTimeout,
@@ -144,7 +146,7 @@ async function execute(surface: Surface, request: Request, input: Question, mock
     requestId,
     subjectHash, idempotencyHash, requestDigest: canonicalRequestDigest(payload),
     purpose: approved.purpose, modelId: approved.model, priceVersion: approved.priceVersion,
-    inputBytes, outputTokenBound: payload.max_output_tokens,
+    inputBytes, outputTokenBound: payload.max_output_tokens,costControl:approved.costControl,
   }, async () => approved.access, () => provider(payload), {
     expectedPolicyRevision: policy.revision, stableFingerprint, providerKind: mockProvider ? "MOCK" : "REAL",
     ...(owner && conversationId ? { afterSuccess: async (connection: Parameters<typeof saveAiTurnInTransaction>[0], response: { answer?: string }) => {
@@ -157,7 +159,7 @@ async function execute(surface: Surface, request: Request, input: Question, mock
           current.model !== approved.model || current.priceVersion !== approved.priceVersion ||
           current.modelRevision !== approved.modelRevision || current.generation !== approved.generation ||
           current.effort !== approved.effort || current.legacyOutput !== approved.legacyOutput ||
-          current.timeout !== approved.timeout) throw new Error("AI_AUTHORIZATION_CHANGED");
+          current.timeout !== approved.timeout || JSON.stringify(current.costControl)!==JSON.stringify(approved.costControl)) throw new Error("AI_AUTHORIZATION_CHANGED");
     },
   });
   return { ...result, answer: owner && conversationId

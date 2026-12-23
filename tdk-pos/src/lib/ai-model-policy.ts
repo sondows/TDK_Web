@@ -55,9 +55,7 @@ export function compareModelPrices(oldPrice: ModelPrice, next: ModelPrice): "INV
 export function canUseManagedModel(input: { accessible: boolean; enabled: boolean; purposeEnabled: boolean; textVerified: boolean;
   textSource: string; price: ModelPrice | null; priceReviewRequired: boolean; shutdownAt: string | null;
   boundedRatesVerified: boolean; now: number }): boolean {
-  const { price } = input;
   if (!input.accessible || !input.enabled || !input.purposeEnabled || !input.textVerified || !officialOpenAiSource(input.textSource) ||
-      input.priceReviewRequired || !input.boundedRatesVerified || !price || !validModelPrice(price) || price.cacheStatus === "UNKNOWN") return false;
-  if (input.shutdownAt !== null && (!Number.isFinite(Date.parse(input.shutdownAt)) || Date.parse(input.shutdownAt) <= input.now)) return false;
+      input.shutdownAt !== null && (!Number.isFinite(Date.parse(input.shutdownAt)) || Date.parse(input.shutdownAt) <= input.now)) return false;
   return true;
 }

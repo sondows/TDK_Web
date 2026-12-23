@@ -9,6 +9,7 @@ type UsageGroup = RowDataPacket & {
   today: number; provider_kind: "REAL" | "MOCK" | null; access_type: string | null;
   usage_confirmed: number; calls: string; input_tokens: string; cached_tokens: string;
   output_tokens: string; reasoning_tokens: string; reasoning_calls: string;
+  actual_cost_nano_usd:string|null;
   input_usd: string | null; cached_input_usd: string | null; output_usd: string | null;
   price_verified: number;
 };
@@ -34,6 +35,10 @@ function summarize(period: string, groups: UsageGroup[]): AiUsagePeriod {
     output += BigInt(row.output_tokens);
     reasoning += BigInt(row.reasoning_tokens);
     reasoningCalls += BigInt(row.reasoning_calls);
+    if(row.actual_cost_nano_usd!==null){
+      if(!/^(0|[1-9]\d{0,29})$/.test(row.actual_cost_nano_usd)){unknownPrice+=count;continue;}
+      cost+=BigInt(row.actual_cost_nano_usd)*BigInt(1000000);continue;
+    }
     const amount = calculateUsageGroupCostNumerator({
       inputTokens: row.input_tokens, cachedInputTokens: row.cached_tokens, outputTokens: row.output_tokens,
       inputUsd: row.input_usd, cachedInputUsd: row.cached_input_usd, outputUsd: row.output_usd,
@@ -56,7 +61,7 @@ function summarize(period: string, groups: UsageGroup[]): AiUsagePeriod {
 export async function getAiUsageSummary(now = new Date()): Promise<AiUsageSummary> {
   const day = seoulBudgetDay(now), month = seoulBudgetPeriod(now);
   const [groups] = await pool.execute<UsageGroup[]>(`
-    SELECT g.*, p.input_usd, p.cached_input_usd, p.output_usd,
+      SELECT g.*, p.input_usd, p.cached_input_usd, p.output_usd,
       CASE WHEN p.approval_status IN ('APPROVED','RETIRED') AND p.approved_at IS NOT NULL
         AND p.bounded_rates_verified=1 AND p.currency='USD' AND p.unit_tokens=1000000 AND p.service_tier='default'
         AND p.cache_status IN ('PRICED','UNSUPPORTED') AND p.cache_write_30m_usd IS NULL
@@ -64,6 +69,8 @@ export async function getAiUsageSummary(now = new Date()): Promise<AiUsageSummar
         THEN 1 ELSE 0 END AS price_verified
     FROM (
       SELECT created_at>=? AS today, provider_kind, access_type, model_id, price_version, usage_confirmed,
+        CASE WHEN actual_cost_nano_usd IS NULL THEN 0 ELSE 1 END AS has_actual_cost,
+        CAST(SUM(actual_cost_nano_usd) AS CHAR) AS actual_cost_nano_usd,
         CASE WHEN cached_input_tokens>0 THEN 1 ELSE 0 END AS has_cache,
         CAST(COUNT(*) AS CHAR) AS calls,
         CAST(COALESCE(SUM(input_tokens),0) AS CHAR) AS input_tokens,
@@ -73,7 +80,7 @@ export async function getAiUsageSummary(now = new Date()): Promise<AiUsageSummar
         CAST(COUNT(reasoning_tokens) AS CHAR) AS reasoning_calls
       FROM ai_usage_requests
       WHERE created_at>=? AND created_at<=? AND (provider_kind IS NULL OR provider_kind='REAL')
-      GROUP BY today, provider_kind, access_type, model_id, price_version, usage_confirmed, has_cache
+      GROUP BY today, provider_kind, access_type, model_id, price_version, usage_confirmed, has_cache, has_actual_cost
     ) g LEFT JOIN ai_model_prices p ON p.model_id=g.model_id AND p.price_version=g.price_version
   `, [utc(day.startsAtUtc), utc(month.startsAtUtc), utc(now.toISOString())]);
   // Legacy reservation execution was mock-only and older rows have no reliable

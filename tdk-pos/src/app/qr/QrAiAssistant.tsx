@@ -9,6 +9,9 @@ const errorCopy: Record<string, QrCopyKey> = {
   AI_AUTH_REQUIRED: "aiSessionExpired",
   AI_REPLY_UNCONFIRMED: "aiReplyUnconfirmed",
   AI_UNAVAILABLE: "aiUnavailable",
+  AI_BILLING_UNAVAILABLE: "aiBillingUnavailable",
+  AI_COST_LIMIT_REACHED: "aiCostLimitReached",
+  AI_COST_LIMIT_UNAVAILABLE: "aiUnavailable",
   ACCESS_QUESTION_LIMIT: "aiLimitReached",
   QUESTION_TOO_LONG: "aiQuestionTooLong",
 };

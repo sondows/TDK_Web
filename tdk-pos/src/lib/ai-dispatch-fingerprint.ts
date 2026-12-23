@@ -37,9 +37,9 @@ export function scopedIdempotencyHash(subjectHash: string, idempotencyHash: stri
 }
 
 /** Byte-limited requests do not claim a token estimate. */
-export function dispatchByteBinding(input: { subjectHash: string; idempotencyHash: string; requestDigest: string; purpose: AiCallPurpose; modelId: string; priceVersion: number; inputBytes: number; outputTokenBound: number }) {
+export function dispatchByteBinding(input: { subjectHash: string; idempotencyHash: string; requestDigest: string; purpose: AiCallPurpose; modelId: string; priceVersion: number | null; inputBytes: number; outputTokenBound: number }) {
   if (!isDispatchDigest(input.subjectHash) || !isDispatchDigest(input.idempotencyHash) || !isDispatchDigest(input.requestDigest) ||
-      typeof input.modelId !== "string" || !input.modelId || !Number.isSafeInteger(input.priceVersion) || input.priceVersion <= 0 ||
+      typeof input.modelId !== "string" || !input.modelId || !(input.priceVersion === null || Number.isSafeInteger(input.priceVersion) && input.priceVersion > 0) ||
       !Number.isSafeInteger(input.inputBytes) || input.inputBytes <= 0 || input.inputBytes > 1000000 || !Number.isSafeInteger(input.outputTokenBound) || input.outputTokenBound <= 0) throw new Error("INVALID_DISPATCH_BINDING");
   return { idempotencyHash: scopedIdempotencyHash(input.subjectHash, input.idempotencyHash), subjectHash: input.subjectHash,
     fingerprint: hash(["dispatch-bytes-v1", input.subjectHash, input.requestDigest, input.purpose, input.modelId, input.priceVersion, input.inputBytes, input.outputTokenBound]) };

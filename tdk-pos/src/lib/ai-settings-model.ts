@@ -1,6 +1,7 @@
 import { isAiReasoningEffort } from "./ai-reasoning-effort";
 
 export const AI_DEFAULTS = {
+  prepaidBilling: true, dailyBudgetUsd: null as string | null, monthlyBudgetUsd: null as string | null,
   orderEnabled: false, translationEnabled: false, entranceEnabled: false, tableEnabled: false,
   orderModel: null as string | null, translationModel: null as string | null,
   orderReasoningEffort: "low" as "none" | "low" | "medium" | "high" | "xhigh" | "max",
@@ -22,7 +23,7 @@ export const AI_NUMBER_RANGES = {
 } as const;
 export const AI_OPTIONAL_NUMBER_RANGES = { customerOrderLimit: [0, 10000], customerTranslationLimit: [0, 10000], exchangeRateWon: [1, 1000000] } as const;
 export const AI_COST_KEYS = ["orderDailyWon", "orderMonthlyWon", "translationDailyWon", "translationMonthlyWon", "totalDailyWon", "totalMonthlyWon"] as const;
-export const AI_BOOLEAN_KEYS = ["orderEnabled", "translationEnabled", "entranceEnabled", "tableEnabled", "adminHistoryEnabled"] as const;
+export const AI_BOOLEAN_KEYS = ["prepaidBilling", "orderEnabled", "translationEnabled", "entranceEnabled", "tableEnabled", "adminHistoryEnabled"] as const;
 export const AI_MODEL_KEYS = ["orderModel", "translationModel"] as const;
 
 /** availableTextModels must come from a verified provider capability catalog; empty means no selectable model. */
@@ -35,6 +36,7 @@ export function validAiSettings(value: unknown, availableTextModels: readonly st
   if (AI_MODEL_KEYS.some(key => input[key] !== null && (typeof input[key] !== "string" || !/^[A-Za-z0-9_.:-]{1,160}$/.test(input[key] as string) || !availableTextModels.includes(input[key] as string)))) return false;
   if (Object.entries(AI_NUMBER_RANGES).some(([key, [min, max]]) => typeof input[key] !== "number" || !Number.isSafeInteger(input[key]) || Number(input[key]) < min || Number(input[key]) > max)) return false;
   if (Object.entries(AI_OPTIONAL_NUMBER_RANGES).some(([key, [min, max]]) => input[key] !== null && (typeof input[key] !== "number" || !Number.isSafeInteger(input[key]) || Number(input[key]) < min || Number(input[key]) > max))) return false;
+  if (["dailyBudgetUsd", "monthlyBudgetUsd"].some(key => input[key] !== null && (typeof input[key] !== "string" || !/^(?:0|[1-9]\d{0,8})(?:\.\d{1,9})?$/.test(input[key] as string)))) return false;
   return !AI_COST_KEYS.some(key => input[key] !== null && (typeof input[key] !== "number" || !Number.isSafeInteger(input[key]) || Number(input[key]) < 0 || Number(input[key]) > 1000000000));
 }
 
