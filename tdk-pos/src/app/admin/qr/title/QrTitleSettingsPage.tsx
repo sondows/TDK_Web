@@ -86,7 +86,6 @@ export default async function QrTitleSettingsPage({ screenId }: { screenId: QrTi
       if (!runtime.apiReady) reasons.push("API 키 미준비");
       if (!runtime.settings.orderModel) reasons.push("주문 기본 모델 미설정");
     }
-    if (!runtime.budgetEnforcementReady) reasons.push("예산 집행 미준비");
     aiAvailabilityMessage = reasons.length
       ? `현재 고객 화면 미표시 (${reasons.join(", ")})`
       : "고객 화면에 표시할 수 있는 AI 서비스 상태입니다.";

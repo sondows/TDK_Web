@@ -17,7 +17,6 @@ export default async function QrOrderPage() {
       shouldShowQrHomeAiAssistant(
       displayEnabled && runtime.apiReady && runtime.settings.orderEnabled && runtime.settings.tableEnabled,
       runtime.orderAvailable,
-      runtime.budgetEnforcementReady,
     );
   } catch { /* Fail closed; AI availability must not affect QR order history. */ }
   if (!titleData.storeName.trim()) titleData.storeName = "탑동김치찌개";

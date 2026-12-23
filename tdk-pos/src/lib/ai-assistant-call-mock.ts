@@ -1,6 +1,6 @@
 import "server-only";
 import { createHash } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
 import { db, pool } from "@/db";
 import type { RowDataPacket } from "mysql2";
@@ -55,6 +55,15 @@ async function authorize(tx: Tx, surface: Surface, request: Request) {
       access.type === "TABLE" && (!settings.orderEnabled || !settings.tableEnabled) ||
       access.type === "EXTERNAL" && (!settings.orderEnabled || !settings.entranceEnabled)) throw new Error("AI_PURPOSE_DISABLED");
 
+  if (surface === "CUSTOMER" && process.env.DB_NAME === "TDK_POS" && process.env.NODE_ENV === "production") {
+    const displayRows = await tx.select({ key:systemSettings.settingKey, value:systemSettings.settingValue }).from(systemSettings)
+      .where(inArray(systemSettings.settingKey, ["qr_order_menu_ai_display", "qr_order_history_ai_display"])).for("update");
+    const display = new Map(displayRows.map(row => [row.key, row.value]));
+    const orderVisible = !display.has("qr_order_menu_ai_display") || display.get("qr_order_menu_ai_display") === "1";
+    const homeVisible = display.get("qr_order_history_ai_display") === "1";
+    if (!orderVisible && !(access.type === "TABLE" && homeVisible)) throw new Error("AI_PURPOSE_DISABLED");
+  }
+
   const [key] = await tx.select({ value: systemSettings.settingValue }).from(systemSettings)
     .where(eq(systemSettings.settingKey, "api_openai_v1_meta"));
   const meta = JSON.parse(key?.value ?? "null");
@@ -86,7 +95,7 @@ async function execute(surface: Surface, request: Request, input: Question, mock
       const runtime = await getAiRuntimeSettings();
       const paidCustomerTest = surface === "CUSTOMER" && runtime.customerPaidTestEnabled && runtime.apiReady &&
         runtime.settings.orderEnabled && Boolean(runtime.settings.orderModel);
-      if (!(surface === "CUSTOMER" ? paidCustomerTest || runtime.apiReady && runtime.orderAvailable && runtime.budgetEnforcementReady : runtime.translationAvailable)) {
+      if (!(surface === "CUSTOMER" ? paidCustomerTest || runtime.apiReady && runtime.orderAvailable : runtime.translationAvailable)) {
         throw new Error("AI_PURPOSE_DISABLED");
       }
     }

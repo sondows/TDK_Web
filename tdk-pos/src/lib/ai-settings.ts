@@ -3,8 +3,8 @@ import { eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { aiModels, auditLogs, staff, systemSettings } from "@/db/schema";
 import { AI_DEFAULTS, AI_MODEL_KEYS, AI_SETTING_KEYS, validStoredAiSettings, type AiSettings } from "@/lib/ai-settings-model";
-import { getEnabledOpenAiApiKey } from "@/lib/openai-api-settings";
-import { isManagedModelSelectableInTransaction } from "@/lib/ai-model-management";
+import { getEnabledOpenAiModelContext } from "@/lib/openai-api-settings";
+import { getManagedCallPolicyInTransaction, isManagedModelSelectableInTransaction } from "@/lib/ai-model-management";
 import { ADMIN_AI_SETTING_KEYS, decodeAdminAiSettings } from "@/lib/admin-ai-settings-model";
 import { modelSupportsReasoningEffort } from "@/lib/ai-reasoning-effort";
 
@@ -48,14 +48,23 @@ export async function getAiSettingsForCallInTransaction(tx: Transaction) {
   return { ...decode(rows), configuredOutput };
 }
 
-/** Internal-only configuration; effective use stays off until provider integration and budget enforcement exist. */
+/** Customer availability uses verified model policy; budget enforcement remains separate. */
 export async function getAiRuntimeSettings() {
   const { settings } = await getAiSettings();
   let apiReady = false;
-  try { apiReady = Boolean(await getEnabledOpenAiApiKey()); } catch { /* Fail closed. */ }
+  let orderAvailable = false;
+  try {
+    const context = await getEnabledOpenAiModelContext();
+    apiReady = Boolean(context);
+    if (context && settings.orderEnabled && settings.orderModel && process.env.DB_NAME === "TDK_POS" && process.env.NODE_ENV === "production") {
+      const modelId = settings.orderModel;
+      const policy = await db.transaction(tx => getManagedCallPolicyInTransaction(tx, { modelId, purpose:"ORDER", keyGeneration:context.keyGeneration }));
+      orderAvailable = policy.allowed && policy.serviceTier === "default";
+    }
+  } catch { /* Fail closed. */ }
   const customerPaidTestEnabled = process.env.DB_NAME === "TDK_POS_TEST" && process.env.NODE_ENV === "development" &&
     process.env.AI_ASSISTANT_PAID_CUSTOMER_TEST_ENABLED === "true";
-  return { settings, apiReady, orderAvailable: false, translationAvailable: false, budgetEnforcementReady: false, customerPaidTestEnabled };
+  return { settings, apiReady, orderAvailable, translationAvailable: false, budgetEnforcementReady: false, customerPaidTestEnabled };
 }
 
 export async function saveAiSettings(settings: AiSettings, revision: number, actorId: number, adminOptions?: { descriptionEnabled: boolean; translationEnabled: boolean; descriptionModel?: string | null; translationModel?: string | null }, confirmOrderModel = false, confirmTranslationModel = false) {

@@ -31,7 +31,6 @@ export default async function QrOrderMenuPage() {
     aiRuntime.settings.orderEnabled,
     aiRuntime.settings.tableEnabled,
     aiRuntime.orderAvailable,
-    aiRuntime.budgetEnforcementReady,
   )));
   return <><QrDevTestBadge /><QrMenuClient key={customer?.tableId ?? "no-table"} tableOrderMode
     initialOrderingStatus={orderingStatus} qrAuthGuide={qrAuthGuide}
