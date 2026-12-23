@@ -3,7 +3,9 @@ import { hasVerifiedExternalHttpsIngress, hasVerifiedLocalDevelopmentIngress } f
 import { isSameOriginRequest } from "@/lib/kds-device";
 import { validStoredAiSettings } from "@/lib/ai-settings-model";
 import { AiSettingsConflict, AiSettingsValidationError, getAiRuntimeSettings, getAiSettings, saveAiSettings } from "@/lib/ai-settings";
-import { getOpenAiModelCatalog } from "@/lib/openai-api-settings";
+import { getOpenAiAdminState, getOpenAiModelCatalog } from "@/lib/openai-api-settings";
+import { getQrHistoryAiDisplay, getQrOrderAiDisplay } from "@/lib/qr-title-settings";
+import { shouldShowQrCustomerAiAssistant, shouldShowQrHomeAiAssistant } from "@/lib/qr-home-ai-visibility";
 import { listCurrentDiscoveredModelIds, listManagedModels } from "@/lib/ai-model-management";
 import { getAdminAiSettings } from "@/lib/admin-ai-boundary";
 import { reasoningEffortsForModel } from "@/lib/ai-reasoning-effort";
@@ -28,9 +30,10 @@ function secureWrite(request: Request) {
 export async function GET() {
   try {
     const auth = await authorize(); if (auth.denied) return auth.denied;
-    const [state, runtime, catalog, managed, discoveredModelIds, adminSettings] = await Promise.all([
-      getAiSettings(), getAiRuntimeSettings(), getOpenAiModelCatalog(), listManagedModels(), listCurrentDiscoveredModelIds(), getAdminAiSettings()]);
-    const modelOptions = managed.models.map(model => {
+    const [state, runtime, catalog, managed, discoveredModelIds, adminSettings, apiState, qrOrderDisplay, qrHomeDisplay] = await Promise.all([
+      getAiSettings(), getAiRuntimeSettings(), getOpenAiModelCatalog().catch(()=>({configured:false,lastLookup:null})), listManagedModels().catch(()=>null), listCurrentDiscoveredModelIds().catch(()=>[]), getAdminAiSettings(),
+      getOpenAiAdminState().catch(()=>null), getQrOrderAiDisplay().catch(()=>null), getQrHistoryAiDisplay().catch(()=>null)]);
+    const modelOptions = (managed?.models??[]).map(model => {
       const price = model.prices.find(item => item.priceVersion === model.currentPriceVersion) ?? null;
       return { id:model.modelId, name:model.displayName, inputUsd:price?.inputUsd ?? null, cachedInputUsd:price?.cachedInputUsd ?? null,
         cacheStatus:price?.cacheStatus ?? null, outputUsd:price?.outputUsd ?? null, verifiedAt:price?.verifiedAt?.toISOString().slice(0,10) ?? null, approvedAt:price?.approvedAt?.toISOString() ?? null,
@@ -40,7 +43,14 @@ export async function GET() {
         translationSelectable:model.translationSelectionEligible, translationPermissionEnabled:Boolean(model.translationEnabled), translationCallEligible:model.translationPolicyEligible,
         orderReasons:model.orderSelectionReasons, orderCallReasons:model.orderPolicyReasons, translationReasons:model.translationSelectionReasons, translationCallReasons:model.translationPolicyReasons };
     });
-    return Response.json({ success: true, ...state, adminSettings, apiReady: runtime.apiReady, modelCatalog: catalog, modelOptions, discoveredModelIds,
+    const testReady = runtime.customerPaidTestEnabled && runtime.apiReady && runtime.settings.orderEnabled;
+    const qrHomeVisible = qrHomeDisplay === null ? null : Boolean(testReady && runtime.settings.tableEnabled || shouldShowQrHomeAiAssistant(qrHomeDisplay && runtime.apiReady && runtime.settings.orderEnabled && runtime.settings.tableEnabled, runtime.orderAvailable));
+    const qrOrderVisible = qrOrderDisplay === null ? null : Boolean(testReady && runtime.settings.tableEnabled && runtime.settings.orderModel || runtime.apiReady && shouldShowQrCustomerAiAssistant(qrOrderDisplay, runtime.settings.orderEnabled, runtime.settings.tableEnabled, runtime.orderAvailable));
+    const customerStatus = { apiEnabled:apiState?.enabled ?? null, keyConfigured:apiState?.configured ?? null, masterKeyReady:apiState?.masterKeyConfigured ?? null,
+      apiReady:runtime.apiReady, productionEnvironment:runtime.productionEnvironment, testEnabled:runtime.customerPaidTestEnabled,
+      runtimeError:runtime.runtimeError || !managed, policyReasons:runtime.policyReasons, orderAvailable:runtime.orderAvailable,
+      qrHomeDisplay, qrOrderDisplay, qrHomeVisible, qrOrderVisible };
+    return Response.json({ success: true, ...state, adminSettings, apiReady: runtime.apiReady, modelCatalog: catalog, modelOptions, discoveredModelIds, customerStatus,
       orderAvailable:runtime.orderAvailable, translationAvailable:runtime.translationAvailable, budgetEnforcementReady:runtime.budgetEnforcementReady,
       customerPaidTestEnabled:runtime.customerPaidTestEnabled,
       paidModelTestEnabled:isOwnerModelTestEnabled() }, { headers });

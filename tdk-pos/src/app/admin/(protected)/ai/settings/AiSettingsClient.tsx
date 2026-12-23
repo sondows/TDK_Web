@@ -13,8 +13,9 @@ type Model={id:string;name:string;inputUsd:string|null;cachedInputUsd:string|nul
   orderCallEligible:boolean;translationCallEligible:boolean;orderReasons:string[];translationReasons:string[];orderCallReasons:string[];translationCallReasons:string[]};
 type AdminSettings={enabled:boolean;descriptionModel:string|null;translationModel:string|null;descriptionEnabled:boolean;translationEnabled:boolean};
 type AdminDraft=Pick<AdminSettings,"descriptionModel"|"translationModel"|"descriptionEnabled"|"translationEnabled">;
+type CustomerStatus={apiEnabled:boolean|null;keyConfigured:boolean|null;masterKeyReady:boolean|null;apiReady:boolean;productionEnvironment:boolean;testEnabled:boolean;runtimeError:boolean;policyReasons:string[]|null;orderAvailable:boolean;qrHomeDisplay:boolean|null;qrOrderDisplay:boolean|null;qrHomeVisible:boolean|null;qrOrderVisible:boolean|null};
 type State={settings:AiSettings;revision:number;apiReady:boolean;orderAvailable:boolean;translationAvailable:boolean;budgetEnforcementReady:boolean;paidModelTestEnabled:boolean;
-  modelCatalog:{configured:boolean;lastLookup:{status:string;checkedAt:string}|null};modelOptions:Model[];adminSettings:AdminSettings;updatedAt:string|null;updatedByName:string|null};
+  modelCatalog:{configured:boolean;lastLookup:{status:string;checkedAt:string}|null};modelOptions:Model[];adminSettings:AdminSettings;updatedAt:string|null;updatedByName:string|null;customerStatus:CustomerStatus};
 type Payload=Partial<State>&{success?:boolean;message?:string};
 type TestResult={question:string;answer:string|null;state:string;modelId:string|null;reasoningEffort:string|null;responseModel:string|null;durationMs:number|null;
   usage:{input:number|null;cachedInput:number|null;output:number|null;reasoning:number|null}|null;priceVersion:number|null;message:string|null};
@@ -70,6 +71,26 @@ export default function AiSettingsClient(){
   const translate=models.find(model=>model.id===draft.translationModel);
   const latestLookupFailed=Boolean(state.modelCatalog.lastLookup && state.modelCatalog.lastLookup.status!=="OK");
   const runtimeStatus=!state.settings.orderEnabled?"사용 중지":state.orderAvailable?"사용 가능":"사용 불가";
+  const cs=state.customerStatus;
+  const policy=cs?.policyReasons;
+  const runtimeReasons:Record<string,string>={ADMIN_APPROVAL_REQUIRED:"모델 사용 또는 고객용 모델 사용이 허용되지 않았습니다.",API_ACCESS_UNCONFIRMED:"현재 API 키의 모델 접근 검증이 필요합니다.",TEXT_SUPPORT_UNCONFIRMED:"모델의 텍스트 지원 검증이 필요합니다.",PRICE_UNCONFIRMED:"Standard 가격 승인과 유효한 가격 확인이 필요합니다.",MODEL_SHUTDOWN:"모델 지원이 종료되었습니다.",MODEL_NOT_REGISTERED:"선택한 모델이 등록되어 있지 않습니다."};
+  const reasons:string[]=[];
+  if(cs){
+    if(cs.apiEnabled===false)reasons.push("API 사용이 중지되었거나 API 키가 등록되지 않았습니다.");
+    if(cs.keyConfigured===false)reasons.push("API 키가 등록되지 않았습니다.");
+    if(cs.masterKeyReady===false)reasons.push("암호화 마스터 키 또는 저장된 API 키를 사용할 수 없습니다.");
+    if(cs.keyConfigured&&cs.apiEnabled&&!cs.apiReady)reasons.push("등록된 API 키를 안전하게 사용할 수 없습니다.");
+    if(!state.settings.orderModel)reasons.push("사용 모델이 선택되지 않았습니다.");
+    if(!state.settings.orderEnabled)reasons.push("고객용 AI 사용이 중지되어 있습니다.");
+    if(!state.settings.tableEnabled)reasons.push("테이블 QR AI 사용이 중지되어 있습니다.");
+    if(cs.qrHomeDisplay===false)reasons.push("QR 홈 AI 도우미 표시가 꺼져 있습니다.");
+    if(cs.qrOrderDisplay===false)reasons.push("QR 주문하기 AI 도우미 표시가 꺼져 있습니다.");
+    if(!cs.productionEnvironment&&!cs.testEnabled)reasons.push("현재 서버는 운영 AI 실행 조건 또는 TEST 허용 조건을 충족하지 않습니다.");
+    if(cs.runtimeError)reasons.push("서버가 AI 자격 또는 모델 정책을 확인하지 못했습니다. DB 및 마이그레이션 상태를 확인해 주세요.");
+    for(const reason of policy??[])reasons.push(runtimeReasons[reason]??"모델 정책을 확인해 주세요.");
+    if(cs.productionEnvironment && cs.apiReady && state.settings.orderEnabled && state.settings.orderModel && !cs.orderAvailable && !cs.runtimeError && !policy?.length) reasons.push("모델 또는 가격 정책을 확인해 주세요.");
+  }
+  const item=(label:string,value:boolean|null|undefined,yes="정상",no="사용 불가")=><li key={label} className="flex justify-between gap-3"><span>{label}</span><strong className={value===null||value===undefined?"text-slate-500":value?"text-green-700":"text-red-700"}>{value===null||value===undefined?"미확인":value?yes:no}</strong></li>;
   const storedDirty=JSON.stringify(draft)!==JSON.stringify(state.settings)||JSON.stringify(adminDraft)!==JSON.stringify({descriptionEnabled:state.adminSettings.descriptionEnabled,translationEnabled:state.adminSettings.translationEnabled,descriptionModel:state.adminSettings.descriptionModel,translationModel:state.adminSettings.translationModel})||confirmOrder||confirmTranslation;
   function setValue<K extends AiSettingKey>(key:K,value:AiSettings[K]){setDraft(current=>({...current,[key]:value}));}
   function modelSelect(key:"orderModel"|"translationModel"){
@@ -83,6 +104,17 @@ export default function AiSettingsClient(){
     const value=draft[key];return <label className="block min-w-0 text-sm" key={key}>{label}<input className="mt-1 min-h-11 w-full min-w-0 rounded-lg border border-slate-300 px-2 text-right" type="number" min={range[0]} max={range[1]} step="1" placeholder={nullable?"미설정":undefined} value={typeof value==="number"&&Number.isFinite(value)?value:""} onChange={event=>{const raw=event.target.value;setDraft(current=>({...current,[key]:raw===""?(nullable?null:NaN):Number(raw)}));}}/></label>;
   }
   return <section className="grid min-w-0 grid-cols-1 gap-4 rounded-2xl border border-slate-200 bg-white p-3 sm:p-5 xl:grid-cols-2">
+    <section className="min-w-0 rounded-xl border border-slate-200 p-3 sm:p-4 xl:col-span-2"><div className="flex flex-wrap items-center justify-between gap-2"><h2 className="font-bold">고객용 AI 도우미 상태</h2><button type="button" onClick={()=>void reload()} disabled={busy} className="min-h-10 rounded-lg border px-3 text-sm disabled:opacity-50">상태 새로고침</button></div>
+      {!cs?<p className="mt-2 text-sm text-slate-500">상태 미확인</p>:<><ul className="mt-3 grid gap-x-6 gap-y-2 text-sm sm:grid-cols-2">
+        {item("API 사용",cs.apiEnabled,"사용 허용","사용 중지")}{item("API 키 등록",cs.keyConfigured,"등록됨","미등록")}{item("API 키 사용 가능",cs.apiReady)}{item("암호화 마스터 키",cs.masterKeyReady)}
+        {item("모델 접근 검증",policy===null||policy.includes("MODEL_NOT_REGISTERED")?null:!policy.includes("API_ACCESS_UNCONFIRMED"),"확인 완료","확인 필요")}
+        {item("모델 사용 허용",policy===null?null:!policy.includes("ADMIN_APPROVAL_REQUIRED")&&!policy.includes("MODEL_NOT_REGISTERED"),"허용","확인 필요")}
+        {item("Standard 가격 승인",policy===null?null:!policy.includes("PRICE_UNCONFIRMED")&&!policy.includes("MODEL_NOT_REGISTERED"),"승인","확인 필요")}
+        {item("고객용 AI",state.settings.orderEnabled,"사용 허용","사용 중지")}{item("테이블 QR AI",state.settings.tableEnabled,"사용 허용","사용 중지")}{item("입구 QR AI",state.settings.entranceEnabled,"사용 허용","사용 중지")}
+        {item("QR 홈 표시 설정",cs.qrHomeDisplay,"켜짐","꺼짐")}{item("QR 주문하기 표시 설정",cs.qrOrderDisplay,"켜짐","꺼짐")}{item("QR 홈 최종 표시",cs.qrHomeVisible,"표시","미표시")}{item("QR 주문하기 최종 표시",cs.qrOrderVisible,"표시","미표시")}{item("고객용 AI 도우미 최종 상태",cs.testEnabled?null:cs.qrHomeVisible===true||cs.qrOrderVisible===true?true:cs.qrHomeVisible===null||cs.qrOrderVisible===null?null:false,"사용 가능","사용 불가")}
+      </ul><p className="mt-3 break-all text-sm">저장된 모델: {state.settings.orderModel??"미선택"} · 추론 수준: {state.settings.orderReasoningEffort}</p><p className="mt-1 text-xs text-slate-500">실제 질문은 고객 인증과 질문 횟수 등 요청별 조건을 추가로 확인합니다.</p>
+      {reasons.length>0&&<div className="mt-3 rounded-lg bg-red-50 p-3 text-sm text-red-800"><p className="font-semibold">확인이 필요한 항목</p><ul className="mt-1 list-disc pl-5">{[...new Set(reasons)].map(reason=><li key={reason}>{reason}</li>)}</ul></div>}</>}
+    </section>
     <fieldset className="min-w-0 space-y-3 rounded-xl border border-slate-200 p-3 sm:p-4 xl:col-span-2"><legend className="px-1 font-bold">사용 모델 설정</legend>
       <label className="flex min-h-11 items-center justify-between gap-3 text-sm font-semibold">QR AI 도우미 서비스 사용<input type="checkbox" className="size-5" checked={draft.orderEnabled} onChange={event=>setValue("orderEnabled",event.target.checked)}/></label>
       <div className="grid min-w-0 gap-3 sm:grid-cols-2"><label className="min-w-0 text-sm">사용 모델{modelSelect("orderModel")}</label><label className="min-w-0 text-sm">추론 수준<select aria-label="QR AI 추론 수준" className="min-h-11 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2" value={draft.orderReasoningEffort} onChange={event=>setValue("orderReasoningEffort",event.target.value as AiReasoningEffort)}>

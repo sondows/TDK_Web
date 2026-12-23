@@ -53,18 +53,23 @@ export async function getAiRuntimeSettings() {
   const { settings } = await getAiSettings();
   let apiReady = false;
   let orderAvailable = false;
+  let policyReasons: string[] | null = null;
+  let runtimeError = false;
   try {
     const context = await getEnabledOpenAiModelContext();
     apiReady = Boolean(context);
-    if (context && settings.orderEnabled && settings.orderModel && process.env.DB_NAME === "TDK_POS" && process.env.NODE_ENV === "production") {
+    if (context && settings.orderModel && process.env.DB_NAME === "TDK_POS" && process.env.NODE_ENV === "production") {
       const modelId = settings.orderModel;
       const policy = await db.transaction(tx => getManagedCallPolicyInTransaction(tx, { modelId, purpose:"ORDER", keyGeneration:context.keyGeneration }));
-      orderAvailable = policy.allowed && policy.serviceTier === "default";
+      const modelAvailable = policy.allowed && policy.serviceTier === "default";
+      orderAvailable = settings.orderEnabled && modelAvailable;
+      policyReasons = policy.allowed && !modelAvailable ? ["PRICE_UNCONFIRMED"] : policy.reasons;
     }
-  } catch { /* Fail closed. */ }
+  } catch { runtimeError = true; /* Fail closed. */ }
   const customerPaidTestEnabled = process.env.DB_NAME === "TDK_POS_TEST" && process.env.NODE_ENV === "development" &&
     process.env.AI_ASSISTANT_PAID_CUSTOMER_TEST_ENABLED === "true";
-  return { settings, apiReady, orderAvailable, translationAvailable: false, budgetEnforcementReady: false, customerPaidTestEnabled };
+  const productionEnvironment = process.env.DB_NAME === "TDK_POS" && process.env.NODE_ENV === "production";
+  return { settings, apiReady, orderAvailable, translationAvailable: false, budgetEnforcementReady: false, customerPaidTestEnabled, productionEnvironment, policyReasons, runtimeError };
 }
 
 export async function saveAiSettings(settings: AiSettings, revision: number, actorId: number, adminOptions?: { descriptionEnabled: boolean; translationEnabled: boolean; descriptionModel?: string | null; translationModel?: string | null }, confirmOrderModel = false, confirmTranslationModel = false) {

@@ -7,7 +7,7 @@ import { saveAiDailyBudget } from "@/lib/ai-daily-cost";
 import { getAiUsageSummary } from "@/lib/ai-usage-summary";
 
 export const dynamic = "force-dynamic";
-export async function GET(request?: Request) {
+export async function GET(request: Request) {
   const headers = { "Cache-Control": "no-store" };
   try {
     const denied = await requireOwnerSecurityAccess();
