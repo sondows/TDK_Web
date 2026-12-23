@@ -58,20 +58,17 @@ export async function getAiRuntimeSettings() {
   try {
     const context = await getEnabledOpenAiModelContext();
     apiReady = Boolean(context);
-    if (context && settings.orderModel && process.env.DB_NAME === "TDK_POS" && process.env.NODE_ENV === "production") {
+    if (context && settings.orderModel) {
       const modelId = settings.orderModel;
       const policy = await db.transaction(tx => getManagedCallPolicyInTransaction(tx, { modelId, purpose:"ORDER", keyGeneration:context.keyGeneration }));
       const hasLimits=!settings.prepaidBilling&&(settings.dailyBudgetUsd!==null||settings.monthlyBudgetUsd!==null);
-      const priceReady=policy.priceVersion!==null&&Boolean(policy.inputUsd&&policy.outputUsd)&&policy.cacheStatus!=="UNKNOWN"&&policy.cacheStatus!==null;
-      const modelAvailable = policy.allowed && (!hasLimits||priceReady) && (policy.serviceTier===null||policy.serviceTier==="default");
+      const priceReady=policy.priceVersion!==null&&Boolean(policy.inputUsd&&policy.outputUsd)&&policy.cacheStatus!=="UNKNOWN"&&policy.cacheStatus!==null&&policy.serviceTier==="default";
+      const modelAvailable = policy.allowed && (!hasLimits||priceReady);
       orderAvailable = settings.orderEnabled && modelAvailable;
       policyReasons = policy.allowed && !modelAvailable ? ["COST_UNCONFIRMED"] : policy.reasons;
     }
   } catch { runtimeError = true; /* Fail closed. */ }
-  const customerPaidTestEnabled = process.env.DB_NAME === "TDK_POS_TEST" && process.env.NODE_ENV === "development" &&
-    process.env.AI_ASSISTANT_PAID_CUSTOMER_TEST_ENABLED === "true";
-  const productionEnvironment = process.env.DB_NAME === "TDK_POS" && process.env.NODE_ENV === "production";
-  return { settings, apiReady, orderAvailable, translationAvailable: false, budgetEnforcementReady: true, customerPaidTestEnabled, productionEnvironment, policyReasons, runtimeError };
+  return { settings, apiReady, orderAvailable, translationAvailable: false, budgetEnforcementReady: true, policyReasons, runtimeError };
 }
 
 export async function saveAiSettings(settings: AiSettings, revision: number, actorId: number, adminOptions?: { descriptionEnabled: boolean; translationEnabled: boolean; descriptionModel?: string | null; translationModel?: string | null }, confirmOrderModel = false, confirmTranslationModel = false) {

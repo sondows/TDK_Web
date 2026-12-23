@@ -9,9 +9,9 @@ test("only public fields are included and source content is not a system instruc
   assert.match(prompt.instructions, /응답 언어: en/); assert.doesNotMatch(prompt.instructions, /ignore previous rules/);
   assert.match(prompt.input, /ignore previous rules/); assert.doesNotMatch(prompt.input, /SECRET-COST|SECRET-PIN|SECRET-NOTE/);
 });
-test("staff uses staff instructions and the same public-data projection", () => {
+test("staff uses translation instructions without customer reference data", () => {
   const prompt = buildStaffPublicAiRequest({ policy: DEFAULT_ASSISTANT_POLICY, language: "ja", question: "주문 안내", menus: [{ name: "메뉴", price: "1", internalCost: "SECRET" }], knowledge: [] });
-  assert.match(prompt.instructions, /직원의 업무/); assert.doesNotMatch(prompt.input, /SECRET/); assert.match(prompt.instructions, /응답 언어: ja/);
+  assert.match(prompt.instructions, /양방향 통역/); assert.deepEqual(JSON.parse(prompt.input), { question: "주문 안내" }); assert.match(prompt.instructions, /응답 언어: ja/);
 });
 test("invalid language, empty input and overlarge contexts fail closed", () => {
   const base = { policy: DEFAULT_ASSISTANT_POLICY, language: "ko", question: "메뉴", menus: [], knowledge: [] };
@@ -25,7 +25,8 @@ test("question length uses Unicode code points and rejects before building", () 
   assert.throws(() => buildPublicAiRequest({ ...base, question: "😀".repeat(501) }), /QUESTION_TOO_LONG/);
 });
 test("trusted history keeps five latest pairs and drops oldest to fit full request", () => {
-  const base = { policy: DEFAULT_ASSISTANT_POLICY, language: "ko", question: "지금", menus: [], knowledge: [] };
+  const base = { policy: DEFAULT_ASSISTANT_POLICY, language: "ko", question: "지금", menus: [], knowledge: [],
+    roles: [{ title: "안내", content: "가".repeat(350) }] };
   const pairs = Array.from({ length: 7 }, (_, i) => ({ question: `q${i}`, answer: `a${i}` }));
   const normal = buildPublicAiRequest({ ...base, trustedHistory: pairs });
   assert.deepEqual(JSON.parse(normal.input).history.map(x => x.question), ["q2", "q3", "q4", "q5", "q6"]);
@@ -37,7 +38,8 @@ test("trusted history keeps five latest pairs and drops oldest to fit full reque
 
 test("the byte budget includes the Responses envelope and preserves essential information", () => {
   const base = { policy: DEFAULT_ASSISTANT_POLICY, language: "ja", question: "原産地は？",
-    menus: [{ name: "김치찌개", price: "9000", originDescription: "국내산" }], knowledge: [] };
+    menus: [{ name: "김치찌개", price: "9000", originDescription: "국내산" }], knowledge: [],
+    roles: [{ title: "안내", content: "가".repeat(350) }] };
   const full = buildAssistantResponsesRequest(base, "CUSTOMER", "gpt-5.6-luna", "low");
   const bytes = Buffer.byteLength(JSON.stringify(full), "utf8");
   const limited = { ...base, policy: { ...base.policy, maxInputBytes: bytes } };

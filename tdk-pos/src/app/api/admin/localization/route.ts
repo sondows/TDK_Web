@@ -23,7 +23,7 @@ async function list(section:string) {
   if (section!=="menu") {
     const kind=({store:"STORE",food:"FOOD",guide:"GUIDE",faq:"FAQ"} as const)[section as "store"|"food"|"guide"|"faq"];
     if (!kind) throw new Error("INVALID_SECTION");
-    const entries=await db.select().from(aiKnowledgeEntries).where(eq(aiKnowledgeEntries.kind,kind)).orderBy(aiKnowledgeEntries.sortOrder,aiKnowledgeEntries.entryId);
+    const entries=await db.select().from(aiKnowledgeEntries).where(and(eq(aiKnowledgeEntries.kind,kind),eq(aiKnowledgeEntries.purpose,"STORE_INFO"))).orderBy(aiKnowledgeEntries.sortOrder,aiKnowledgeEntries.entryId);
     return entries.flatMap(entry=>(kind==="FAQ" ? ["title","content"] : ["content"]).map(field=>({kind:"KNOWLEDGE",id:entry.entryId,field,label:kind==="FAQ" ? `${entry.title} · ${field==="title"?"질문":"답변"}` : entry.title, korean:field==="title"?entry.title:entry.content,enabled:Boolean(entry.enabled)})));
   }
   const [categories,menuRows,groups,options,origins,links]=await Promise.all([
@@ -48,7 +48,7 @@ export async function GET(request:Request) {
     if (t.kind==="KNOWLEDGE") {
       const [entry]=await db.select().from(aiKnowledgeEntries).where(eq(aiKnowledgeEntries.entryId,t.id));
       const allowed=({store:"STORE",food:"FOOD",guide:"GUIDE",faq:"FAQ"} as Record<string,string>)[section];
-      if (!entry || entry.kind!==allowed || (t.field==="title" && entry.kind!=="FAQ")) throw new Error("INVALID_TARGET");
+      if (!entry || entry.purpose!=="STORE_INFO" || entry.kind!==allowed || (t.field==="title" && entry.kind!=="FAQ")) throw new Error("INVALID_TARGET");
       const [foreign]=await db.select().from(aiKnowledgeLocalizationSources).where(and(eq(aiKnowledgeLocalizationSources.entryId,t.id),eq(aiKnowledgeLocalizationSources.fieldCode,t.field)));
       const translations=await Promise.all(MENU_TRANSLATION_LOCALES.map(locale=>readKnowledgeTranslation(t.id,t.field as KnowledgeLocalizationField,locale)));
       const [latest]=await db.select().from(aiKnowledgeEntries).where(eq(aiKnowledgeEntries.entryId,t.id));

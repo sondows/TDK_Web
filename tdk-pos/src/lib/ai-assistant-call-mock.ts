@@ -12,7 +12,7 @@ import { resolveAiCustomerAccess } from "@/lib/ai-customer-access";
 import { loadAiTurnAnswer, loadRecentAiTurns, saveAiTurnInTransaction } from "@/lib/ai-conversation-store";
 import { canonicalRequestDigest } from "@/lib/ai-dispatch-fingerprint";
 import { getManagedCallPolicyInTransaction } from "@/lib/ai-model-management";
-import { loadPublicAiRequestData } from "@/lib/ai-public-request";
+import { loadAssistantRequestData } from "@/lib/ai-public-request";
 import { aiResponsesEnvelope, buildAssistantResponsesRequest, validateAiQuestion, type AiConversationPair } from "@/lib/ai-public-request-model";
 import { getAiRuntimeSettings, getAiSettingsForCallInTransaction } from "@/lib/ai-settings";
 import { resolveAiStaffIdentity } from "@/lib/ai-staff-identity";
@@ -55,7 +55,7 @@ async function authorize(tx: Tx, surface: Surface, request: Request) {
       access.type === "TABLE" && (!settings.orderEnabled || !settings.tableEnabled) ||
       access.type === "EXTERNAL" && (!settings.orderEnabled || !settings.entranceEnabled)) throw new Error("AI_PURPOSE_DISABLED");
 
-  if (surface === "CUSTOMER" && process.env.DB_NAME === "TDK_POS" && process.env.NODE_ENV === "production") {
+  if (surface === "CUSTOMER") {
     const displayRows = await tx.select({ key:systemSettings.settingKey, value:systemSettings.settingValue }).from(systemSettings)
       .where(inArray(systemSettings.settingKey, ["qr_order_menu_ai_display", "qr_order_history_ai_display"])).for("update");
     const display = new Map(displayRows.map(row => [row.key, row.value]));
@@ -95,9 +95,7 @@ async function execute(surface: Surface, request: Request, input: Question, mock
       if (!isOwnerModelTestEnabled()) throw new OpenAiSettingsError("관리자 유료 모델 테스트가 승인되지 않았습니다.");
     } else {
       const runtime = await getAiRuntimeSettings();
-      const paidCustomerTest = surface === "CUSTOMER" && runtime.customerPaidTestEnabled && runtime.apiReady &&
-        runtime.settings.orderEnabled && Boolean(runtime.settings.orderModel);
-      if (!(surface === "CUSTOMER" ? paidCustomerTest || runtime.apiReady && runtime.orderAvailable : runtime.translationAvailable)) {
+      if (!(surface === "CUSTOMER" ? runtime.apiReady && runtime.orderAvailable : runtime.translationAvailable)) {
         throw new Error("AI_PURPOSE_DISABLED");
       }
     }
@@ -135,7 +133,8 @@ async function execute(surface: Surface, request: Request, input: Question, mock
         input: question,
       })
     : buildAssistantResponsesRequest({
-        ...await loadPublicAiRequestData(), policy, language, question, trustedHistory: storedHistory ?? (sameOwner ? history.pairs : undefined),
+        ...await loadAssistantRequestData(surface === "CUSTOMER" ? "CUSTOMER" : "STAFF"), policy, language, question,
+        trustedHistory: storedHistory ?? (sameOwner ? history.pairs : undefined),
       }, surface === "CUSTOMER" ? "CUSTOMER" : "STAFF", approved.model, approved.effort);
   const inputBytes = Buffer.byteLength(JSON.stringify(payload), "utf8");
   if (inputBytes > policy.maxInputBytes) throw new Error("AI_CONTEXT_TOO_LARGE");

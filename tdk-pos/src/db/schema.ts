@@ -41,6 +41,7 @@ export const aiKnowledgeCategories = mysqlTable("ai_knowledge_categories", {
 export const aiKnowledgeEntries = mysqlTable("ai_knowledge_entries", {
   entryId: bigint("entry_id", { mode: "number", unsigned: true }).autoincrement().primaryKey(),
   kind: mysqlEnum("kind", ["STORE", "FOOD", "GUIDE", "FAQ"]).notNull(),
+  purpose: mysqlEnum("purpose", ["STORE_INFO", "CUSTOMER_ROLE", "STAFF_ROLE"]).notNull().default("STORE_INFO"),
   category: varchar("category", { length: 60 }).notNull(),
   menuId: bigint("menu_id", { mode: "number", unsigned: true }).references(() => menus.menuId),
   title: varchar("title", { length: 200 }).notNull(),

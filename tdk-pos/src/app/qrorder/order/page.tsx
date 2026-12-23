@@ -25,13 +25,12 @@ export default async function QrOrderMenuPage() {
     getQrOrderAiDisplay().catch(() => false),
     getAiRuntimeSettings().catch(() => null),
   ]);
-  const showMenuOrderAiAssistant = Boolean(aiRuntime?.apiReady && (aiRuntime.customerPaidTestEnabled && aiRuntime.settings.orderEnabled &&
-    aiRuntime.settings.tableEnabled && Boolean(aiRuntime.settings.orderModel) || shouldShowQrCustomerAiAssistant(
+  const showMenuOrderAiAssistant = Boolean(aiRuntime?.apiReady && shouldShowQrCustomerAiAssistant(
     orderAiDisplay,
     aiRuntime.settings.orderEnabled,
     aiRuntime.settings.tableEnabled,
     aiRuntime.orderAvailable,
-  )));
+  ));
   return <><QrDevTestBadge /><QrMenuClient key={customer?.tableId ?? "no-table"} tableOrderMode
     initialOrderingStatus={orderingStatus} qrAuthGuide={qrAuthGuide}
     cartTableId={customer?.tableId ?? null} initialTitleData={initialTitleData} showMenuOrderAiAssistant={showMenuOrderAiAssistant} /></>;

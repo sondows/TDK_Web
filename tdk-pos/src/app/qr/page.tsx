@@ -26,8 +26,8 @@ export default async function QrMenuPage() {
   try { notices = await listPublicQrNotices(); } catch { /* QR ordering remains available if notice migration is not installed yet. */ }
   const ai = await getAiRuntimeSettings().catch(() => null);
   const display = await getQrOrderAiDisplay().catch(() => false);
-  const showAiAssistant = ai?.apiReady && (ai.customerPaidTestEnabled && ai.settings.orderEnabled && Boolean(ai.settings.orderModel) || shouldShowQrCustomerAiAssistant(
+  const showAiAssistant = ai?.apiReady && shouldShowQrCustomerAiAssistant(
     display, ai.settings.orderEnabled, ai.settings.entranceEnabled, ai.orderAvailable,
-  ));
+  );
   return <QrMenuClient initialTitleData={initialTitleData} notices={notices} showMenuOrderAiAssistant={showAiAssistant} />;
 }

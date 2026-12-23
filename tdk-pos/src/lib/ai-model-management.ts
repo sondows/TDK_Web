@@ -8,6 +8,7 @@ import type { AiCallPurpose } from "@/lib/ai-call-purpose";
 import { parseCacheWriteUsd } from "@/lib/ai-admin-cache-cost";
 import { priceApprovalStatus, type PriceApprovalStatus } from "@/lib/ai-price-approval";
 import { OPENAI_STANDARD_PRICING_URL, type OpenAiStandardPrice } from "@/lib/openai-standard-pricing";
+import { LUNA_MODEL } from "@/lib/ai-known-model";
 
 export class ModelInputError extends Error {}
 export class ModelConflict extends Error {}
@@ -37,7 +38,7 @@ async function isArchived(tx:Transaction, id:string) {
 async function lockModel(tx: Transaction, id: string, revision: number, allowArchived = false) {
   const [row] = await tx.select().from(aiModels).where(eq(aiModels.modelId, id)).for("update");
   if (!row) throw new ModelNotFound("등록된 모델이 없습니다.");
-  if (row.revision !== revision) throw new ModelConflict("다른 관리자가 모델을 변경했습니다. 다시 확인해 주세요.");
+  if (row.revision !== revision) throw new ModelConflict("모델 정보가 변경되었습니다. 최신 정보를 다시 불러와 주세요.");
   if (!allowArchived && await isArchived(tx,id)) throw new ModelConflict("등록 해제된 모델입니다. 먼저 복구해 주세요.");
   return row;
 }
@@ -238,7 +239,9 @@ export async function registerManagedModel(input: Record<string, unknown>, actor
       await audit(tx,actorId,"AI_MODEL_RESTORE",id);
       return { restored:true };
     }
-    await tx.insert(aiModels).values({ modelId:id, displayName, notes:notes || null, createdByStaffId:actorId, updatedByStaffId:actorId });
+    await tx.insert(aiModels).values({ modelId:id, displayName, notes:notes || null,
+      ...(id === LUNA_MODEL.id ? { textVerified:1, textSource:LUNA_MODEL.source, textVerifiedAt:new Date(`${LUNA_MODEL.verifiedAt}T00:00:00Z`) } : {}),
+      createdByStaffId:actorId, updatedByStaffId:actorId });
     await audit(tx, actorId, "AI_MODEL_REGISTER", id);
     return { restored:false };
   }).catch(error => { if (error && typeof error === "object" && "code" in error && error.code === "ER_DUP_ENTRY") throw new ModelConflict("이미 등록된 모델입니다."); throw error; });

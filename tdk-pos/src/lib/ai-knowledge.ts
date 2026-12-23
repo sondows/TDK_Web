@@ -14,7 +14,7 @@ export class KnowledgeNotFound extends Error {}
 
 export async function listKnowledgeForAdmin() {
   const [entries, menuOptions, store, hours] = await Promise.all([
-    db.select().from(aiKnowledgeEntries).orderBy(aiKnowledgeEntries.kind, aiKnowledgeEntries.sortOrder, aiKnowledgeEntries.entryId),
+    db.select().from(aiKnowledgeEntries).where(eq(aiKnowledgeEntries.purpose, "STORE_INFO")).orderBy(aiKnowledgeEntries.kind, aiKnowledgeEntries.sortOrder, aiKnowledgeEntries.entryId),
     db.select({ menuId: menus.menuId, name: menus.posName, price: menus.price, categoryId: menus.categoryId, categoryName: menuCategories.posName,
       isActive: menus.isActive, isQrVisible: menus.isQrVisible }).from(menus).leftJoin(menuCategories, eq(menus.categoryId, menuCategories.categoryId)).orderBy(menus.sortOrder, menus.menuId),
     getStoreInfo(), getQrBusinessHoursSettings(),
@@ -54,6 +54,7 @@ export async function saveKnowledge(value: unknown, id: unknown, revision: unkno
     } else {
       const [current] = await tx.select().from(aiKnowledgeEntries).where(eq(aiKnowledgeEntries.entryId, Number(id))).for("update");
       if (!current) throw new KnowledgeNotFound("등록된 안내가 없습니다.");
+      if (current.purpose !== "STORE_INFO") throw new KnowledgeNotFound("등록된 안내가 없습니다.");
       if (current.revision !== revision) throw new KnowledgeConflict("다른 관리자가 변경했습니다. 다시 확인해 주세요.");
       if (current.kind !== input.kind) throw new KnowledgeValidationError("등록된 안내의 종류는 변경할 수 없습니다.");
       entryId = current.entryId;

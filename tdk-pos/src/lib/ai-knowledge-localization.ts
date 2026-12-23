@@ -29,7 +29,7 @@ export async function saveKnowledgeForeignSource(entryId:number, field:Knowledge
   if (!validId(entryId) || !validId(actorId) || !validRevision(revision)) throw new KnowledgeLocalizationInvalid("INVALID_INPUT");
   await db.transaction(async tx => {
     const [entry]=await tx.select().from(aiKnowledgeEntries).where(eq(aiKnowledgeEntries.entryId,entryId)).for("update");
-    if (!entry || !isKnowledgeLocalizationField(entry.kind,field)) throw new KnowledgeLocalizationInvalid("INVALID_TARGET");
+    if (!entry || entry.purpose !== "STORE_INFO" || !isKnowledgeLocalizationField(entry.kind,field)) throw new KnowledgeLocalizationInvalid("INVALID_TARGET");
     const patch=parseKnowledgeLocalizationPatch({[field]:{text,revision}},entry.kind);
     if (!patch) throw new KnowledgeLocalizationInvalid("INVALID_INPUT");
     await saveKnowledgeSourcesInTransaction(tx,entryId,patch,actorId);
@@ -39,7 +39,7 @@ export async function saveKnowledgeForeignSource(entryId:number, field:Knowledge
 
 async function lockedSource(tx: Tx, entryId: number, field: KnowledgeLocalizationField) {
   const [entry] = await tx.select().from(aiKnowledgeEntries).where(eq(aiKnowledgeEntries.entryId, entryId)).for("update");
-  if (!entry || !isKnowledgeLocalizationField(entry.kind, field)) throw new KnowledgeLocalizationInvalid("INVALID_TARGET");
+  if (!entry || entry.purpose !== "STORE_INFO" || !isKnowledgeLocalizationField(entry.kind, field)) throw new KnowledgeLocalizationInvalid("INVALID_TARGET");
   const [source] = await tx.select().from(aiKnowledgeLocalizationSources).where(and(eq(aiKnowledgeLocalizationSources.entryId, entryId), eq(aiKnowledgeLocalizationSources.fieldCode, field))).for("update");
   const selected = selectKnowledgeSource(source?.foreignKoreanText, knowledgeFieldSource(entry, field));
   let hashText = selected.text;
@@ -104,7 +104,7 @@ export async function readEnabledKnowledgeForLanguage(entryId: number, field: Kn
   if (locale === "ko") {
     if (!validId(entryId)) throw new KnowledgeLocalizationInvalid("INVALID_TARGET");
     const [entry] = await db.select().from(aiKnowledgeEntries).where(eq(aiKnowledgeEntries.entryId, entryId)).limit(1);
-    if (!entry || !isKnowledgeLocalizationField(entry.kind, field)) throw new KnowledgeLocalizationInvalid("INVALID_TARGET");
+    if (!entry || entry.purpose !== "STORE_INFO" || !isKnowledgeLocalizationField(entry.kind, field)) throw new KnowledgeLocalizationInvalid("INVALID_TARGET");
     return entry.enabled ? knowledgeFieldSource(entry, field) : null;
   }
   const record = await readKnowledgeTranslation(entryId, field, locale);

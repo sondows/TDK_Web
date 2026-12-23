@@ -37,7 +37,7 @@ const AiModelCostComparison=forwardRef<ComparisonHandle,Props>(function AiModelC
       const result=await readJsonResponse(response,response.url,"공식 모델·가격 조회") as LookupPayload;
       if(!response.ok||!result.success) throw new Error(result.message || "공식 정보를 확인하지 못했습니다.");
       setPrices(result.prices??null);setCatalog(result.models??null);setAttempt(result.attempt??null);
-      if(result.reviews?.flagged)onReviewsChanged();
+      onReviewsChanged();
       const modelOk=result.attempt?.modelStatus==="OK",priceOk=result.attempt?.priceStatus==="OK";
       setStatus((modelOk&&priceOk ? "정상 조회 완료" : !modelOk&&!priceOk ? "조회 실패 · 마지막 성공 결과 유지" : `일부 조회 완료 · ${priceOk ? "모델 목록 조회 실패" : "가격 조회 실패"} · 마지막 성공 결과 유지`) + (result.reviews?.status==="FAILED" ? " · 승인 가격 변경 확인 실패" : result.reviews?.status==="NOT_CHECKED" ? " · 등록 모델 재승인 검사 미실행" : result.reviews?.flagged ? ` · ${result.reviews.flagged}개 모델 재승인 필요` : ""));
     } catch(error) {setStatus(`${error instanceof Error?error.message:"조회 실패"} · 이전 성공 결과가 있으면 유지`);}

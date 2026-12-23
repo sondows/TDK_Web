@@ -33,7 +33,16 @@ export const adminNavigation: NavigationItem[] = [
       { label: "추가메뉴등록", href: "/tdkadm/menus/addons" },
     ],
   },
-  { label:"AI 안내 정보", href:"/tdkadm/store-guide" },
+  {
+    id: "store-guide",
+    label: "안내정보",
+    href: "/tdkadm/store-guide",
+    children: [
+      { label: "매장 안내정보", href: "/tdkadm/store-guide" },
+      { label: "고객용 AI 역할", href: "/tdkadm/store-guide/customer-role" },
+      { label: "직원용 AI 역할", href: "/tdkadm/store-guide/staff-role" },
+    ],
+  },
   {
     id: "qr-settings",
     label: "QR",

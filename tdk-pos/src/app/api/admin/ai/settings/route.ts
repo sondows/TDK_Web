@@ -43,16 +43,14 @@ export async function GET() {
         translationSelectable:model.translationSelectionEligible, translationPermissionEnabled:Boolean(model.translationEnabled), translationCallEligible:model.translationPolicyEligible,
         orderReasons:model.orderSelectionReasons, orderCallReasons:model.orderPolicyReasons, translationReasons:model.translationSelectionReasons, translationCallReasons:model.translationPolicyReasons };
     });
-    const testReady = runtime.customerPaidTestEnabled && runtime.apiReady && runtime.settings.orderEnabled;
-    const qrHomeVisible = qrHomeDisplay === null ? null : Boolean(testReady && runtime.settings.tableEnabled || shouldShowQrHomeAiAssistant(qrHomeDisplay && runtime.apiReady && runtime.settings.orderEnabled && runtime.settings.tableEnabled, runtime.orderAvailable));
-    const qrOrderVisible = qrOrderDisplay === null ? null : Boolean(testReady && runtime.settings.tableEnabled && runtime.settings.orderModel || runtime.apiReady && shouldShowQrCustomerAiAssistant(qrOrderDisplay, runtime.settings.orderEnabled, runtime.settings.tableEnabled, runtime.orderAvailable));
+    const qrHomeVisible = qrHomeDisplay === null ? null : shouldShowQrHomeAiAssistant(qrHomeDisplay && runtime.apiReady && runtime.settings.orderEnabled && runtime.settings.tableEnabled, runtime.orderAvailable);
+    const qrOrderVisible = qrOrderDisplay === null ? null : Boolean(runtime.apiReady && shouldShowQrCustomerAiAssistant(qrOrderDisplay, runtime.settings.orderEnabled, runtime.settings.tableEnabled, runtime.orderAvailable));
     const customerStatus = { apiEnabled:apiState?.enabled ?? null, keyConfigured:apiState?.configured ?? null, masterKeyReady:apiState?.masterKeyConfigured ?? null,
-      apiReady:runtime.apiReady, productionEnvironment:runtime.productionEnvironment, testEnabled:runtime.customerPaidTestEnabled,
+      apiReady:runtime.apiReady,
       runtimeError:runtime.runtimeError || !managed, policyReasons:runtime.policyReasons, orderAvailable:runtime.orderAvailable,
       qrHomeDisplay, qrOrderDisplay, qrHomeVisible, qrOrderVisible };
     return Response.json({ success: true, ...state, adminSettings, apiReady: runtime.apiReady, modelCatalog: catalog, modelOptions, discoveredModelIds, customerStatus,
       orderAvailable:runtime.orderAvailable, translationAvailable:runtime.translationAvailable, budgetEnforcementReady:runtime.budgetEnforcementReady,
-      customerPaidTestEnabled:runtime.customerPaidTestEnabled,
       paidModelTestEnabled:isOwnerModelTestEnabled() }, { headers });
   } catch { return Response.json({ success: false, message: "AI 설정을 불러오지 못했습니다." }, { status: 503, headers }); }
 }

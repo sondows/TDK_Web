@@ -4,6 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { readJsonResponse } from "@/lib/api-response";
 import { parseModelUsd, type ModelPrice } from "@/lib/ai-model-policy";
 import AiModelCostComparison, {type ComparisonHandle} from "./AiModelCostComparison";
+import { LUNA_MODEL } from "@/lib/ai-known-model";
+import { reasoningEffortsForModel } from "@/lib/ai-reasoning-effort";
 
 type Price = ModelPrice & {
   priceVersion: number; approvalStatus: "DRAFT" | "APPROVED" | "RETIRED"; currency: string; unitTokens: number;
@@ -48,6 +50,7 @@ export default function AiModelManagement() {
   const [models, setModels] = useState<ManagedModel[]>([]);
   const [archivedModels, setArchivedModels] = useState<ManagedModel[]>([]);
   const [discoveredModelIds, setDiscoveredModelIds] = useState<string[]>([]);
+  const [officialNames, setOfficialNames] = useState<Record<string,string>>({});
   const [selectedModelId, setSelectedModelId] = useState<string|null>(null);
   const [comparisonBusy,setComparisonBusy] = useState(false);
   const comparisonRef = useRef<ComparisonHandle>(null);
@@ -162,12 +165,17 @@ export default function AiModelManagement() {
   }
   function openModel(model: ManagedModel | null) {
     setError(""); setConflict(false); setNotice("");
-    setModelDraft(model ? { modelId: model.modelId, displayName: model.displayName, notes: model.notes ?? "", textVerified: Boolean(model.textVerified),
-      textSource: model.textSource ?? "", textVerifiedAt: dateValue(model.textVerifiedAt), shutdownAt: dateValue(model.shutdownAt), enabled: Boolean(model.enabled),
+    setModelDraft(model ? { modelId: model.modelId, displayName: model.displayName, notes: model.notes ?? "", textVerified: model.modelId === LUNA_MODEL.id || Boolean(model.textVerified),
+      textSource: model.modelId === LUNA_MODEL.id ? LUNA_MODEL.source : model.textSource ?? "", textVerifiedAt: model.modelId === LUNA_MODEL.id ? LUNA_MODEL.verifiedAt : dateValue(model.textVerifiedAt), shutdownAt: dateValue(model.shutdownAt), enabled: Boolean(model.enabled),
       orderEnabled: Boolean(model.orderEnabled), translationEnabled: Boolean(model.translationEnabled) } : emptyModel());
     setDialog({ kind: "model", model });
     if (!model) {
       setCatalogSearch(""); setKeyConfigured(null);
+      void fetch("/api/admin/ai/pricing", { cache: "no-store" }).then(async response => {
+        if (!response.ok) return;
+        const payload = await readJsonResponse(response, response.url, "공식 모델 정보") as { models?: { data?: { modelId:string; name:string }[] } | null };
+        setOfficialNames(Object.fromEntries((payload.models?.data ?? []).map(item => [item.modelId,item.name])));
+      }).catch(() => setOfficialNames({}));
       void fetch("/api/admin/security/openai", { cache: "no-store" }).then(async response => {
         const payload = await readJsonResponse(response, response.url, "API 설정") as { configured?: boolean };
         if (!response.ok) throw new Error();
@@ -234,7 +242,7 @@ export default function AiModelManagement() {
             {keyConfigured === false && <p className="text-sm text-amber-800">API 키가 등록되지 않았습니다. 직접 입력은 가능합니다.</p>}
             {keyConfigured === null && <p className="text-xs text-slate-500">API 키 상태를 확인 중이거나 확인할 수 없습니다.</p>}
             <input aria-label="API 모델 검색" className={inputClass} placeholder="모델명 또는 API 모델 ID 검색" value={catalogSearch} onChange={event => setCatalogSearch(event.target.value)} />
-            <ul className="max-h-44 space-y-1 overflow-y-auto">{searchedDiscoveries.map(modelId => <li className="flex items-center justify-between gap-2 rounded bg-slate-50 p-2 text-sm" key={modelId}><span className="min-w-0 break-all">{models.find(model => model.modelId === modelId)?.displayName && <>{models.find(model => model.modelId === modelId)?.displayName} · </>}{modelId}</span><button className="shrink-0 rounded border border-slate-300 px-2 py-1 disabled:opacity-50" disabled={registeredIds.has(modelId)} onClick={() => setModelDraft(draft => ({ ...draft, modelId, displayName: modelId }))} type="button">{registeredIds.has(modelId) ? "등록됨" : "선택"}</button></li>)}</ul>
+            <ul className="max-h-44 space-y-1 overflow-y-auto">{searchedDiscoveries.map(modelId => <li className="flex items-center justify-between gap-2 rounded bg-slate-50 p-2 text-sm" key={modelId}><span className="min-w-0 break-all">{officialNames[modelId] && <>{officialNames[modelId]} · </>}{modelId}</span><button className="shrink-0 rounded border border-slate-300 px-2 py-1 disabled:opacity-50" disabled={registeredIds.has(modelId)} onClick={() => setModelDraft(draft => ({ ...draft, modelId, displayName: officialNames[modelId] ?? (modelId === LUNA_MODEL.id ? LUNA_MODEL.name : modelId) }))} type="button">{registeredIds.has(modelId) ? "등록됨" : "선택"}</button></li>)}</ul>
             {!searchedDiscoveries.length && <p className="text-xs text-slate-500">조회된 모델이 없습니다. API 목록을 조회하거나 ID를 직접 입력하세요.</p>}
             <p className="text-xs text-slate-500">목록 조회와 등록은 텍스트 지원이나 사용 승인과 별개입니다. 새 모델은 OFF로 등록됩니다.</p>
           </div>}
@@ -243,9 +251,12 @@ export default function AiModelManagement() {
           <Field label="모델 표시 이름"><input className={inputClass} maxLength={160} onChange={event => setModelDraft({ ...modelDraft, displayName: event.target.value })} required value={modelDraft.displayName} /></Field>
           <Field label="설명 및 비고"><textarea className={`${inputClass} min-h-20 py-2`} maxLength={5000} onChange={event => setModelDraft({ ...modelDraft, notes: event.target.value })} value={modelDraft.notes} /></Field>
           {dialog.model && <>
+            <p className="rounded-lg bg-slate-50 p-3 text-sm">모델 지원: {modelDraft.textVerified ? "Responses 텍스트 생성 확인" : "미확인"} · 추론 수준: {reasoningEffortsForModel(modelDraft.modelId).join(", ") || "미확인"}</p>
+            <details><summary className="cursor-pointer text-sm font-semibold">상세 정보 및 수동 확인</summary><div className="mt-3 space-y-3">
             <label className="flex min-h-11 items-center gap-3 rounded-lg bg-slate-50 px-3 text-sm"><input checked={modelDraft.textVerified} onChange={event => setModelDraft({ ...modelDraft, textVerified: event.target.checked })} type="checkbox" />Responses API 텍스트 생성 지원 확인</label>
             {modelDraft.textVerified && <div className="grid gap-3 sm:grid-cols-2"><Field label="공식 모델 정보 출처"><input className={inputClass} maxLength={500} onChange={event => setModelDraft({ ...modelDraft, textSource: event.target.value })} required type="url" value={modelDraft.textSource} /></Field><Field label="확인 일자"><input className={inputClass} max={today()} onChange={event => setModelDraft({ ...modelDraft, textVerifiedAt: event.target.value })} required type="date" value={modelDraft.textVerifiedAt} /></Field></div>}
             <Field label="지원 종료일 (선택)"><input className={inputClass} onChange={event => setModelDraft({ ...modelDraft, shutdownAt: event.target.value })} type="date" value={modelDraft.shutdownAt} /></Field>
+            </div></details>
             <p className="text-xs text-slate-500">신규 등록 모델은 사용 OFF이며, 사용을 켤 때 서버에서 승인 조건을 다시 확인합니다.</p>
           </>}
           {error && <ErrorBox error={error} conflict={conflict} onReload={() => { close(); void reload(); }} />}
@@ -277,7 +288,7 @@ const inputClass = "min-h-11 w-full min-w-0 rounded-lg border border-slate-300 b
 function Field({ label, children }: { label: string; children: React.ReactNode }) { return <label className="block min-w-0 text-sm font-semibold text-slate-700">{label}<div className="mt-1">{children}</div></label>; }
 function Modal({ title, close, children }: { title: string; close: () => void; children: React.ReactNode }) { return <div className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/55 p-3" onClick={close}><section aria-modal="true" className="flex max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl" onClick={event => event.stopPropagation()} role="dialog"><header className="flex shrink-0 items-center justify-between border-b border-slate-200 px-4 py-3"><h2 className="text-lg font-extrabold">{title}</h2><button aria-label="닫기" className="min-h-10 min-w-10 rounded-lg text-xl text-slate-500" onClick={close} type="button">×</button></header>{children}</section></div>; }
 function ModalActions({ busy, close, submitLabel }: { busy: boolean; close: () => void; submitLabel: string }) { return <div className="grid shrink-0 grid-cols-2 gap-2 border-t border-slate-200 p-3"><button className="min-h-12 rounded-lg bg-slate-100 font-bold" disabled={busy} onClick={close} type="button">취소</button><button className="min-h-12 rounded-lg bg-blue-700 font-bold text-white disabled:opacity-50" disabled={busy} type="submit">{busy ? "저장 중…" : submitLabel}</button></div>; }
-function ErrorBox({ error, conflict, onReload }: { error: string; conflict: boolean; onReload: () => void }) { return <div className="rounded-lg bg-red-50 p-3 text-sm text-red-800" role="alert">{error}{conflict && <div className="mt-2 flex flex-wrap items-center gap-2"><span>다른 관리자가 먼저 변경했습니다. 최신 정보를 다시 불러오고 확인해 주세요.</span><button className="min-h-9 rounded border border-red-300 px-2 font-semibold" onClick={onReload} type="button">최신 정보 다시 불러오기</button></div>}</div>; }
+function ErrorBox({ error, conflict, onReload }: { error: string; conflict: boolean; onReload: () => void }) { return <div className="rounded-lg bg-red-50 p-3 text-sm text-red-800" role="alert">{error}{conflict && <div className="mt-2 flex flex-wrap items-center gap-2"><button className="min-h-9 rounded border border-red-300 px-2 font-semibold" onClick={onReload} type="button">최신 정보 다시 불러오기</button></div>}</div>; }
 function ModelCard({ model, busy, onEnabled, onArchive, onEdit, onHistory }: { model: ManagedModel; busy:boolean; onEnabled:(value:boolean)=>void; onArchive:()=>void; onEdit: () => void; onHistory: () => void }) {
   const price = currentPrice(model);
   const pendingReview = [...model.priceReviews].filter(review => review.status === "PENDING").sort((a,b)=>b.reviewId-a.reviewId)[0];
